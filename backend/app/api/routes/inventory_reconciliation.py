@@ -18,7 +18,7 @@ router = APIRouter(tags=["inventory"])
 async def reconciliation(
     days: int = Query(90, ge=1, le=3650),
     flag_pct: float = Query(5.0, ge=0, le=100),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.INVENTORY_READ),
 ):
     """Scale readings against tracked usage: every weighing with the remaining

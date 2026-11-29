@@ -75,7 +75,7 @@ def _loads(text: str | None):
 
 @router.get("/settings")
 async def get_settings(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.QUEUE_READ_ALL),
 ):
     """The farm's default level and its material groups (the defaults merged with yours)."""
@@ -93,7 +93,7 @@ async def get_settings(
 @router.put("/settings")
 async def put_settings(
     body: SettingsBody,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.SETTINGS_UPDATE),
 ):
     if body.level is not None:
@@ -113,7 +113,7 @@ async def _job_name(db: AsyncSession, item: PrintQueueItem) -> str:
 
 @router.get("/unmatched")
 async def unmatched(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.QUEUE_READ_ALL),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -188,7 +188,7 @@ async def _visible_item(db: AsyncSession, scope, item_id: int) -> PrintQueueItem
 async def options(
     item_id: int,
     all_printers: bool = False,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.QUEUE_READ_ALL),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -259,7 +259,7 @@ async def options(
 async def set_mapping(
     item_id: int,
     body: MappingBody,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.QUEUE_UPDATE_ALL),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -319,7 +319,7 @@ async def set_mapping(
 
 @router.get("/aliases")
 async def list_aliases(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.QUEUE_READ_ALL),
 ):
     """Saved mappings: requested filament and the loaded filament accepted for it, newest first."""
@@ -339,7 +339,7 @@ async def list_aliases(
 @router.delete("/aliases/{alias_id}")
 async def delete_alias(
     alias_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.QUEUE_UPDATE_ALL),
 ):
     row = await db.get(FilamentAlias, alias_id)

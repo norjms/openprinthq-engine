@@ -91,6 +91,15 @@ async def test_timeout_bounds(async_client):
     assert r.status_code == 422
 
 
+async def test_llm_url_gets_the_lan_guard(async_client, no_connect):
+    """The language model may be on this host or the LAN; cloud metadata is refused."""
+    url = "/api/v1/chat-agent/config"
+    r = await async_client.put(url, json={"llm_base_url": "http://169.254.169.254/v1"})
+    assert r.status_code == 400
+    r = await async_client.put(url, json={"llm_base_url": "http://192.168.1.50:11434/v1"})
+    assert r.status_code == 200
+
+
 async def test_config_needs_settings_permissions(async_client):
     _admin_h, viewer_h = await _auth(async_client)
     assert (
@@ -146,6 +155,7 @@ async def test_sign_in_off_needs_explicit_user(async_client, db_session):
 
 async def test_backup_leaves_chat_tokens_out(async_client, db_session):
     from backend.app.services.github_backup import GitHubBackupService
+    from backend.app.services.secret_fields import SECRET_PLACEHOLDER
 
     db_session.add(Settings(key="chat_agent_discord_bot_token", value="fernet:abc"))
     db_session.add(Settings(key="chat_agent_enabled", value="true"))
@@ -153,4 +163,10 @@ async def test_backup_leaves_chat_tokens_out(async_client, db_session):
     files: dict = {}
     await GitHubBackupService()._collect_settings(db_session, files)
     saved = files["settings/app_settings.json"]["settings"]
-    assert "chat_agent_discord_bot_token" not in saved and saved["chat_agent_enabled"] == "true"
+    # Since 1.3.2 a backup writes every credential as the placeholder, so a
+    # restore can tell a token was set, and the restore refuses it by name.
+    assert saved["chat_agent_discord_bot_token"] == SECRET_PLACEHOLDER
+    assert "fernet:abc" not in str(saved)
+    # The backup holds only keys a restore writes (github_restore), and the
+    # restore has no editor for the chat agent's settings yet.
+    assert "chat_agent_enabled" not in saved

@@ -72,7 +72,7 @@ ghcr.io/norjms/openprinthq-engine:<tag>
 
 | Tag | Meaning |
 |---|---|
-| `1.2.5` (and later versions) | The upstream Bambuddy version the build is based on |
+| `1.3.2` (and later versions) | The upstream Bambuddy version the build is based on |
 | `sha-<commit>` | One exact build. Pin this in production. |
 | `test` | The latest build from the development branch |
 

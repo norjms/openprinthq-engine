@@ -8,6 +8,7 @@ from backend.app.core.database import Base
 from backend.app.utils.location_codes import generate_location_code
 
 if TYPE_CHECKING:
+    from backend.app.models.location_ha_sensor import LocationHASensor
     from backend.app.models.spool import Spool
 
 
@@ -40,3 +41,4 @@ class Location(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
     spools: Mapped[list["Spool"]] = relationship(back_populates="location")
+    ha_sensors: Mapped[list["LocationHASensor"]] = relationship(back_populates="location", cascade="all, delete-orphan")

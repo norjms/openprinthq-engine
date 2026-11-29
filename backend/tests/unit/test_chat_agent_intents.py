@@ -153,3 +153,13 @@ class TestLlmAnswer:
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500))) as client:
             p = await llm.classify("x", base_url="http://llm.test/v1", model="m", client=client)
         assert p.intent == Intent.UNKNOWN
+
+    async def test_classify_refuses_a_metadata_url(self):
+        import httpx
+
+        def no_request(_request):
+            raise AssertionError("a refused URL must not be requested")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(no_request)) as client:
+            p = await llm.classify("x", base_url="http://169.254.169.254/v1", model="m", client=client)
+        assert p.intent == Intent.UNKNOWN
