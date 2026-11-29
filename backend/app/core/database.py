@@ -8106,8 +8106,12 @@ async def _migrate_fork_group_scopes(conn) -> None:
                     continue
                 await conn.execute(
                     text(
-                        "INSERT INTO group_printers (group_id, printer_id) SELECT :g, :p "
-                        "WHERE NOT EXISTS (SELECT 1 FROM group_printers WHERE group_id = :g AND printer_id = :p)"
+                        # OPHQ: typed casts, because Postgres can't settle a bare
+                        # parameter used both as a select value and in a comparison.
+                        "INSERT INTO group_printers (group_id, printer_id) "
+                        "SELECT CAST(:g AS INTEGER), CAST(:p AS INTEGER) "
+                        "WHERE NOT EXISTS (SELECT 1 FROM group_printers "
+                        "WHERE group_id = CAST(:g AS INTEGER) AND printer_id = CAST(:p AS INTEGER))"
                     ),
                     {"g": group_id, "p": printer_id},
                 )
@@ -8118,8 +8122,10 @@ async def _migrate_fork_group_scopes(conn) -> None:
             for location in sorted(loc for loc in wanted if len(loc) <= 100):
                 await conn.execute(
                     text(
-                        "INSERT INTO group_locations (group_id, location) SELECT :g, :l "
-                        "WHERE NOT EXISTS (SELECT 1 FROM group_locations WHERE group_id = :g AND location = :l)"
+                        "INSERT INTO group_locations (group_id, location) "
+                        "SELECT CAST(:g AS INTEGER), CAST(:l AS VARCHAR(100)) "
+                        "WHERE NOT EXISTS (SELECT 1 FROM group_locations "
+                        "WHERE group_id = CAST(:g AS INTEGER) AND location = CAST(:l AS VARCHAR(100)))"
                     ),
                     {"g": group_id, "l": location},
                 )
