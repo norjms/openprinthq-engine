@@ -1,179 +1,394 @@
-"""Per-printer permission scoping.
+"""Which printers a caller may see and control (#1727).
 
-A user group may be limited to a set of printers and/or printer locations. A
-member of such a group only sees and acts on the printers inside that scope;
-every other printer is hidden from them, everywhere, as if it did not exist
-(routes answer 404, never 403, so the existence of a printer does not leak).
+Permissions answer *what* a caller may do; a printer scope answers *on which
+printers*. The two are checked separately: a route first passes its
+permission gate, then refuses any printer outside the caller's scope.
 
-Rules (the single place they are decided):
+How a scope is derived:
 
-* A group with neither ``scope_printer_ids`` nor ``scope_locations`` set
-  (both NULL) is unscoped and grants the whole farm. Every group that existed
-  before scoping was added is unscoped.
-* A scoped group grants the union of its printer list and every printer whose
-  ``location`` matches one of its locations (case-insensitive, trimmed). An
-  empty list counts as "set": a scoped group with nothing in it grants no
-  printers, so clearing the pickers fails closed rather than open.
-* A user in several groups gets the union of their scopes, and any unscoped
-  group grants full access (permissions are additive across groups, so is
-  printer visibility).
-* Administrators (legacy ``role="admin"`` or the Administrators group) always
-  see every printer. A user in no group is unscoped (they hold no permissions
-  anyway).
-* An API key inherits its owner's scope. A legacy key without an owner keeps
-  full access, as before.
-* With authentication disabled there are no principals and no scoping.
+* Auth disabled, or an admin user: every printer.
+* A user: the union of the printers of each of their groups that has
+  ``restrict_printers`` set, a group's printers being the ones picked for it
+  plus every printer whose location it was given. A user in no such group sees every printer, so
+  installs that never configure this behave exactly as before. A group
+  without the flag doesn't contribute, so permission groups (Operators,
+  Viewers) combine with team groups without widening them.
+* An API key: its own ``printer_ids`` (None = all), narrowed to its owner's
+  scope, so a key can never reach a printer its owner can't.
 
-Everything that lists or touches printers asks this module. The entry points:
-
-``get_printer_scope(request)``
-    The scope of the caller of an HTTP request (cached on ``request.state``).
-    ``None`` means "every printer".
-``visible_printer_ids(db, scope)``
-    The set of printer ids a scope can see, or ``None`` for all.
-``visible_printer_ids_for_user(db, user)`` / ``..._for_user_id``
-    The same, for code that has a user rather than a request (the scheduler,
-    notification fan-out, chat agents).
-``ensure_printer_visible(db, scope, printer_id)``
-    Raise 404 unless the printer is in scope.
-``printer_scope_guard``
-    Router dependency: resolves the scope once and 404s any request whose
-    ``printer_id`` path or query parameter names a printer outside it.
+A printer outside the scope is reported as missing (404), never as forbidden,
+so its id isn't confirmed to a caller who can't see it.
 """
 
 from __future__ import annotations
 
-import hashlib
-import logging
-import time
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import false, func, or_, select
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import false, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-if TYPE_CHECKING:
-    from backend.app.models.user import User
-
-logger = logging.getLogger(__name__)
-
-PRINTER_NOT_FOUND = "Printer not found"
-
-# Request-state attribute names. Kept as constants so tests and other modules
-# do not depend on spelling.
-_STATE_RESOLVED = "printer_scope_resolved"
-_STATE_SCOPE = "printer_scope"
-_STATE_USER_ID = "printer_scope_user_id"
-_STATE_KNOWN = "printer_scope_principal_known"
-_STATE_DEFERRED = "printer_scope_deferred"
-
-
-def normalize_location(value: str | None) -> str | None:
-    """Canonical form used to compare printer locations."""
-    if value is None:
-        return None
-    norm = value.strip().lower()
-    return norm or None
+from backend.app.models.group import Group, group_locations, group_printers
 
 
 @dataclass(frozen=True)
 class PrinterScope:
-    """The printers a scoped principal may see.
+    """The printers a caller may use. ``printer_ids=None`` means all of them."""
 
-    ``None`` (not an instance of this class) is used everywhere for "no
-    restriction"; an instance always restricts.
-    """
+    printer_ids: frozenset[int] | None = None
 
-    user_id: int | None
-    printer_ids: frozenset[int] = field(default_factory=frozenset)
-    locations: frozenset[str] = field(default_factory=frozenset)
+    @property
+    def is_unrestricted(self) -> bool:
+        return self.printer_ids is None
 
-    def allows(self, printer_id: int | None, location: str | None) -> bool:
-        if printer_id is not None and printer_id in self.printer_ids:
+    def allows(self, printer_id: int | None) -> bool:
+        """Whether ``printer_id`` is in scope. ``None`` (no printer) always is."""
+        if printer_id is None or self.printer_ids is None:
             return True
-        loc = normalize_location(location)
-        return loc is not None and loc in self.locations
+        return printer_id in self.printer_ids
 
+    def ensure(self, printer_id: int | None) -> None:
+        """Raise the same 404 a missing printer gets when ``printer_id`` is out of scope."""
+        if not self.allows(printer_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Printer not found")
 
-def group_is_scoped(group: Any) -> bool:
-    return getattr(group, "scope_printer_ids", None) is not None or getattr(group, "scope_locations", None) is not None
+    def intersect(self, other: PrinterScope) -> PrinterScope:
+        if self.printer_ids is None:
+            return other
+        if other.printer_ids is None:
+            return self
+        return PrinterScope(self.printer_ids & other.printer_ids)
 
+    def where(self, column):
+        """A WHERE clause limiting ``column`` (a printer id column) to the scope.
 
-def scope_for_user(user: User | None) -> PrinterScope | None:
-    """Combine the scopes of every group the user belongs to.
-
-    Pure function over the loaded ``user.groups``; see the module docstring
-    for the rules.
-    """
-    if user is None or user.is_admin:
-        return None
-    groups = list(user.groups or [])
-    if not groups:
-        return None
-    ids: set[int] = set()
-    locs: set[str] = set()
-    for group in groups:
-        if not group_is_scoped(group):
+        Returns None when unrestricted so callers can skip the filter. Rows
+        whose printer is NULL stay visible: they aren't bound to any printer
+        (orphaned archives, queue items waiting for a model match).
+        """
+        if self.printer_ids is None:
             return None
-        for pid in group.scope_printer_ids or []:
-            try:
-                ids.add(int(pid))
-            except (TypeError, ValueError):
-                continue
-        for loc in group.scope_locations or []:
-            norm = normalize_location(loc) if isinstance(loc, str) else None
-            if norm:
-                locs.add(norm)
-    return PrinterScope(user_id=user.id, printer_ids=frozenset(ids), locations=frozenset(locs))
+        return column.is_(None) | column.in_(self.printer_ids)
+
+    def where_strict(self, column):
+        """Like ``where`` but also drops rows with no printer."""
+        if self.printer_ids is None:
+            return None
+        return column.in_(self.printer_ids)
 
 
-def printer_scope_clause(scope: PrinterScope | None):
-    """SQL predicate on the ``printers`` table for this scope (None = no filter)."""
+ALL_PRINTERS = PrinterScope()
+
+
+def ensure_model_target_allowed(user, scope: PrinterScope) -> None:
+    """Refuse an "any printer of a model" job from a limited caller that is no user.
+
+    The scheduler keeps such a job within its *creator's* scope, but a job
+    queued through an API key records no creator, or its owner as creator, and
+    a key may be limited to fewer printers than its owner, so a limited key
+    could otherwise reach the rest of the fleet through it. A key comes as
+    ``None`` or as its ``ApiKeyActor``. Users are unaffected: their jobs carry
+    their id.
+    """
+    from backend.app.core.auth import ApiKeyActor
+
+    if (user is None or isinstance(user, ApiKeyActor)) and not scope.is_unrestricted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A caller limited to certain printers must queue to a specific printer, not to any printer of a model",
+        )
+
+
+async def group_printer_ids(db: AsyncSession, group_id: int) -> list[int]:
+    result = await db.execute(
+        select(group_printers.c.printer_id)
+        .where(group_printers.c.group_id == group_id)
+        .order_by(group_printers.c.printer_id)
+    )
+    return list(result.scalars().all())
+
+
+async def group_location_names(db: AsyncSession, group_id: int) -> list[str]:
+    result = await db.execute(
+        select(group_locations.c.location)
+        .where(group_locations.c.group_id == group_id)
+        .order_by(group_locations.c.location)
+    )
+    return list(result.scalars().all())
+
+
+async def groups_printer_ids(db: AsyncSession, group_ids: Iterable[int]) -> frozenset[int]:
+    """Every printer the given groups reach, picked or through a location."""
     from backend.app.models.printer import Printer
 
-    if scope is None:
+    ids = list(group_ids)
+    if not ids:
+        return frozenset()
+    picked = select(group_printers.c.printer_id).where(group_printers.c.group_id.in_(ids))
+    located = (
+        select(Printer.id)
+        .join(group_locations, group_locations.c.location == Printer.location)
+        .where(group_locations.c.group_id.in_(ids))
+    )
+    result = await db.execute(picked.union(located))
+    return frozenset(result.scalars().all())
+
+
+async def resolve_user_printer_scope(db: AsyncSession, user) -> PrinterScope:
+    """Scope of a loaded ``User`` (``groups`` must already be loaded)."""
+    if user.is_admin:
+        return ALL_PRINTERS
+    restricted = [g.id for g in user.groups if g.restrict_printers]
+    if not restricted:
+        return ALL_PRINTERS
+    return PrinterScope(await groups_printer_ids(db, restricted))
+
+
+async def location_grantees(db: AsyncSession, locations: Iterable[str | None]) -> list[str]:
+    """Names of the restricted groups granted any of ``locations``.
+
+    A printer moving between these locations changes who can reach it.
+    """
+    names = [loc for loc in locations if loc]
+    if not names:
+        return []
+    result = await db.execute(
+        select(Group.name)
+        .join(group_locations, group_locations.c.group_id == Group.id)
+        .where(group_locations.c.location.in_(names), Group.restrict_printers.is_(True))
+        .distinct()
+        .order_by(Group.name)
+    )
+    return list(result.scalars().all())
+
+
+async def resolve_user_id_printer_scope(db: AsyncSession, user_id: int | None) -> PrinterScope:
+    """Scope of the user with ``user_id``; no user (VP, auth off) means every printer.
+
+    For background work acting on a user's behalf, such as the scheduler
+    choosing a printer for a queued job. A deleted or deactivated user gets an
+    empty scope rather than everything, so their leftover jobs don't spread
+    onto printers they were never allowed to use.
+    """
+    from sqlalchemy.orm import selectinload
+
+    from backend.app.models.user import User
+
+    if user_id is None:
+        return ALL_PRINTERS
+    result = await db.execute(select(User).where(User.id == user_id).options(selectinload(User.groups)))
+    user = result.scalar_one_or_none()
+    if user is None or not user.is_active:
+        return PrinterScope(frozenset())
+    return await resolve_user_printer_scope(db, user)
+
+
+def api_key_own_scope(api_key) -> PrinterScope:
+    """The key's own ``printer_ids`` allowlist, without its owner's narrowing."""
+    if api_key.printer_ids is None:
+        return ALL_PRINTERS
+    return PrinterScope(frozenset(int(pid) for pid in api_key.printer_ids))
+
+
+async def drop_printers_from_api_keys(db, deleted: Iterable[int] | None = None) -> None:
+    """Take deleted printers out of the API keys limited to them.
+
+    *deleted*: the printers being deleted, or None for every id that no longer
+    has a printer (the start-up repair). SQLite gives a freed id to the next
+    printer created, so a stale id would hand the key that printer. A key whose
+    last printer goes keeps an empty list, which reaches no printer; None would
+    reach all of them. *db* is a session or a connection.
+    """
+    from sqlalchemy import update
+
+    from backend.app.models.api_key import APIKey
+    from backend.app.models.printer import Printer
+
+    if deleted is None:
+        existing = set((await db.execute(select(Printer.id))).scalars().all())
+
+        def keeps(printer_id: int) -> bool:
+            return printer_id in existing
+    else:
+        gone = set(deleted)
+
+        def keeps(printer_id: int) -> bool:
+            return printer_id not in gone
+
+    for key_id, printer_ids in (await db.execute(select(APIKey.id, APIKey.printer_ids))).all():
+        if not isinstance(printer_ids, list):
+            continue  # all printers
+        kept = [printer_id for printer_id in printer_ids if keeps(printer_id)]
+        if kept != printer_ids:
+            await db.execute(update(APIKey).where(APIKey.id == key_id).values(printer_ids=kept))
+
+
+async def drop_printers_from_obico(db, deleted: Iterable[int] | None = None) -> None:
+    """Take deleted printers out of either AI failure detection provider's list.
+
+    As drop_printers_from_api_keys: SQLite would enrol the next printer given a
+    stale id, sending its camera to the ML server and pausing its prints. An
+    empty or missing list means all printers and is left as it is; a list whose
+    last printer goes becomes "[]", which watches none.
+    """
+    import json
+
+    from sqlalchemy import update
+
+    from backend.app.models.printer import Printer
+    from backend.app.models.settings import Settings
+
+    gone = set(deleted) if deleted is not None else None
+    existing = set()
+    if gone is None:
+        existing = set((await db.execute(select(Printer.id))).scalars().all())
+    for key in ("obico_enabled_printers", "octoeverywhere_enabled_printers"):
+        raw = (await db.execute(select(Settings.value).where(Settings.key == key))).scalar()
+        if not raw:
+            continue
+        try:
+            printer_ids = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(printer_ids, list):
+            continue
+        if gone is None:
+            kept = [printer_id for printer_id in printer_ids if printer_id in existing]
+        else:
+            kept = [printer_id for printer_id in printer_ids if printer_id not in gone]
+        if kept != printer_ids:
+            # Written as the settings page writes it ("[1,3]"); "[1, 3]" reads there
+            # as an unsaved change and saves itself again.
+            value = json.dumps(kept, separators=(",", ":"))
+            await db.execute(update(Settings).where(Settings.key == key).values(value=value))
+
+
+async def ensure_printers_exist(db: AsyncSession, printer_ids: Iterable[int | None] | None) -> None:
+    """400 for an id with no printer, before it is stored as a limit.
+
+    SQLite enforces no foreign keys and gives a freed id to the next printer
+    created, which a stored stale id would hand whatever it limits.
+    """
+    from backend.app.models.printer import Printer
+
+    wanted = {printer_id for printer_id in printer_ids or () if printer_id is not None}
+    if not wanted:
+        return
+    found = set((await db.execute(select(Printer.id).where(Printer.id.in_(wanted)))).scalars().all())
+    if missing := sorted(wanted - found):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown printer: {', '.join(map(str, missing))}")
+
+
+# --- OPHQ compatibility layer (merge to 1.3.2) --------------------------------
+# The fork scoped printers with its own helpers (#57), keyed on the group
+# columns scope_printer_ids / scope_locations. Upstream does the same job
+# (#1727) with restrict_printers and the group_printers / group_locations
+# tables; the startup migration copies the fork's group scopes into those
+# tables. The helpers below keep the fork's names and call shapes so its routes
+# work unchanged, but every answer comes from upstream's resolution. Their
+# convention is the fork's: None means every printer.
+
+PRINTER_NOT_FOUND = "Printer not found"
+_STATE_SCOPE = "ophq_printer_scope"
+_STATE_USER_ID = "ophq_printer_scope_user_id"
+
+
+@dataclass(frozen=True)
+class CallerPrinterScope(PrinterScope):
+    """Upstream's scope plus the user behind it (the owner, for an API key).
+
+    The fork's queue keeps a caller's own unassigned rows visible to them, so
+    it needs to know who the caller is, not only which printers they reach.
+    """
+
+    user_id: int | None = None
+
+
+def _scope_ids(scope: PrinterScope | None) -> frozenset[int] | None:
+    if scope is None or scope.printer_ids is None:
         return None
-    parts = []
-    if scope.printer_ids:
-        parts.append(Printer.id.in_(sorted(scope.printer_ids)))
-    if scope.locations:
-        parts.append(func.lower(func.trim(Printer.location)).in_(sorted(scope.locations)))
-    if not parts:
-        return false()
-    return or_(*parts)
+    return scope.printer_ids
+
+
+def _bearer(request: Request) -> HTTPAuthorizationCredentials | None:
+    scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        return None
+    return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+
+
+async def _caller_user_id(credentials: HTTPAuthorizationCredentials | None, x_api_key: str | None) -> int | None:
+    from backend.app.core import auth as _auth
+
+    api_key = await _auth.validated_api_key_from_request(credentials, x_api_key)
+    if api_key is not None:
+        return api_key.user_id
+    if credentials is None:
+        return None
+    user = await _auth.get_current_user_optional(credentials)
+    return user.id if user is not None else None
+
+
+async def get_printer_scope(request: Request) -> CallerPrinterScope | None:
+    """FastAPI dependency: the caller's printer scope (None = every printer).
+
+    A request with no header credentials gets None, as in the fork: auth is
+    off, or the route authenticates with a ?token= and its own dependency
+    decides (upstream's media-token routes apply their own scope).
+    """
+    state = request.state
+    if hasattr(state, _STATE_SCOPE):
+        return getattr(state, _STATE_SCOPE)
+    credentials = _bearer(request)
+    x_api_key = request.headers.get("x-api-key")
+    scope: CallerPrinterScope | None = None
+    if credentials is not None or x_api_key:
+        from backend.app.core import auth as _auth
+
+        resolved = await _auth.resolve_request_printer_scope(credentials, x_api_key)
+        if not resolved.is_unrestricted:
+            user_id = await get_scope_user_id(request)
+            scope = CallerPrinterScope(resolved.printer_ids, user_id=user_id)
+    setattr(state, _STATE_SCOPE, scope)
+    return scope
+
+
+async def get_scope_user_id(request: Request) -> int | None:
+    """The user id behind the request (the owner for an API key), if any."""
+    state = request.state
+    if hasattr(state, _STATE_USER_ID):
+        return getattr(state, _STATE_USER_ID)
+    credentials = _bearer(request)
+    x_api_key = request.headers.get("x-api-key")
+    user_id = await _caller_user_id(credentials, x_api_key) if (credentials is not None or x_api_key) else None
+    setattr(state, _STATE_USER_ID, user_id)
+    return user_id
 
 
 def apply_printer_scope(query, scope: PrinterScope | None):
-    """Add the scope predicate to a ``select(Printer ...)`` query."""
-    clause = printer_scope_clause(scope)
-    return query if clause is None else query.where(clause)
+    """Limit a ``select(Printer ...)`` query to the scope."""
+    from backend.app.models.printer import Printer
+
+    ids = _scope_ids(scope)
+    if ids is None:
+        return query
+    return query.where(Printer.id.in_(sorted(ids)) if ids else false())
 
 
 async def visible_printer_ids(db: AsyncSession, scope: PrinterScope | None) -> set[int] | None:
-    """Printer ids the scope can see, or ``None`` when it can see every printer."""
-    from backend.app.models.printer import Printer
-
-    if scope is None:
-        return None
-    clause = printer_scope_clause(scope)
-    rows = await db.execute(select(Printer.id).where(clause))
-    return {r[0] for r in rows.all()}
+    """Printer ids the scope can see, or None when it can see every printer."""
+    ids = _scope_ids(scope)
+    return None if ids is None else set(ids)
 
 
 async def is_printer_visible(db: AsyncSession, scope: PrinterScope | None, printer_id: int | None) -> bool:
-    from backend.app.models.printer import Printer
-
-    if scope is None:
+    ids = _scope_ids(scope)
+    if ids is None:
         return True
-    if printer_id is None:
-        return False
-    if printer_id in scope.printer_ids:
-        return True
-    if not scope.locations:
-        return False
-    loc = (await db.execute(select(Printer.location).where(Printer.id == printer_id))).scalar_one_or_none()
-    return scope.allows(printer_id, loc)
+    return printer_id is not None and printer_id in ids
 
 
 async def ensure_printer_visible(db: AsyncSession, scope: PrinterScope | None, printer_id: int | None) -> None:
@@ -186,8 +401,7 @@ def column_in_scope(column, visible: set[int] | None, *, include_null: bool = Fa
     """Predicate restricting a ``printer_id`` column to the visible set.
 
     ``visible=None`` means no restriction (returns None). ``include_null``
-    keeps rows that are not tied to any printer (an uploaded archive, a smart
-    plug with no printer).
+    keeps rows that are not tied to any printer.
     """
     if visible is None:
         return None
@@ -197,270 +411,83 @@ def column_in_scope(column, visible: set[int] | None, *, include_null: bool = Fa
     return clause
 
 
-async def _load_user(db: AsyncSession, *, user_id: int | None = None, username: str | None = None) -> User | None:
-    from sqlalchemy.orm import selectinload
-
-    from backend.app.models.user import User
-
-    q = select(User).options(selectinload(User.groups))
-    if user_id is not None:
-        q = q.where(User.id == user_id)
-    elif username:
-        q = q.where(User.username == username)
-    else:
-        return None
-    return (await db.execute(q)).scalar_one_or_none()
-
-
-async def scope_for_user_id(db: AsyncSession, user_id: int | None) -> PrinterScope | None:
+async def scope_for_user_id(db: AsyncSession, user_id: int | None) -> CallerPrinterScope | None:
+    """Scope of the user with ``user_id`` for background work (None = every printer)."""
     if user_id is None:
         return None
-    user = await _load_user(db, user_id=user_id)
+    resolved = await resolve_user_id_printer_scope(db, user_id)
+    if resolved.is_unrestricted:
+        return None
+    return CallerPrinterScope(resolved.printer_ids, user_id=user_id)
+
+
+async def visible_printer_ids_for_user(db: AsyncSession, user) -> set[int] | None:
+    """Printer ids ``user`` may see, or None for every printer (None user = system)."""
     if user is None:
         return None
-    return scope_for_user(user)
-
-
-async def visible_printer_ids_for_user(db: AsyncSession, user: User | None) -> set[int] | None:
-    """Printer ids ``user`` may see, or ``None`` for every printer.
-
-    The entry point for code that acts on behalf of a user outside an HTTP
-    request (scheduler, notifications, chat agents). Pass ``None`` for the
-    system / auth-disabled principal.
-    """
-    if user is None:
-        return None
-    reloaded = await _load_user(db, user_id=user.id)
-    return await visible_printer_ids(db, scope_for_user(reloaded) if reloaded else None)
+    return await visible_printer_ids(db, await scope_for_user_id(db, user.id))
 
 
 async def visible_printer_ids_for_user_id(db: AsyncSession, user_id: int | None) -> set[int] | None:
-    """As :func:`visible_printer_ids_for_user`, by id (``None`` = unscoped)."""
+    """As :func:`visible_printer_ids_for_user`, by id (None = unscoped)."""
     return await visible_printer_ids(db, await scope_for_user_id(db, user_id))
 
 
-# --- API key owner cache ---------------------------------------------------
-# Resolving an API key costs a pbkdf2 verify. The permission dependency on the
-# route already pays that once; resolving the scope pays it again. The scope
-# only needs "which user owns this key", so remember that for a short time,
-# keyed by a hash of the presented secret. The cache never grants access: the
-# route's own dependency still validates the key (and refuses a revoked one).
-_APIKEY_OWNER_TTL = 60.0
-_apikey_owner_cache: dict[str, tuple[float, int | None]] = {}
-
-
 def clear_api_key_owner_cache() -> None:
-    _apikey_owner_cache.clear()
+    """Kept for the fork's tests; upstream resolves API keys without this cache."""
 
 
-async def _api_key_owner_id(db: AsyncSession, key_value: str) -> tuple[bool, int | None]:
-    """Return (valid, owner_user_id) for an API key secret."""
-    from backend.app.core import auth as _auth
-
-    digest = hashlib.sha256(key_value.encode()).hexdigest()
-    now = time.monotonic()
-    hit = _apikey_owner_cache.get(digest)
-    if hit is not None and hit[0] > now:
-        return True, hit[1]
-    api_key = await _auth._validate_api_key(db, key_value)
-    if api_key is None:
-        _apikey_owner_cache.pop(digest, None)
-        return False, None
-    if len(_apikey_owner_cache) > 1024:
-        _apikey_owner_cache.clear()
-    _apikey_owner_cache[digest] = (now + _APIKEY_OWNER_TTL, api_key.user_id)
-    return True, api_key.user_id
-
-
-async def _resolve_principal_user_id(db: AsyncSession, request: Request) -> tuple[bool, int | None]:
-    """Work out who is calling, from the request headers.
-
-    Returns ``(known, user_id)``. ``known`` is False when there are no usable
-    credentials (the route's own auth dependency then decides; this module
-    never raises 401 itself). ``user_id`` is None for a principal with no user
-    (legacy ownerless API key).
-    """
-    import jwt
-    from jwt.exceptions import PyJWTError as JWTError
-
-    from backend.app.core import auth as _auth
-
-    x_api_key = request.headers.get("x-api-key")
-    if x_api_key:
-        valid, owner = await _api_key_owner_id(db, x_api_key)
-        if valid:
-            return True, owner
-    authz = request.headers.get("authorization") or ""
-    scheme, _, token = authz.partition(" ")
-    token = token.strip()
-    if scheme.lower() != "bearer" or not token:
-        return False, None
-    if token.startswith("bb_"):
-        valid, owner = await _api_key_owner_id(db, token)
-        return (True, owner) if valid else (False, None)
-    try:
-        payload = jwt.decode(token, _auth.SECRET_KEY, algorithms=[_auth.ALGORITHM])
-    except JWTError:
-        return False, None
-    username = payload.get("sub")
-    if not username:
-        return False, None
-    user = await _load_user(db, username=username)
-    if user is None:
-        return False, None
-    return True, user.id
-
-
-async def resolve_request_scope(request: Request) -> PrinterScope | None:
-    """Resolve and cache the scope of the principal behind ``request``."""
-    state = request.state
-    if getattr(state, _STATE_RESOLVED, False):
-        return getattr(state, _STATE_SCOPE, None)
-
-    from backend.app.core import auth as _auth
-
-    if not request.headers.get("x-api-key") and not request.headers.get("authorization"):
-        # No header credentials: auth is disabled (no scoping), or the route
-        # authenticates with a ?token= (its checker sets the scope and runs any
-        # deferred checks), or the route's own dependency answers 401. Nothing
-        # to look up, so do not open a database session for it.
-        setattr(state, _STATE_SCOPE, None)
-        setattr(state, _STATE_USER_ID, None)
-        setattr(state, _STATE_KNOWN, False)
-        setattr(state, _STATE_RESOLVED, True)
-        return None
-
-    scope: PrinterScope | None = None
-    user_id: int | None = None
-    # "known" is False when the request carries no usable header credentials:
-    # either auth is disabled (no scoping at all) or the route authenticates
-    # some other way (a ?token= query parameter), in which case the token
-    # checker sets the scope later and runs any deferred checks.
-    known = False
-    async with _auth.async_session() as db:
-        if await _auth.is_auth_enabled(db):
-            known, user_id = await _resolve_principal_user_id(db, request)
-            if known and user_id is not None:
-                user = await _load_user(db, user_id=user_id)
-                if user is None or not user.is_active:
-                    # A key whose owner is gone or disabled: fail closed. The
-                    # route's own auth dependency refuses such callers anyway.
-                    scope = PrinterScope(user_id=user_id)
-                else:
-                    scope = scope_for_user(user)
-        else:
-            known = True
-    setattr(state, _STATE_SCOPE, scope)
-    setattr(state, _STATE_USER_ID, user_id)
-    setattr(state, _STATE_KNOWN, known)
-    setattr(state, _STATE_RESOLVED, True)
-    return scope
-
-
-def set_request_scope(request: Request, scope: PrinterScope | None, user_id: int | None) -> None:
-    """Record a scope resolved by other means (camera and Cam Wall tokens)."""
-    setattr(request.state, _STATE_SCOPE, scope)
-    setattr(request.state, _STATE_USER_ID, user_id)
-    setattr(request.state, _STATE_KNOWN, True)
-    setattr(request.state, _STATE_RESOLVED, True)
-
-
-async def run_deferred_scope_checks(request: Request) -> None:
-    """Run resource checks that waited for a query-token principal."""
-    checks = getattr(request.state, _STATE_DEFERRED, None) or []
-    setattr(request.state, _STATE_DEFERRED, [])
-    for check in checks:
-        await check(request)
-
-
-async def get_printer_scope(request: Request) -> PrinterScope | None:
-    """FastAPI dependency: the caller's printer scope (None = every printer)."""
-    return await resolve_request_scope(request)
-
-
-async def get_scope_user_id(request: Request) -> int | None:
-    """The user id behind the request (the owner for an API key), if any."""
-    await resolve_request_scope(request)
-    return getattr(request.state, _STATE_USER_ID, None)
-
-
-def _int_or_none(value: Any) -> int | None:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-async def enforce_request_printer_ids(request: Request, scope: PrinterScope | None) -> None:
-    """404 when a ``printer_id`` path or query parameter is outside ``scope``."""
-    if scope is None:
-        return
-    candidates: list[int] = []
-    pid = _int_or_none(request.path_params.get("printer_id"))
-    if pid is not None:
-        candidates.append(pid)
-    for raw in request.query_params.getlist("printer_id"):
-        qid = _int_or_none(raw)
-        # Non-positive values are sentinels (-1 = "unassigned" on the queue).
-        if qid is not None and qid > 0:
-            candidates.append(qid)
-    if not candidates:
-        return
-    from backend.app.core import auth as _auth
-
-    async with _auth.async_session() as db:
-        for candidate in candidates:
-            await ensure_printer_visible(db, scope, candidate)
-
-
-def printer_resource_guard(model: Any, param: str, *, column: str = "printer_id", not_found: str = "Not found"):
+def printer_resource_guard(model, param: str, *, column: str = "printer_id", not_found: str = "Not found"):
     """Router dependency for routes keyed by a printer-owned row.
 
-    When the path has ``param`` (e.g. ``archive_id``), load that row's
-    ``column`` and answer 404 ``not_found`` if it names a printer outside the
-    caller's scope. Rows not tied to any printer (NULL) stay visible. A
-    missing row is left to the route, which answers its own 404.
+    When the path has ``param`` (e.g. ``entry_id``), load that row's ``column``
+    and answer 404 ``not_found`` if it names a printer outside the caller's
+    scope. Rows tied to no printer stay visible; a missing row is left to the
+    route, which answers its own 404.
     """
 
-    async def _check(request: Request) -> None:
-        rid = _int_or_none(request.path_params.get(param))
+    async def _guard(request: Request) -> None:
+        raw = request.path_params.get(param)
+        try:
+            rid = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            rid = None
         if rid is None:
             return
-        scope = await resolve_request_scope(request)
+        scope = await get_printer_scope(request)
         if scope is None:
             return
         from backend.app.core import auth as _auth
 
         async with _auth.async_session() as db:
             row = (await db.execute(select(getattr(model, column)).where(model.id == rid))).first()
-            if row is None or row[0] is None:
-                return
-            if not await is_printer_visible(db, scope, row[0]):
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
-
-    async def _guard(request: Request) -> None:
-        if param not in request.path_params:
-            return
-        await resolve_request_scope(request)
-        if not getattr(request.state, _STATE_KNOWN, True):
-            deferred = getattr(request.state, _STATE_DEFERRED, None)
-            if deferred is None:
-                deferred = []
-                setattr(request.state, _STATE_DEFERRED, deferred)
-            deferred.append(_check)
-            return
-        await _check(request)
+        if row is not None and row[0] is not None and not scope.allows(row[0]):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
 
     return _guard
 
 
 async def printer_scope_guard(request: Request) -> None:
-    """Router-level dependency applied to every HTTP router.
+    """Router-level dependency applied to every HTTP router in main.py.
 
-    Resolves the caller's scope once per request and refuses any request that
-    names an out-of-scope printer in a ``printer_id`` path or query parameter.
-    Routes that take printer ids in a body, or that list printer-keyed rows,
-    filter with the helpers above.
+    Answers 404 ``Printer not found`` when a ``printer_id`` path or query
+    parameter names a printer outside the caller's scope. Routes that take
+    printer ids in a body, or list printer-keyed rows, still filter themselves.
+    The fork's own routes (worklog, printer groups, filament matching and
+    others) rely on this rather than on per-route checks.
     """
-    scope = await resolve_request_scope(request)
-    await enforce_request_printer_ids(request, scope)
+    scope = await get_printer_scope(request)
+    if scope is None:
+        return
+    candidates: list[int] = []
+    raw_values = [request.path_params.get("printer_id"), *request.query_params.getlist("printer_id")]
+    for index, raw in enumerate(raw_values):
+        try:
+            value = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            continue
+        # Query values below 1 are sentinels (-1 = "unassigned" on the queue).
+        if value is not None and (index == 0 or value > 0):
+            candidates.append(value)
+    for printer_id in candidates:
+        scope.ensure(printer_id)

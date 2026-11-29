@@ -26,27 +26,27 @@ export function MaintenanceLog({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<string>('inspection');
   const [notes, setNotes] = useState('');
-  const queryKey = ['maintenanceLog', printerId];
+  const queryKey = ['maintenanceWorkLog', printerId];
 
   const { data: entries = [] } = useQuery({
     queryKey,
-    queryFn: () => api.getMaintenanceLog(printerId),
+    queryFn: () => api.getMaintenanceWorkLog(printerId),
   });
 
   const addMutation = useMutation({
-    mutationFn: () => api.addMaintenanceLog(printerId, { title: title.trim(), category, notes: notes.trim() || null }),
+    mutationFn: () => api.addMaintenanceWorkLog(printerId, { title: title.trim(), category, notes: notes.trim() || null }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey });
       setAdding(false);
       setTitle('');
       setNotes('');
-      showToast(t('maintenance.log.logged'), 'success');
+      showToast(t('maintenance.worklog.logged'), 'success');
     },
-    onError: (error: Error) => showToast(error.message || t('maintenance.log.failed'), 'error'),
+    onError: (error: Error) => showToast(error.message || t('maintenance.worklog.failed'), 'error'),
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (entryId: number) => api.deleteMaintenanceLog(entryId),
+    mutationFn: (entryId: number) => api.deleteMaintenanceWorkLog(entryId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey }),
     onError: (error: Error) => showToast(error.message, 'error'),
   });
@@ -59,12 +59,12 @@ export function MaintenanceLog({
       <div className="flex items-center justify-between mb-3">
         <h3 className="text-sm font-medium text-white flex items-center gap-2">
           <ClipboardList className="w-4 h-4 text-bambu-gray" />
-          {t('maintenance.log.title')}
+          {t('maintenance.worklog.title')}
         </h3>
         {canAdd && !adding && (
           <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
             <Plus className="w-3.5 h-3.5" />
-            {t('maintenance.log.add')}
+            {t('maintenance.worklog.add')}
           </Button>
         )}
       </div>
@@ -79,7 +79,7 @@ export function MaintenanceLog({
         >
           <div className="flex flex-col sm:flex-row gap-2">
             <label className="sr-only" htmlFor={`mlog-title-${printerId}`}>
-              {t('maintenance.log.task')}
+              {t('maintenance.worklog.task')}
             </label>
             <input
               id={`mlog-title-${printerId}`}
@@ -89,11 +89,11 @@ export function MaintenanceLog({
               autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={t('maintenance.log.taskPlaceholder')}
+              placeholder={t('maintenance.worklog.taskPlaceholder')}
               className="flex-1 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-sm text-white focus:border-bambu-green focus:outline-none"
             />
             <label className="sr-only" htmlFor={`mlog-cat-${printerId}`}>
-              {t('maintenance.log.category')}
+              {t('maintenance.worklog.category')}
             </label>
             <select
               id={`mlog-cat-${printerId}`}
@@ -103,13 +103,13 @@ export function MaintenanceLog({
             >
               {MAINTENANCE_LOG_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
-                  {t(`maintenance.log.categories.${c}`)}
+                  {t(`maintenance.worklog.categories.${c}`)}
                 </option>
               ))}
             </select>
           </div>
           <label className="sr-only" htmlFor={`mlog-notes-${printerId}`}>
-            {t('maintenance.log.notes')}
+            {t('maintenance.worklog.notes')}
           </label>
           <textarea
             id={`mlog-notes-${printerId}`}
@@ -117,7 +117,7 @@ export function MaintenanceLog({
             maxLength={4000}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder={t('maintenance.log.notes')}
+            placeholder={t('maintenance.worklog.notes')}
             className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-sm text-white focus:border-bambu-green focus:outline-none"
           />
           <div className="flex gap-2 justify-end">
@@ -125,14 +125,14 @@ export function MaintenanceLog({
               {t('common.cancel')}
             </Button>
             <Button size="sm" type="submit" disabled={!title.trim() || addMutation.isPending}>
-              {t('maintenance.log.save')}
+              {t('maintenance.worklog.save')}
             </Button>
           </div>
         </form>
       )}
 
       {entries.length === 0 ? (
-        <p className="text-xs text-bambu-gray">{t('maintenance.log.empty')}</p>
+        <p className="text-xs text-bambu-gray">{t('maintenance.worklog.empty')}</p>
       ) : (
         <ul className="space-y-2">
           {entries.map((e) => (
@@ -142,8 +142,8 @@ export function MaintenanceLog({
                   <span className="truncate">{e.title}</span>
                   <span className="px-1.5 py-0.5 text-[10px] rounded bg-bambu-dark text-bambu-gray">
                     {e.scheduled
-                      ? t('maintenance.log.scheduled')
-                      : t(`maintenance.log.categories.${e.category}`, e.category)}
+                      ? t('maintenance.worklog.scheduled')
+                      : t(`maintenance.worklog.categories.${e.category}`, e.category)}
                   </span>
                 </div>
                 <div className="text-xs text-bambu-gray">
@@ -158,8 +158,8 @@ export function MaintenanceLog({
                   type="button"
                   onClick={() => deleteMutation.mutate(e.id)}
                   className="p-1 text-bambu-gray hover:text-red-500 shrink-0"
-                  aria-label={t('maintenance.log.delete')}
-                  data-tip={t('maintenance.log.delete')}
+                  aria-label={t('maintenance.worklog.delete')}
+                  data-tip={t('maintenance.worklog.delete')}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

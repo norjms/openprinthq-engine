@@ -99,7 +99,9 @@ async def _cleanup_expired(db: AsyncSession) -> None:
 
 
 @router.post("", response_model=SessionOut, status_code=201)
-async def start_upload(body: StartBody, db: AsyncSession = Depends(get_db), user: User | None = Depends(_upload)):
+async def start_upload(
+    body: StartBody, db: AsyncSession = Depends(get_db, scope="function"), user: User | None = Depends(_upload)
+):
     try:
         validate_print_filename(body.filename)
     except InvalidFilenameError as e:
@@ -124,7 +126,9 @@ async def start_upload(body: StartBody, db: AsyncSession = Depends(get_db), user
 
 
 @router.get("/{session_id}", response_model=SessionOut)
-async def upload_status(session_id: str, db: AsyncSession = Depends(get_db), user: User | None = Depends(_upload)):
+async def upload_status(
+    session_id: str, db: AsyncSession = Depends(get_db, scope="function"), user: User | None = Depends(_upload)
+):
     return _out(await _get(db, session_id, user))
 
 
@@ -133,7 +137,7 @@ async def upload_piece(
     session_id: str,
     request: Request,
     offset: int = Query(..., ge=0),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: User | None = Depends(_upload),
 ):
     s = await _get(db, session_id, user)
@@ -156,7 +160,9 @@ async def upload_piece(
 
 
 @router.post("/{session_id}/complete")
-async def complete_upload(session_id: str, db: AsyncSession = Depends(get_db), user: User | None = Depends(_upload)):
+async def complete_upload(
+    session_id: str, db: AsyncSession = Depends(get_db, scope="function"), user: User | None = Depends(_upload)
+):
     from backend.app.api.routes.library import upload_file
 
     s = await _get(db, session_id, user)
@@ -180,7 +186,9 @@ async def complete_upload(session_id: str, db: AsyncSession = Depends(get_db), u
 
 
 @router.delete("/{session_id}")
-async def abandon_upload(session_id: str, db: AsyncSession = Depends(get_db), user: User | None = Depends(_upload)):
+async def abandon_upload(
+    session_id: str, db: AsyncSession = Depends(get_db, scope="function"), user: User | None = Depends(_upload)
+):
     s = await _get(db, session_id, user)
     _part(s.id).unlink(missing_ok=True)
     await db.delete(s)

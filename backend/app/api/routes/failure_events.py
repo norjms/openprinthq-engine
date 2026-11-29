@@ -64,7 +64,7 @@ async def list_events(
     printer_id: int | None = None,
     unacknowledged: bool = False,
     limit: int = Query(100, ge=1, le=1000),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -102,7 +102,7 @@ async def ack_printer(
 
 @router.get("/failure-detection/policy", response_model=FailurePolicy)
 async def get_policy(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.SETTINGS_READ),
 ):
     return FailurePolicy(
@@ -114,7 +114,7 @@ async def get_policy(
 @router.put("/failure-detection/policy", response_model=FailurePolicy)
 async def put_policy(
     body: FailurePolicy,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.SETTINGS_UPDATE),
 ):
     for key, value in (

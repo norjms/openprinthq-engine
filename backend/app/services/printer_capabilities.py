@@ -124,8 +124,11 @@ class PrinterCapabilities:
 
 
 def _connection_type(printer) -> str:
-    # Pre-migration rows / older callers may not have the attribute yet.
-    return getattr(printer, "connection_type", None) or CONNECTION_BAMBU
+    # Pre-migration rows / older callers may not have the attribute yet. Anything
+    # that is not a non-empty string (a stand-in object in a test, for one) is a
+    # Bambu printer, so upstream's print-complete path is not taken for Klipper's.
+    value = getattr(printer, "connection_type", None)
+    return value if isinstance(value, str) and value else CONNECTION_BAMBU
 
 
 def capabilities_for(printer) -> PrinterCapabilities:

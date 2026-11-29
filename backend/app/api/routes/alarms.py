@@ -136,7 +136,7 @@ async def list_alarms(
     include_dismissed: bool = Query(False, description="Active list: also the alarms someone dismissed"),
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -169,7 +169,7 @@ async def list_alarms(
 
 @router.get("/alarms/summary", response_model=AlarmSummary)
 async def alarm_summary(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -199,7 +199,7 @@ async def alarm_summary(
 async def ack_alarm(
     alarm_id: int,
     body: AckBody | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -213,7 +213,7 @@ async def ack_alarm(
 async def dismiss_alarm(
     alarm_id: int,
     body: AckBody | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -227,7 +227,7 @@ async def dismiss_alarm(
 async def suppress_alarm(
     alarm_id: int,
     body: AckBody | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -240,7 +240,7 @@ async def suppress_alarm(
 @router.get("/alarm-suppressions", response_model=list[SuppressionOut])
 async def list_suppressions(
     printer_id: int | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -259,7 +259,7 @@ async def list_suppressions(
 @router.delete("/alarm-suppressions/{suppression_id}")
 async def delete_suppression(
     suppression_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -285,7 +285,7 @@ async def ack_printer_alarms(
 @router.get("/alarms/{alarm_id}", response_model=AlarmOut)
 async def get_alarm(
     alarm_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):

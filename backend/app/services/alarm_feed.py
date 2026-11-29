@@ -112,7 +112,7 @@ def hms_short_code(err) -> str:
 
 
 def _hms_alarms(state) -> list[Alarm]:
-    from backend.app.services.hms_errors import get_error_description, is_internal_code
+    from backend.app.services.hms_errors import describe_fault, get_error_description, is_internal_code
 
     out: dict[str, Alarm] = {}
     for err in getattr(state, "hms_errors", None) or []:
@@ -129,7 +129,16 @@ def _hms_alarms(state) -> list[Alarm]:
         # Internal codes (no published text) are not shown by Bambu Studio either.
         if is_internal_code(full_code):
             continue
-        text = get_error_description(short, full_code) or getattr(err, "message", "") or f"HMS {short}"
+        # The parser resolves the text per model (#2926); the catalogue lookups
+        # cover states built without it (no full code: the short form, as the
+        # notification path does).
+        text = (
+            getattr(err, "description", None)
+            or describe_fault(full_code)
+            or get_error_description(short)
+            or getattr(err, "message", "")
+            or f"HMS {short}"
+        )
         prev = out.get(short)
         if prev is None or SEVERITIES.index(severity) < SEVERITIES.index(prev.severity):
             out[short] = Alarm("bambu", short, severity, text, full_code.upper() if full_code else None)
