@@ -943,6 +943,35 @@ PREVIEW_RETRY_AFTER_S = 60
 _preview_refused_until: dict[str, float] = {}
 
 
+async def preview_frame_if_allowed(ip_address: str, access_code: str, timeout: float = 10.0) -> bytes | None:
+    """The port 6000 preview image, unless the printer refused it within the last ``PREVIEW_RETRY_AFTER_S``."""
+    if time.monotonic() < _preview_refused_until.get(ip_address, 0.0):
+        return None
+    logger.info("No RTSP frame from %s; trying the preview image on port %s", ip_address, PREVIEW_PORT)
+    frame = await read_preview_frame(ip_address, access_code, timeout=timeout)
+    if frame:
+        _preview_refused_until.pop(ip_address, None)
+        logger.info("Successfully captured preview frame bytes: %s bytes", len(frame))
+        return frame
+    _preview_refused_until[ip_address] = time.monotonic() + PREVIEW_RETRY_AFTER_S
+    return None
+
+
+async def rtsp_port_open(ip_address: str, model: str | None, timeout: float = 2.0) -> bool:
+    """Whether the printer accepts a connection on its RTSP port (322); closed with LAN Only Liveview off."""
+    try:
+        async with asyncio.timeout(timeout):
+            _reader, writer = await asyncio.open_connection(ip_address, get_camera_port(model))
+    except (OSError, TimeoutError):
+        return False
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except (OSError, ssl.SSLError):
+        pass  # best-effort close
+    return True
+
+
 async def _capture_fallback_frame_bytes(ip_address: str, access_code: str, budget: float) -> bytes | None:
     """A frame for an RTSP model whose port 322 gave nothing (LAN Only Liveview off).
 
@@ -958,14 +987,11 @@ async def _capture_fallback_frame_bytes(ip_address: str, access_code: str, budge
         return frame
 
     started = time.monotonic()
-    if time.monotonic() >= _preview_refused_until.get(ip_address, 0.0):
-        logger.info("No RTSP frame from %s; trying the preview image on port %s", ip_address, PREVIEW_PORT)
-        frame = await read_preview_frame(ip_address, access_code, timeout=float(min(budget, 10)))
-        if frame:
-            _preview_refused_until.pop(ip_address, None)
-            logger.info("Successfully captured preview frame bytes: %s bytes", len(frame))
-            return frame
-        _preview_refused_until[ip_address] = time.monotonic() + PREVIEW_RETRY_AFTER_S
+    frame = await preview_frame_if_allowed(ip_address, access_code, timeout=float(min(budget, 10)))
+    if frame:
+        # Each preview takes about two seconds; the cloud stream, once it runs, answers at once.
+        camera_cloud.start_cloud_stream(ip_address)
+        return frame
 
     frame = await camera_cloud.read_cloud_frame(ip_address, timeout=max(3.0, budget - (time.monotonic() - started)))
     if frame:
