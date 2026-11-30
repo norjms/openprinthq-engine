@@ -3550,6 +3550,12 @@ async def _run_migrations(conn):
     # Migration: Add print_hours_offset column to printers (baseline hours adjustment)
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN print_hours_offset REAL DEFAULT 0.0")
 
+    # Migration: the printer's own print time for maintenance (services/printer_print_time)
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN reported_print_seconds INTEGER")
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN reported_print_source VARCHAR(32)")
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN reported_print_counters TEXT")
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN reported_print_at TIMESTAMP")
+
     # Migration: Add queue notification event columns to notification_providers
     await _safe_execute(conn, "ALTER TABLE notification_providers ADD COLUMN on_queue_job_added BOOLEAN DEFAULT 0")
     try:
