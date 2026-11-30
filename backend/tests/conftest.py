@@ -89,6 +89,19 @@ if os.environ.get("TEST_POSTGRES_URL"):
     APP_DATABASE_URL = _pg_server.set(database=_pg_app_db).render_as_string(hide_password=False)
     TEST_PG_URL = _pg_server.set(database=_pg_test_db).render_as_string(hide_password=False)
 
+# TEST_DATABASE_URL (tests/_testdb.py, the run CI does on PostgreSQL) has already
+# pointed DATABASE_URL at this worker's own PostgreSQL database. The app must keep
+# that URL: its dialect branches (core/db_dialect.is_postgres) have to match the
+# PostgreSQL engine the fixtures use, or a settings upsert compiles SQLite SQL
+# against PostgreSQL.
+from backend.tests._testdb import (  # noqa: E402
+    POSTGRES as _TESTDB_POSTGRES,
+    WORKER_URL as _TESTDB_WORKER_URL,
+)
+
+if _TESTDB_POSTGRES and TEST_PG_URL is None:
+    APP_DATABASE_URL = _TESTDB_WORKER_URL
+
 os.environ["DATABASE_URL"] = APP_DATABASE_URL
 
 
@@ -109,6 +122,17 @@ def _assert_disposable_database(url, source: str) -> None:
     instead of reaching the database.
     """
     database = str(getattr(url, "database", "") or "")
+    if _TESTDB_POSTGRES and TEST_PG_URL is None:
+        from sqlalchemy.engine import make_url
+
+        expected = make_url(_TESTDB_WORKER_URL)
+        if (
+            str(getattr(url, "drivername", "")) == "postgresql+asyncpg"
+            and getattr(url, "host", None) == expected.host
+            and database == expected.database
+        ):
+            return
+        raise RuntimeError(f"Refusing to run tests: {source} resolves to {url!r}, not this worker's test database.")
     if TEST_PG_URL is not None:
         if (
             str(getattr(url, "drivername", "")) == "postgresql+asyncpg"
@@ -164,16 +188,6 @@ init_app_database()
 
 # Use in-memory SQLite for tests
 from backend.tests._testdb import WORKER_URL as TEST_DATABASE_URL  # noqa: E402,F401  (kept for tests that read it)
-
-
-def pytest_collection_modifyitems(config, items):
-    """On PostgreSQL, skip the tests of SQLite-specific behaviour."""
-    if TEST_PG_URL is None:
-        return
-    skip = pytest.mark.skip(reason="SQLite-specific behaviour; the suite runs on PostgreSQL")
-    for item in items:
-        if item.get_closest_marker("sqlite_only"):
-            item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)
@@ -1169,6 +1183,12 @@ def pytest_collection_modifyitems(config, items):
     default). They still run in the default, SQLite pass."""
     from backend.tests._testdb import POSTGRES
 
+    if TEST_PG_URL is not None or POSTGRES:
+        # Tests marked sqlite_only (upstream's marker) are about SQLite itself.
+        sqlite_only = pytest.mark.skip(reason="SQLite-specific behaviour; the suite runs on PostgreSQL")
+        for item in items:
+            if item.get_closest_marker("sqlite_only"):
+                item.add_marker(sqlite_only)
     if not POSTGRES:
         return
     skip = pytest.mark.skip(reason="SQLite-specific (migrations, dialect detection); runs without TEST_DATABASE_URL")
