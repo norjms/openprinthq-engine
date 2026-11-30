@@ -2103,6 +2103,12 @@ def printer_state_to_dict(
                 # material label on every push (PSF-3).
                 "filament_type": n.get("filament_type", ""),
                 "addr_id": n.get("addr_id"),
+                # H3C per-hotend heater, feeding spool, bound units, swap count
+                "current_temp": n.get("current_temp"),
+                "target_temp": n.get("target_temp"),
+                "slot_now": n.get("slot_now"),
+                "bind_ams": n.get("bind_ams") or [],
+                "switch_count": n.get("switch_count"),
             }
             for n in (state.nozzle_rack or [])
         ],

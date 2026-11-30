@@ -1094,6 +1094,30 @@ def nozzle_print_time_s(value: object) -> int | None:
     return int(value)
 
 
+def nozzle_temps(value: object) -> tuple[int | None, int | None]:
+    """A rack hotend's (current, target) temperature from its ``nozzle_info`` ``temp``.
+
+    The H3C packs both into one int, the current reading in the low 16 bits and
+    the target in the high 16 (Bambu Studio DevNozzleSystemParser::ParseV2_0).
+    Models that leave it out stay (None, None) so the UI shows no reading.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None, None
+    return value & 0xFFFF, (value >> 16) & 0xFFFF
+
+
+def nozzle_slot_now(value: object, layout: TrayLayout | None = None) -> int | None:
+    """Global tray id of the spool feeding a rack hotend, from its ``snow``.
+
+    ``snow`` is ``(ams_id << 8) | slot``; a slot byte of 0xFF means no spool
+    (Bambu Studio resets slot_now then), even when the high byte names one of
+    the H3C's inputs 247-255, so it is checked before decode_wire_slot.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or (value & 0xFF) == 0xFF:
+        return None
+    return decode_wire_slot(value, layout)
+
+
 # What await_cali_ack reports when the printer did not answer a K-profile write
 # in time. Not a refusal: firmware that predates the ack never answers.
 CALI_ACK_UNCONFIRMED = "no acknowledgement from printer"
@@ -6044,6 +6068,7 @@ class BambuMQTTClient:
                 # (IDs 16-21 on H2C). Store ALL entries so the frontend can use them
                 # for hover cards on both the L/R indicator and the nozzle rack card.
                 if nozzle_info:
+                    layout = self.tray_layout
                     self.state.nozzle_rack = sorted(
                         [
                             {
@@ -6065,8 +6090,24 @@ class BambuMQTTClient:
                                 "filament_type": str(n.get("tray_type", "") or n.get("filament_type", "")),
                                 # H3C: home rack position 0-8 (the mounted hotend reports id 0)
                                 "addr_id": n.get("addr_id") if isinstance(n.get("addr_id"), int) else None,
+                                # H3C: each hotend's own heater, packed current | target << 16
+                                "current_temp": nozzle_temps(n.get("temp"))[0],
+                                "target_temp": nozzle_temps(n.get("temp"))[1],
+                                # H3C: global tray id of the spool feeding this hotend now ("snow")
+                                "slot_now": nozzle_slot_now(n.get("snow"), layout),
+                                # H3C: units this hotend is bound to, as Studio reads "bind_ams"
+                                "bind_ams": [
+                                    b for b in n.get("bind_ams", []) if isinstance(b, int) and not isinstance(b, bool)
+                                ]
+                                if isinstance(n.get("bind_ams"), list)
+                                else [],
+                                # H3C: times this hotend has been swapped onto the toolhead ("c_t")
+                                "switch_count": n.get("c_t")
+                                if isinstance(n.get("c_t"), int) and not isinstance(n.get("c_t"), bool)
+                                else None,
                             }
                             for i, n in enumerate(nozzle_info)
+                            if isinstance(n, dict)
                         ],
                         key=lambda x: x["id"],
                     )

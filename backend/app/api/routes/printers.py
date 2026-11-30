@@ -14,6 +14,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
+from backend.app.api.routes.cloud import cloud_caller
 from backend.app.core import database
 from backend.app.core.auth import (
     RequestPrinterScope,
@@ -62,7 +63,6 @@ from backend.app.schemas.printer import (
     hms_error_responses,
 )
 from backend.app.services import camera_light as camera_light_service, drying_preflight, kprofile_drift
-from backend.app.api.routes.cloud import cloud_caller
 from backend.app.services.bambu_cloud_access_code import CloudAccessCodeError, access_code_from_cloud
 from backend.app.services.bambu_ftp import (
     DownloadDeadlineExceeded,
@@ -1174,6 +1174,11 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
             filament_id=n.get("filament_id", ""),
             filament_type=n.get("filament_type", ""),
             addr_id=n.get("addr_id"),
+            current_temp=n.get("current_temp"),
+            target_temp=n.get("target_temp"),
+            slot_now=n.get("slot_now"),
+            bind_ams=n.get("bind_ams") or [],
+            switch_count=n.get("switch_count"),
         )
         for n in (state.nozzle_rack or [])
     ]

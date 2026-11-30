@@ -20888,6 +20888,25 @@
       ],
       "title": "Addr Id"
      },
+     "bind_ams": {
+      "default": [],
+      "items": {
+       "type": "integer"
+      },
+      "title": "Bind Ams",
+      "type": "array"
+     },
+     "current_temp": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Current Temp"
+     },
      "filament_color": {
       "default": "",
       "title": "Filament Color",
@@ -20939,6 +20958,17 @@
       "title": "Serial Number",
       "type": "string"
      },
+     "slot_now": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Slot Now"
+     },
      "stat": {
       "anyOf": [
        {
@@ -20949,6 +20979,28 @@
        }
       ],
       "title": "Stat"
+     },
+     "switch_count": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Switch Count"
+     },
+     "target_temp": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Target Temp"
      },
      "wear": {
       "anyOf": [
@@ -27181,6 +27233,41 @@
      }
     },
     "title": "PrinterMaintenanceUpdate",
+    "type": "object"
+   },
+   "PrinterProbeRequest": {
+    "properties": {
+     "connection_type": {
+      "maxLength": 20,
+      "minLength": 1,
+      "title": "Connection Type",
+      "type": "string"
+     },
+     "ip_address": {
+      "maxLength": 253,
+      "minLength": 1,
+      "title": "Ip Address",
+      "type": "string"
+     },
+     "port": {
+      "anyOf": [
+       {
+        "maximum": 65535.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Port"
+     }
+    },
+    "required": [
+     "ip_address",
+     "connection_type"
+    ],
+    "title": "PrinterProbeRequest",
     "type": "object"
    },
    "PrinterResponse": {
@@ -68960,7 +69047,7 @@
     ]
    },
    "post": {
-    "description": "Add a new printer.\n\nVerifies the MQTT connection succeeds before persisting. A wrong access\ncode or unreachable IP would otherwise create a printer row that shows\nas an empty / never-connecting card on the dashboard \u2014 those reports\nwere turning into support tickets that all traced back to a mistyped\naccess code.",
+    "description": "Add a new printer.\n\nVerifies the MQTT connection succeeds before persisting. A wrong access\ncode or unreachable IP would otherwise create a printer row that shows\nas an empty / never-connecting card on the dashboard \u2014 those reports\nwere turning into support tickets that all traced back to a mistyped\naccess code.\n\nA Bambu printer added without an access code gets it from the signed-in\nBambu account, matched by serial (the account's device list carries each\nprinter's LAN access code).",
     "operationId": "printers_create_printer",
     "requestBody": {
      "content": {
@@ -69425,6 +69512,51 @@
      }
     ],
     "summary": "List Out Of Service",
+    "tags": [
+     "printers"
+    ]
+   }
+  },
+  "/api/v1/printers/probe": {
+   "post": {
+    "description": "Check that a non-Bambu printer answers on the transport Add printer chose.\n\nSaves nothing. When the chosen transport doesn't answer, ``suggestions``\nlists the transports that do (OpenPrintHQ, 2026-11-30: a Snapmaker U1 was\nsaved as a Snapmaker 2.0 on a closed port and never connected).",
+    "operationId": "printers_probe_printer_connection",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PrinterProbeRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Probe Printer Connection",
     "tags": [
      "printers"
     ]
