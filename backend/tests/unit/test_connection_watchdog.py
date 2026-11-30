@@ -159,3 +159,19 @@ class TestSweepIsFaultTolerant:
 
         assert await _sweep({1: bad, 2: good}) == 2
         good.force_reconnect_stale_session.assert_called_once()
+
+
+class TestNonMqttClients:
+    """Moonraker, Snapmaker and the other external clients reconnect on their own
+    and carry none of the MQTT fields; the sweep must skip them quietly."""
+
+    @pytest.mark.asyncio
+    async def test_skips_a_client_without_mqtt_fields(self, caplog):
+        moonraker = SimpleNamespace(state=SimpleNamespace(connected=False), ip_address="192.168.1.58")
+        bambu = _client(connected=False, last_message_age=9999.0)
+
+        with caplog.at_level("WARNING"):
+            assert await _sweep({5: moonraker, 1: bambu}) == 1
+
+        bambu.force_reconnect_stale_session.assert_called_once()
+        assert "Connection watchdog failed" not in caplog.text

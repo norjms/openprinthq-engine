@@ -12160,6 +12160,13 @@ async def _recover_dead_printer_sessions() -> int:
 
     for printer_id, client in list(printer_manager._clients.items()):
         try:
+            # Only Bambu MQTT clients have a paho session that can die quietly.
+            # Moonraker, Snapmaker, PrusaLink and the other external clients run
+            # their own reconnect/poll loops and have none of the fields read
+            # below; sweeping them only logged a failure every minute per printer
+            # (OpenPrintHQ, 2026-11-30).
+            if not hasattr(client, "_last_message_time") or not hasattr(client, "force_reconnect_stale_session"):
+                continue
             if client.state.connected:
                 _connection_watchdog_last_attempt.pop(printer_id, None)
                 continue
