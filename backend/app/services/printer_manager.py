@@ -466,6 +466,7 @@ class PrinterManager:
         self._on_finish_photo_moment: Callable[[int, dict], None] | None = None
         self._on_status_change: Callable[[int, PrinterState], None] | None = None
         self._on_ams_change: Callable[[int, list], None] | None = None
+        self._on_toolhead_filament_change: Callable[[int, list], None] | None = None
         self._on_fts_inlet_change: Callable[[int, int, str], None] | None = None
         self._on_layer_change: Callable[[int, int], None] | None = None
         self._on_print_progress: Callable[[int, int], None] | None = None
@@ -743,6 +744,10 @@ class PrinterManager:
         """Set callback for AMS data change events."""
         self._on_ams_change = callback
 
+    def set_toolhead_filament_change_callback(self, callback: Callable[[int, list], None]):
+        """Set callback for a Klipper printer's per-toolhead filament changes (OpenPrintHQ)."""
+        self._on_toolhead_filament_change = callback
+
     def set_fts_inlet_change_callback(self, callback: Callable[[int, int, str], None]):
         """Set callback for Filament Track Switch inlet moves.
 
@@ -881,6 +886,10 @@ class PrinterManager:
             if self._on_ams_change:
                 self._schedule_async(self._on_ams_change(printer_id, ams_data))
 
+        def on_toolhead_filament_change(trays: list):
+            if self._on_toolhead_filament_change:
+                self._schedule_async(self._on_toolhead_filament_change(printer_id, trays))
+
         def on_fts_inlet_change(ams_id: int, inlet: str):
             if self._on_fts_inlet_change:
                 self._schedule_async(self._on_fts_inlet_change(printer_id, ams_id, inlet))
@@ -932,6 +941,7 @@ class PrinterManager:
                 on_print_running_observed=on_print_running_observed,
                 on_layer_change=on_layer_change,
                 on_bed_temp_update=on_bed_temp_update,
+                on_filament_change=on_toolhead_filament_change,
             )
             client.connect(loop=self._loop or asyncio.get_event_loop())
         elif transport == TRANSPORT_OCTOPRINT:
