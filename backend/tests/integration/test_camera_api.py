@@ -416,7 +416,12 @@ class TestCameraAPI:
         # Testing that the endpoint accepts various FPS values without error
         # (actual streaming would require mocking ffmpeg)
 
-        with patch("backend.app.api.routes.camera.get_ffmpeg_path", return_value=None):
+        # Port 322 open, so the RTSP path runs: with port 322 closed the stream shows previews and the cloud
+        # camera until the viewer leaves, and this request would never end.
+        with (
+            patch("backend.app.api.routes.camera.get_ffmpeg_path", return_value=None),
+            patch("backend.app.api.routes.camera.rtsp_port_open", AsyncMock(return_value=True)),
+        ):
             # With no ffmpeg, stream should return error message but not crash
             response = await async_client.get(
                 f"/api/v1/printers/{printer.id}/camera/stream",
