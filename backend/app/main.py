@@ -9825,6 +9825,7 @@ async def _close_out_print(printer_id: int, data: dict):
                             filament_used_mm=data.get("filament_used_mm"),
                             print_name=(data.get("filename") or data.get("subtask_name")),
                             status=_log_status,
+                            toolheads_used=data.get("toolheads_used"),
                         )
                     if _usage:
                         data = {**data, "filament_used_grams": _usage["grams"]}

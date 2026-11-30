@@ -12,6 +12,10 @@ spool, and its Klipper reports what is loaded in each through these objects:
   bytes, 0 when no card was read).
 * ``filament_motion_sensor eN_filament``: ``filament_detected`` per toolhead.
 
+It also notes which toolheads a job used (``extruders_used`` while printing,
+and the active ``toolhead.extruder``), so the job's filament is charged to the
+right toolhead's spool.
+
 The tracker turns these into AMS-shaped trays (``id`` is the toolhead index,
 ``exists`` the filament sensor) so the Spoolman sync can treat each toolhead as
 a slot. Nothing is written to ``raw_data["ams"]``: the toolheads are not an AMS
@@ -138,6 +142,10 @@ class ToolheadFilamentTracker:
         self.detect: dict = {}
         self.sensors: dict[int, bool] = {}
         self._fingerprint: tuple | None = None
+        self.active_tool: int | None = None
+        self._in_job = False
+        self._job_used: set[int] = set()  # from extruders_used
+        self._job_active: set[int] = set()  # from the active extruder
 
     def detect_objects(self, object_names: list[str]) -> None:
         names = set(object_names or [])
@@ -154,6 +162,7 @@ class ToolheadFilamentTracker:
                 "filament_vendor",
                 "filament_color_rgba",
                 "filament_exist",
+                "extruders_used",
             ],
             DETECT_OBJECT: ["info"],
         }
@@ -161,10 +170,44 @@ class ToolheadFilamentTracker:
             objects[name] = ["filament_detected"]
         return objects
 
+    def start_job(self) -> None:
+        """A job started: forget the last job's toolheads, starting from the active one."""
+        self._in_job = True
+        self._job_used = set()
+        self._job_active = {self.active_tool} if self.active_tool is not None else set()
+
+    def job_toolheads(self) -> list[int]:
+        """The toolheads the job used, as far as the printer told us; ends the job.
+
+        ``extruders_used`` is the printer's own record and wins when it named
+        any; otherwise the toolheads that were active while it printed.
+        """
+        used = self._job_used or self._job_active
+        self._in_job = False
+        return sorted(used)
+
+    def _note_job_tools(self, objects: dict) -> None:
+        head = objects.get("toolhead")
+        if isinstance(head, dict) and isinstance(head.get("extruder"), str):
+            name = head["extruder"].strip()
+            if name == "extruder":
+                self.active_tool = 0
+            elif name.startswith("extruder") and name[8:].isdigit():
+                self.active_tool = int(name[8:])
+        if not self._in_job:
+            return
+        if self.active_tool is not None:
+            self._job_active.add(self.active_tool)
+        task = objects.get(TASK_CONFIG_OBJECT)
+        used = task.get("extruders_used") if isinstance(task, dict) else None
+        if isinstance(used, list):
+            self._job_used.update(i for i, flag in enumerate(used) if flag is True)
+
     def update(self, objects: dict) -> list[dict] | None:
         """Merge a status frame. The trays when what is loaded changed, else None."""
         if not self.enabled:
             return None
+        self._note_job_tools(objects)
         touched = False
         task = objects.get(TASK_CONFIG_OBJECT)
         if isinstance(task, dict):
