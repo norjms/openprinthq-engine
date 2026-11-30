@@ -204,7 +204,14 @@ from backend.app.utils.filament_types import printer_filament_type, support_fila
 from backend.app.utils.fts_routing import extruder_for_inlet
 from backend.app.utils.local_time import to_naive_utc, utcnow_naive
 from backend.app.utils.print_jobs import is_internal_printer_job
-from backend.app.utils.tray_ids import AmsType, TrayLayout, external_tray_id, unit_ams_type, unit_label
+from backend.app.utils.tray_ids import (
+    AmsType,
+    TrayLayout,
+    external_slot_index,
+    external_tray_id,
+    unit_ams_type,
+    unit_label,
+)
 
 
 # =============================================================================
@@ -3708,12 +3715,81 @@ async def on_ams_change(printer_id: int, ams_data: list):
                 logger.warning("Releasing spool %s from its other slots failed: %s", spool_id, e, exc_info=True)
 
     # One Spoolman sync at a time per printer: see _spoolman_sync_locks.
+    # The external inputs go through the same sync (OpenPrintHQ): a tagged
+    # roll on an external input, such as the H3C's TPU 2.85 mm hotend feed,
+    # never reached the inventory because only AMS units were read.
+    external = _bambu_external_trays(printer_id)
     async with _get_spoolman_sync_lock(printer_id):
-        await _sync_ams_to_spoolman(printer_id, ams_data, logger, printing_now)
+        await _sync_ams_to_spoolman(printer_id, ams_data, logger, printing_now, external, "external")
 
 
-async def _sync_ams_to_spoolman(printer_id: int, ams_data: list, logger, printing_now: bool) -> None:
-    """Sync the printer's AMS trays to Spoolman (auto mode): create spools for new RFID tags, update known ones."""
+def _bambu_external_trays(printer_id: int) -> list[dict]:
+    """The printer's external inputs (``vt_tray``) as trays stored under ams_id 255.
+
+    Added by OpenPrintHQ. Each entry is the firmware's tray with its ``id``
+    rewritten to the slot index the inventory stores it under (254 -> 0,
+    255 -> 1, a rack printer's 247-253 -> 2-8), the same mapping the usage
+    tracker charges by. Inputs carry no presence bit, so they never pass the
+    untagged-spool test in ``_sync_ams_to_spoolman``: only a tagged roll is
+    added from one, and a slot whose type is cleared is unlinked as an AMS slot is.
+    """
+    status = printer_manager.get_status(printer_id)
+    raw = getattr(status, "raw_data", None) or {}
+    vt = raw.get("vt_tray")
+    if isinstance(vt, dict):
+        vt = [vt]
+    out: list[dict] = []
+    seen: set[int] = set()
+    for entry in vt if isinstance(vt, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            vt_id = int(entry.get("id", 254))
+        except (TypeError, ValueError):
+            continue
+        if not 247 <= vt_id <= 255:
+            continue
+        slot = external_slot_index(vt_id)
+        if slot in seen:
+            continue
+        seen.add(slot)
+        tray = {k: v for k, v in entry.items() if k != "exists"}
+        tray["id"] = slot
+        out.append(tray)
+    return out
+
+
+async def on_toolhead_filament_change(printer_id: int, trays: list):
+    """A Klipper printer's per-toolhead filament changed (Snapmaker U1). OpenPrintHQ.
+
+    ``trays`` are AMS-shaped trays, one per toolhead, ``id`` the toolhead
+    index and ``exists`` the toolhead's filament sensor. They are stored under
+    ams_id 255, the external slot a Klipper printer's usage is charged to.
+    """
+    logger = logging.getLogger(__name__)
+    status = printer_manager.get_status(printer_id)
+    printing_now = (getattr(status, "state", "") or "").upper() in ("RUNNING", "PAUSE")
+    async with _get_spoolman_sync_lock(printer_id):
+        await _sync_ams_to_spoolman(printer_id, [], logger, printing_now, trays or [], "toolhead")
+
+
+async def _sync_ams_to_spoolman(
+    printer_id: int,
+    ams_data: list,
+    logger,
+    printing_now: bool,
+    external_trays: list | None = None,
+    external_kind: str = "external",
+) -> None:
+    """Sync the printer's AMS trays to Spoolman (auto mode): create spools for new RFID tags, update known ones.
+
+    OpenPrintHQ: ``external_trays`` are more trays stored under ams_id 255
+    (a Bambu printer's external inputs, or a Klipper printer's toolheads when
+    ``external_kind`` is "toolhead"). A slot with no tag whose spool is
+    physically there (presence bit or filament sensor) and has no spool linked
+    is matched to an unlinked spool of the same material, colour and diameter,
+    or gets a new one, so every loaded spool shows in the inventory.
+    """
     try:
         async with async_session() as db:
             from backend.app.api.routes.settings import get_setting
@@ -3824,17 +3900,30 @@ async def _sync_ams_to_spoolman(printer_id: int, ams_data: list, logger, printin
             except Exception as e:
                 logger.warning("Could not load Spoolman slot assignments for printer %s: %s", printer_id, e)
 
+            # Spools linked to any slot of any printer: an untagged slot is never
+            # matched to one of these (OpenPrintHQ).
+            taken_spool_ids: set[int] = set()
+            try:
+                taken_spool_ids = set(
+                    (await db.execute(select(SpoolmanSlotAssignment.spoolman_spool_id))).scalars().all()
+                )
+            except Exception as e:
+                logger.warning("Could not load linked Spoolman spools: %s", e)
+
             # Sync each AMS tray and collect slot changes for DB persistence
             synced = 0
             slot_changes: list[tuple[int, int, int]] = []  # (ams_id, tray_id, spoolman_spool_id) to upsert
             empty_slots: list[tuple[int, int]] = []  # (ams_id, tray_id) whose tray is now empty
             spoolman_held: set[tuple] = set()  # removals held for the grace period (#3186)
+            # (ams_id, trays, kind): the AMS units, then the external inputs or
+            # toolheads, which are stored under ams_id 255 (OpenPrintHQ).
+            sources: list[tuple[int, list, str]] = []
             for ams_unit in ams_data:
-                if not isinstance(ams_unit, dict):
-                    continue
-                ams_id = int(ams_unit.get("id", 0))
-                trays = ams_unit.get("tray", [])
-
+                if isinstance(ams_unit, dict):
+                    sources.append((int(ams_unit.get("id", 0)), ams_unit.get("tray", []) or [], "ams"))
+            if external_trays:
+                sources.append((255, list(external_trays), external_kind))
+            for ams_id, trays, slot_kind in sources:
                 for tray_data in trays:
                     if not isinstance(tray_data, dict):
                         continue
@@ -3909,6 +3998,17 @@ async def _sync_ams_to_spoolman(printer_id: int, ams_data: list, logger, printin
                             spoolman_spool_id_hint=hint,
                             auto_add_unknown_rfid=auto_add_unknown_rfid,
                         )
+                        if result is None and not spool_tag and spool_present(tray_data) is True:
+                            # Loaded, no tag, nothing linked: match an unlinked
+                            # spool or add one (OpenPrintHQ).
+                            result = await client.match_or_create_untagged(
+                                tray,
+                                cached_spools=cached_spools,
+                                taken=taken_spool_ids,
+                                auto_create=auto_add_unknown_rfid,
+                            )
+                        if result and result.get("id"):
+                            taken_spool_ids.add(result["id"])
                         if result is None and spool_tag and not auto_add_unknown_rfid:
                             # Spoolman skipped auto-create per user setting — surface
                             # the slot so the UI can offer "+ Add to inventory".
@@ -3947,16 +4047,18 @@ async def _sync_ams_to_spoolman(printer_id: int, ams_data: list, logger, printin
                                     upsert_slot_preset_for_spoolman_spool,
                                 )
 
-                                await upsert_slot_preset_for_spoolman_spool(
-                                    db=db,
-                                    spoolman_spool=result,
-                                    tray_info_idx=tray.tray_info_idx or "",
-                                    tray_sub_brands=tray.tray_sub_brands or "",
-                                    tray_type=tray.tray_type or "",
-                                    printer_id=printer_id,
-                                    ams_id=ams_id,
-                                    tray_id=tray.tray_id,
-                                )
+                                # A toolhead has no Bambu slot preset to keep in step.
+                                if slot_kind != "toolhead":
+                                    await upsert_slot_preset_for_spoolman_spool(
+                                        db=db,
+                                        spoolman_spool=result,
+                                        tray_info_idx=tray.tray_info_idx or "",
+                                        tray_sub_brands=tray.tray_sub_brands or "",
+                                        tray_type=tray.tray_type or "",
+                                        printer_id=printer_id,
+                                        ams_id=ams_id,
+                                        tray_id=tray.tray_id,
+                                    )
                     except Exception as e:
                         logger.error("Error syncing AMS %s tray %s: %s", ams_id, tray.tray_id, e)
 
@@ -12598,6 +12700,7 @@ async def lifespan(app: FastAPI):
     printer_manager.set_print_running_observed_callback(on_print_running_observed)
     printer_manager.set_finish_photo_moment_callback(on_finish_photo_moment)
     printer_manager.set_ams_change_callback(on_ams_change)
+    printer_manager.set_toolhead_filament_change_callback(on_toolhead_filament_change)
     printer_manager.set_fts_inlet_change_callback(on_fts_inlet_change)
 
     # Rehydrate persisted awaiting-plate-clear gate (#961) so prompts survive restarts
