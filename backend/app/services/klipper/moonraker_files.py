@@ -136,6 +136,32 @@ async def get_console(ip_address: str, port: int, *, count: int = 100, api_key: 
     return {"gcode_store": store, "homed_axes": homed_axes}
 
 
+# Moonraker file path of a still some Klipper printers keep up to date for
+# their own app (the Snapmaker U1 writes it about once a second).
+MONITOR_SNAPSHOT_PATH = "/server/files/camera/monitor.jpg"
+
+
+async def get_monitor_snapshot_url(ip_address: str, port: int) -> str | None:
+    """Return the URL of the printer's own camera still, if it keeps one.
+
+    Some Klipper printers list no webcam in Moonraker (so get_webcams is
+    empty) but keep a fresh still at ``camera/monitor.jpg`` in Moonraker's
+    "camera" file root. Polled as a "snapshot" camera, it gives a live
+    picture. Asked without an API key, because the camera service fetches
+    the URL bare. Never raises.
+    """
+    url = f"{_http_base(ip_address, port)}{MONITOR_SNAPSHOT_PATH}"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(url)
+    except httpx.HTTPError as exc:
+        logger.debug("[%s] no monitor snapshot: %s", ip_address, exc)
+        return None
+    if resp.status_code != 200 or not resp.headers.get("content-type", "").startswith("image/"):
+        return None
+    return url
+
+
 def absolutise_webcam_url(ip_address: str, url: str | None) -> str | None:
     """Make a Moonraker webcam URL absolute.
 
