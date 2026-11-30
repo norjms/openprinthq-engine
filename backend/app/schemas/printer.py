@@ -211,14 +211,19 @@ class PrinterCreate(PrinterBase):
 
     @model_validator(mode="after")
     def _check_per_type_requirements(self) -> "PrinterCreate":
-        """Bambu printers need serial + access code; external printers don't."""
+        """Bambu printers need a serial; external printers don't.
+
+        A Bambu printer's access code may be left empty: create_printer then
+        reads it from the signed-in Bambu account by serial, and refuses with
+        a clear reason when it can't.
+        """
         from backend.app.services.printer_capabilities import KNOWN_CONNECTION_TYPES
 
         if self.connection_type == "bambu":
             if not self.serial_number:
                 raise ValueError("serial_number is required for Bambu printers")
-            if not self.access_code:
-                raise ValueError("access_code is required for Bambu printers")
+            if self.access_code is not None and not self.access_code.strip():
+                self.access_code = None
         elif self.connection_type in KNOWN_CONNECTION_TYPES:
             pass  # external: serial synthesised later; access_code/api_key optional
         else:

@@ -61,6 +61,8 @@ from backend.app.schemas.printer import (
     hms_error_responses,
 )
 from backend.app.services import camera_light as camera_light_service, drying_preflight, kprofile_drift
+from backend.app.api.routes.cloud import cloud_caller
+from backend.app.services.bambu_cloud_access_code import CloudAccessCodeError, access_code_from_cloud
 from backend.app.services.bambu_ftp import (
     DownloadDeadlineExceeded,
     FileNotOnPrinterError,
@@ -264,7 +266,7 @@ async def list_klipper_profiles(
 @router.post("/", response_model=PrinterResponse)
 async def create_printer(
     printer_data: PrinterCreate,
-    _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_CREATE),
+    current_user: User | None = cloud_caller(Permission.PRINTERS_CREATE),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Add a new printer.
@@ -274,6 +276,10 @@ async def create_printer(
     as an empty / never-connecting card on the dashboard — those reports
     were turning into support tickets that all traced back to a mistyped
     access code.
+
+    A Bambu printer added without an access code gets it from the signed-in
+    Bambu account, matched by serial (the account's device list carries each
+    printer's LAN access code).
     """
     if printer_data.connection_type != "bambu":
         # External printer (Moonraker/OctoPrint/PrusaLink): no MQTT pre-flight.
@@ -292,6 +298,16 @@ async def create_printer(
         result = await db.execute(select(Printer).where(Printer.serial_number == printer_data.serial_number))
         if result.scalar_one_or_none():
             raise HTTPException(400, "Printer with this serial number already exists")
+
+        if not printer_data.access_code:
+            try:
+                cloud_code = await access_code_from_cloud(db, current_user, printer_data.serial_number)
+            except CloudAccessCodeError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "access_code_required", "reason": exc.code, "message": exc.message},
+                ) from None
+            printer_data = printer_data.model_copy(update={"access_code": cloud_code})
 
         # Connector-routed (remote-LAN) Bambu printers can't be reached directly
         # from a cloud-hosted engine at create time — they're only reachable once
