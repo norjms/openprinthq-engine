@@ -54,11 +54,11 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
 # H2-series cameras through Bambu's cloud, as the slicers do. The tarball is
 # checked against the sha256 below before it is unpacked.
 ARG TARGETARCH
-ARG OBN_BUNDLE_TAG=engine-bundle-02.08.04.99-26906d3
+ARG OBN_BUNDLE_TAG=engine-bundle-02.08.04.99-824f981
 RUN set -eux; \
     case "$TARGETARCH" in \
-        amd64) sha=85a0def3f386390cab35e0ef7f11fca860299321bcd605c31c89106c4bd9c171 ;; \
-        arm64) sha=e5de906c6437af2205eabdf57e14ebb7c525b79127a08a22fd80c0f280e669cd ;; \
+        amd64) sha=bebccefb32962e4ea88a1e404a8a6ab1dbc9b8635238409b7c8a8465c665f5c8 ;; \
+        arm64) sha=5ff0eb218f6c012f113398896de3447e0341f63b652ae60e33f0bb0c72b43f43 ;; \
         *) echo "no Open Bamboo camera bundle for $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o /tmp/obn.tgz \
