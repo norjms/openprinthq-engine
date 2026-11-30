@@ -13,6 +13,7 @@ aiohttp==3.14.4
     #   -r requirements.lock
     #   discord-py
     #   python-kasa
+    #   pywebpush
 aiosignal==1.4.0
     # via
     #   -r requirements.lock
@@ -55,6 +56,7 @@ certifi==2026.10.19
     #   curl-cffi
     #   httpcore
     #   httpx
+    #   requests
 cffi==2.1.1
     # via
     #   -r requirements.lock
@@ -64,6 +66,7 @@ charset-normalizer==3.5.2
     # via
     #   -r requirements.lock
     #   reportlab
+    #   requests
 click==8.5.0
     # via
     #   -r requirements.lock
@@ -76,8 +79,11 @@ cryptography==50.0.2
     # via
     #   -r requirements.lock
     #   asyncssh
+    #   http-ece
+    #   py-vapid
     #   pyopenssl
     #   python-kasa
+    #   pywebpush
 curl-cffi==0.16.3
     # via -r requirements.lock
 cycler==0.12.1
@@ -106,12 +112,18 @@ frozenlist==1.8.0
     #   aiohttp
     #   aiosignal
 greenlet==3.5.6
-    # via -r requirements.lock
+    # via
+    #   -r requirements.lock
+    #   sqlalchemy
 h11==0.16.0
     # via
     #   -r requirements.lock
     #   httpcore
     #   uvicorn
+http-ece==1.2.1
+    # via
+    #   -r requirements.lock
+    #   pywebpush
 httpcore==1.0.9
     # via
     #   -r requirements.lock
@@ -125,6 +137,7 @@ idna==3.20
     #   -r requirements.lock
     #   anyio
     #   httpx
+    #   requests
     #   yarl
 iniconfig==2.3.1
     # via
@@ -190,6 +203,10 @@ propcache==0.5.4
     #   yarl
 psutil==7.2.2
     # via -r requirements.lock
+py-vapid==1.9.6
+    # via
+    #   -r requirements.lock
+    #   pywebpush
 pyasn1==0.6.5
     # via
     #   -r requirements.lock
@@ -245,12 +262,18 @@ python-kasa==0.12.0
     # via -r requirements.lock
 python-multipart==0.0.32
     # via -r requirements.lock
+pywebpush==2.5.0
+    # via -r requirements.lock
 pyyaml==6.0.3
     # via -r requirements.lock
 qrcode==8.2
     # via -r requirements.lock
 reportlab==5.0.1
     # via -r requirements.lock
+requests==2.34.2
+    # via
+    #   -r requirements.lock
+    #   pywebpush
 ruff==0.17.0
     # via -r requirements.lock
 six==1.17.0
@@ -259,7 +282,7 @@ six==1.17.0
     #   python-dateutil
 slack-sdk==3.48.0
     # via -r requirements.lock
-sqlalchemy==2.1.4
+sqlalchemy==2.0.58
     # via -r requirements.lock
 starlette==1.7.0
     # via
@@ -290,7 +313,9 @@ typing-inspection==0.4.4
     #   pydantic
     #   pydantic-settings
 urllib3==2.8.0
-    # via -r requirements.lock
+    # via
+    #   -r requirements.lock
+    #   requests
 uvicorn==0.54.0
     # via -r requirements.lock
 uvloop==0.23.0
