@@ -276,6 +276,11 @@ class MoonrakerClient:
             objects[self._chamber_object] = None
         objects.update(self._materials.subscribe_objects())
         objects.update(self._toolhead_filament.subscribe_objects())
+        if self._toolhead_filament.enabled:
+            # Which toolhead is active, so a job is charged to its spool.
+            fields = objects.get("toolhead")
+            if isinstance(fields, list) and "extruder" not in fields:
+                objects["toolhead"] = [*fields, "extruder"]
         return objects
 
     async def _resolve_chamber_object(self) -> None:
@@ -414,6 +419,7 @@ class MoonrakerClient:
         }
 
         if raw_state == "printing" and (prev is None or prev not in ACTIVE_KLIPPER_STATES):
+            self._toolhead_filament.start_job()
             if self._on_print_start:
                 self._on_print_start(dict(data))
             if self._on_print_running_observed:
@@ -426,6 +432,8 @@ class MoonrakerClient:
             done["print_duration"] = self.state.raw_data.get("print_duration")
             done["filament_used_mm"] = self.state.raw_data.get("filament_used_mm")
             done["klipper_message"] = self.state.raw_data.get("klipper_message") or None
+            if self._toolhead_filament.enabled:
+                done["toolheads_used"] = self._toolhead_filament.job_toolheads()
             if self._on_print_complete:
                 self._on_print_complete(done)
 
