@@ -1197,10 +1197,24 @@ def pytest_collection_modifyitems(config, items):
     )
     for item in items:
         name = item.path.name
-        if "_migration" in name or name == "test_db_dialect.py" or "migration" in item.name:
+        if (
+            "_migration" in name
+            or name == "test_db_dialect.py"
+            or "migration" in item.name
+            or item.name.split("[")[0] in _STARTUP_MIGRATION_TESTS
+        ):
             item.add_marker(skip)
         elif item.name.split("[")[0] in _ORPHAN_ROW_TESTS:
             item.add_marker(orphan)
+
+
+# Tests that run the app's start-up migrations (run_migrations) without "migration" in their names. Those
+# migrations read information_schema without a schema filter, and every PostgreSQL test engine has a schema of
+# its own, so they see other tests' tables.
+_STARTUP_MIGRATION_TESTS = {
+    "test_a_key_left_with_no_printer_stays_so_after_a_restart",
+    "test_a_deleted_virtual_printer_isnt_rebuilt_from_the_old_settings",
+}
 
 
 # Tests that build rows whose foreign key points at nothing, on purpose (they cover defensive code for data a
@@ -1216,6 +1230,8 @@ _ORPHAN_ROW_TESTS = {
     "test_seed_query_returns_printers_with_printing_items",
     "test_seed_query_empty_when_no_printing_items",
     "test_check_queue_skips_printer_with_existing_printing_item",
+    # a queue item moved to a printer id that was never made
+    "test_a_printer_that_is_gone",
     # a '#RRGGBBAA' colour (9 characters) in the 8-character rgba column
     "test_backup_on_color_alpha_normalized",
 }
