@@ -137,7 +137,7 @@ class TestTheCooloffOutlastsThePrint:
         # The real cool-off, armed the way a failed TLS handshake arms it.
         # Short enough to expire inside the poll window, as it does on a print
         # that ends before the five minutes are up.
-        BambuFTP._handshake_blocked_until[PRINTER_IP] = time.monotonic() + 0.25
+        BambuFTP._handshake_blocked_until[PRINTER_IP] = time.monotonic() + 1.0
 
         def listing():
             if BambuFTP.handshake_blocked(PRINTER_IP):
@@ -175,7 +175,7 @@ class TestTheCooloffOutlastsThePrint:
         from backend.app.services.bambu_ftp import BambuFTPClient as BambuFTP
 
         maker, printer_id, archive_id = await _seed(test_engine)
-        BambuFTP._handshake_blocked_until[PRINTER_IP] = time.monotonic() + 0.25
+        BambuFTP._handshake_blocked_until[PRINTER_IP] = time.monotonic() + 1.0
 
         def listing():
             if BambuFTP.handshake_blocked(PRINTER_IP):
