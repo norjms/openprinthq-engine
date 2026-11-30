@@ -46,6 +46,11 @@ from backend.app.schemas.maintenance import (
 )
 from backend.app.services.export import ExportService
 from backend.app.services.notification_service import notification_service
+from backend.app.services.printer_print_time import (
+    new_item_start_hours,
+    printer_hours_source,
+    set_total_hours as set_reported_total_hours,
+)
 from backend.app.utils.http import build_content_disposition
 from backend.app.utils.local_time import utcnow_naive
 from backend.app.utils.printer_models import get_rod_type, normalize_printer_model_id
@@ -303,19 +308,25 @@ def _should_apply_to_printer(type_name: str, printer_model: str | None) -> bool:
 
 
 async def get_printer_total_hours(db: AsyncSession, printer_id: int) -> float:
-    """Calculate total active hours for a printer from runtime counter plus offset.
+    """Total print hours for a printer's maintenance.
 
-    Uses the runtime_seconds counter which tracks actual machine active time
-    (RUNNING state only — paused time is excluded since maintenance intervals
-    measure mechanical wear, not wall-clock active time, see #1521).
+    The printer's own count when it reports one (services/printer_print_time:
+    Moonraker job history, Bambu per-hotend print time). Otherwise the hub's
+    runtime_seconds counter, which tracks actual machine active time (RUNNING
+    state only — paused time is excluded since maintenance intervals measure
+    mechanical wear, not wall-clock active time, see #1521), plus the offset.
     """
-    # Get printer runtime and offset
     result = await db.execute(
-        select(Printer.runtime_seconds, Printer.print_hours_offset).where(Printer.id == printer_id)
+        select(Printer.runtime_seconds, Printer.print_hours_offset, Printer.reported_print_seconds).where(
+            Printer.id == printer_id
+        )
     )
     row = result.one_or_none()
     if not row:
         return 0.0
+
+    if row[2] is not None:
+        return row[2] / 3600.0
 
     runtime_seconds = row[0] or 0
     offset = row[1] or 0.0
@@ -494,7 +505,9 @@ def maintenance_alert_values(item: MaintenanceStatus) -> tuple[float, float, str
     return (item.hours_since_maintenance, item.interval_hours, "hours")
 
 
-async def _get_or_create_maintenance_item(db: AsyncSession, printer_id: int, type_id: int) -> PrinterMaintenance:
+async def _get_or_create_maintenance_item(
+    db: AsyncSession, printer_id: int, type_id: int, start_hours: float = 0.0
+) -> PrinterMaintenance:
     """The printer's row for this type, created with defaults if missing.
 
     Insert first, in a savepoint: two reads of a new printer (two dashboards,
@@ -505,7 +518,9 @@ async def _get_or_create_maintenance_item(db: AsyncSession, printer_id: int, typ
         printer_id=printer_id,
         maintenance_type_id=type_id,
         enabled=True,
-        last_performed_hours=0.0,
+        # 0 on the hub's count (it starts when the printer is added); on a
+        # printer-reported count, the same moment on the printer's scale.
+        last_performed_hours=start_hours,
     )
     try:
         async with db.begin_nested():
@@ -594,7 +609,9 @@ async def _get_printer_maintenance_internal(
 
             # Create default entry for this printer/type, or take the one a
             # concurrent read just created.
-            item = await _get_or_create_maintenance_item(db, printer_id, maint_type.id)
+            item = await _get_or_create_maintenance_item(
+                db, printer_id, maint_type.id, start_hours=new_item_start_hours(printer)
+            )
             _start_model_task_clock(item, maint_type, printer, now)
 
             interval = item.custom_interval_hours or maint_type.default_interval_hours
@@ -677,6 +694,9 @@ async def _get_printer_maintenance_internal(
         printer_name=printer.name,
         printer_model=printer.model,
         total_print_hours=total_hours,
+        print_hours_source=printer_hours_source(printer),
+        print_hours_reported_by=printer.reported_print_source if printer.reported_print_seconds is not None else None,
+        print_hours_reported_at=printer.reported_print_at if printer.reported_print_seconds is not None else None,
         maintenance_items=maintenance_items,
         due_count=due_count,
         warning_count=warning_count,
@@ -1293,8 +1313,10 @@ async def set_printer_hours(
     # Get current runtime hours
     runtime_hours = (printer.runtime_seconds or 0) / 3600.0
 
-    # Calculate needed offset
-    printer.print_hours_offset = max(0, total_hours - runtime_hours)
+    # A printer that reports its own print time takes the correction on that
+    # count; otherwise the hub's offset moves, as before.
+    if not set_reported_total_hours(printer, total_hours):
+        printer.print_hours_offset = max(0, total_hours - runtime_hours)
 
     await db.commit()
 
