@@ -518,6 +518,11 @@ class NozzleRackSlot(BaseModel):
     filament_id: str = ""  # Bambu filament ID
     filament_type: str = ""  # Material type (e.g. "PLA", "PETG")
     addr_id: int | None = None  # H3C: home rack position 0-8 (the mounted hotend reports id 0)
+    current_temp: int | None = None  # H3C: this hotend's heater now, °C (None = not reported)
+    target_temp: int | None = None  # H3C: this hotend's heater target, °C (0 = off)
+    slot_now: int | None = None  # H3C: global tray id of the spool feeding this hotend, None = none
+    bind_ams: list[int] = []  # H3C: unit ids this hotend is bound to
+    switch_count: int | None = None  # H3C: times swapped onto the toolhead ("c_t")
 
 
 class AmsLabelBody(BaseModel):
