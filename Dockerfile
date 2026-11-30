@@ -31,6 +31,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libcap2-bin \
     openssh-client \
     ca-certificates \
+    libcurl4t64 \
+    libminizip1t64 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the Tailscale CLI only (no tailscaled — the daemon runs on the host).
@@ -44,6 +46,27 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
         -o /etc/apt/sources.list.d/tailscale.list \
     && apt-get update && apt-get install -y --no-install-recommends tailscale \
     && rm -rf /var/lib/apt/lists/*
+
+# Cloud camera: Open Bamboo Networking's networking plugin, libBambuSource and
+# the plugin_runner/tutk_probe tools (AGPL-3.0, norjms/open-bamboo-networking,
+# branch ophq-engine-camera), built for this base image by the fork's "Engine
+# camera bundle" workflow. backend/app/services/camera_cloud.py uses them to show
+# H2-series cameras through Bambu's cloud, as the slicers do. The tarball is
+# checked against the sha256 below before it is unpacked.
+ARG TARGETARCH
+ARG OBN_BUNDLE_TAG=engine-bundle-02.08.04.99-26906d3
+RUN set -eux; \
+    case "$TARGETARCH" in \
+        amd64) sha=85a0def3f386390cab35e0ef7f11fca860299321bcd605c31c89106c4bd9c171 ;; \
+        arm64) sha=e5de906c6437af2205eabdf57e14ebb7c525b79127a08a22fd80c0f280e669cd ;; \
+        *) echo "no Open Bamboo camera bundle for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/obn.tgz \
+        "https://github.com/norjms/open-bamboo-networking/releases/download/${OBN_BUNDLE_TAG}/obn-engine-bundle-linux-${TARGETARCH}.tar.gz"; \
+    echo "$sha  /tmp/obn.tgz" | sha256sum -c -; \
+    mkdir -p /opt/obn; tar -xzf /tmp/obn.tgz -C /opt/obn; rm /tmp/obn.tgz; \
+    LD_LIBRARY_PATH=/opt/obn/lib ldd /opt/obn/bin/plugin_runner /opt/obn/lib/*.so | (! grep "not found")
+ENV OPHQ_OBN_HOME=/opt/obn
 
 # Allow binding to privileged ports (e.g. 990/FTPS) as non-root user.
 # File capabilities are more reliable than Docker cap_add with user: directive,

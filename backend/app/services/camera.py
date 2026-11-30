@@ -5,6 +5,8 @@ Supports three camera protocols:
 - Chamber Image: Used by A1, A1MINI, P1P, P1S (port 6000, custom binary protocol)
 - Preview image: the RTSP models' still JPEG over the port 6000 file channel,
   used when the printer serves no RTSP stream (LAN Only Liveview off)
+- Cloud camera: the RTSP models' video through Bambu's cloud (TUTK), as the
+  slicers show it, when the printer gives neither (camera_cloud.py)
 """
 
 import asyncio
@@ -17,6 +19,7 @@ import shutil
 import ssl
 import struct
 import subprocess
+import time
 import uuid
 import weakref
 from datetime import datetime
@@ -927,14 +930,46 @@ async def _capture_camera_frame_bytes_uncoalesced(
         logger.info("Capturing camera frame bytes from %s using chamber image protocol (model: %s)", ip_address, model)
         return await read_chamber_image_frame(ip_address, access_code, timeout=float(timeout))
 
+    started = time.monotonic()
     frame = await _capture_rtsp_frame_bytes(ip_address, access_code, model, timeout)
     if frame is None and supports_preview_frame(model):
-        # Port 322 gave nothing; with LAN Only Liveview off the printer still
-        # serves its preview image on port 6000, as the slicers show it.
+        frame = await _capture_fallback_frame_bytes(ip_address, access_code, timeout - (time.monotonic() - started))
+    return frame
+
+
+# A printer that refused the port 6000 preview (it does while printing) is not
+# asked again for this long; frames come from the cloud camera meanwhile.
+PREVIEW_RETRY_AFTER_S = 60
+_preview_refused_until: dict[str, float] = {}
+
+
+async def _capture_fallback_frame_bytes(ip_address: str, access_code: str, budget: float) -> bytes | None:
+    """A frame for an RTSP model whose port 322 gave nothing (LAN Only Liveview off).
+
+    In order: the cloud camera stream when one is already running for the
+    printer, the port 6000 preview image (as the slicers show when no live view
+    runs), then the cloud camera, which starts a stream for later requests.
+    """
+    from backend.app.services import camera_cloud
+
+    frame = camera_cloud.running_frame(ip_address)
+    if frame:
+        logger.info("Using the cloud camera frame for %s: %s bytes", ip_address, len(frame))
+        return frame
+
+    started = time.monotonic()
+    if time.monotonic() >= _preview_refused_until.get(ip_address, 0.0):
         logger.info("No RTSP frame from %s; trying the preview image on port %s", ip_address, PREVIEW_PORT)
-        frame = await read_preview_frame(ip_address, access_code, timeout=float(min(timeout, 10)))
+        frame = await read_preview_frame(ip_address, access_code, timeout=float(min(budget, 10)))
         if frame:
+            _preview_refused_until.pop(ip_address, None)
             logger.info("Successfully captured preview frame bytes: %s bytes", len(frame))
+            return frame
+        _preview_refused_until[ip_address] = time.monotonic() + PREVIEW_RETRY_AFTER_S
+
+    frame = await camera_cloud.read_cloud_frame(ip_address, timeout=max(3.0, budget - (time.monotonic() - started)))
+    if frame:
+        logger.info("Successfully captured cloud camera frame bytes: %s bytes", len(frame))
     return frame
 
 
