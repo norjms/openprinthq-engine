@@ -1,12 +1,16 @@
 """Camera capture service for Bambu Lab printers.
 
-Supports two camera protocols:
+Supports three camera protocols:
 - RTSP: Used by X1, X1C, X1E, X2D, H2C, H2D, H2DPRO, H2S, P2S (port 322)
 - Chamber Image: Used by A1, A1MINI, P1P, P1S (port 6000, custom binary protocol)
+- Preview image: the RTSP models' still JPEG over the port 6000 file channel,
+  used when the printer serves no RTSP stream (LAN Only Liveview off)
 """
 
 import asyncio
 import functools
+import hashlib
+import json
 import logging
 import os
 import shutil
@@ -530,6 +534,165 @@ async def read_chamber_image_frame(
         return None
 
 
+# Preview image over the port 6000 file channel (BambuTunnelLocal).
+#
+# With LAN Only Liveview off the printer closes port 322 (ipcam.rtsp_url is
+# "disable"), so ffmpeg gets nothing. The slicers still show a picture: when no
+# live view runs, Bambu Studio and Orca ask the printer's file channel on port
+# 6000 for the in-memory JPEG at mem:/26 (Studio's
+# MediaPlayCtrl::start_device_image_flow, FileTransferObject::DownloadMemFile).
+# It needs only the LAN access code. Wire format as documented by Open Bamboo
+# Networking (research/06.04-port-6000.md): 16-byte little-endian frame header
+# (payload length, magic, sequence, 0), a login frame, a CTRL setup frame, then
+# a FILE_DOWNLOAD (cmdtype 4) request answered by frames of JSON, "\n\n" and
+# binary. The first answer frame carries a small parameter blob
+# (reply.mem_dl_param_size), not image bytes; the JPEG follows in fragments,
+# result 1 = more to come, result 0 = done with file_md5 and total.
+# Seen on hub hardware: an idle H2D answers in ~0.3 s with 1680x1080; an H2C in
+# the middle of a print refuses with result 27.
+PREVIEW_PORT = 6000
+PREVIEW_MEM_PATH = "mem:/26"
+_PREVIEW_MAGIC_LOGIN = 0x0101013F
+_PREVIEW_MAGIC_CTRL = 0x0102013F
+_PREVIEW_MTYPE_SETUP = 12291
+_PREVIEW_MTYPE_JSON = 12289
+_PREVIEW_CMD_DOWNLOAD = 4
+_PREVIEW_RESULT_OK = 0
+_PREVIEW_RESULT_CONTINUE = 1
+_PREVIEW_MAX_FRAME = 1_000_000
+_PREVIEW_MAX_IMAGE = 10_000_000
+
+
+class PreviewRefused(Exception):
+    """The printer answered the preview request with an error result."""
+
+    def __init__(self, result: object) -> None:
+        super().__init__(f"result {result}")
+        self.result = result
+
+
+def supports_preview_frame(model: str | None) -> bool:
+    """True for the models whose port 6000 file channel can serve a preview image.
+
+    These are the RTSP models; A1/P1 already use port 6000 for their camera.
+    """
+    return supports_rtsp(model)
+
+
+def _preview_frame(magic: int, sequence: int, payload: bytes) -> bytes:
+    return struct.pack("<IIII", len(payload), magic, sequence, 0) + payload
+
+
+def _preview_json(obj: dict) -> bytes:
+    return json.dumps(obj, separators=(",", ":")).encode("utf-8")
+
+
+async def _read_preview_reply(reader: asyncio.StreamReader) -> tuple[dict | None, bytes]:
+    """One answer frame: its JSON (None when the body is not JSON) and the binary after it."""
+    header = await reader.readexactly(16)
+    size = struct.unpack_from("<I", header, 0)[0]
+    if size > _PREVIEW_MAX_FRAME:
+        raise ValueError(f"preview frame too large ({size} bytes)")
+    body = await reader.readexactly(size) if size else b""
+    text, sep, binary = body.partition(b"\n\n")
+    if not sep:
+        text, binary = body, b""
+    try:
+        obj = json.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        return None, body
+    return (obj if isinstance(obj, dict) else None), binary
+
+
+async def _read_preview_image(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, access_code: str) -> bytes:
+    login = b"bblp".ljust(8, b"\x00") + access_code.encode("utf-8")[:8].ljust(8, b"\x00")
+    writer.write(_preview_frame(_PREVIEW_MAGIC_LOGIN, 1, login))
+    await writer.drain()
+    await _read_preview_reply(reader)  # 4-byte ack, not JSON
+
+    setup = {
+        "sequence": 0,
+        "mtype": _PREVIEW_MTYPE_SETUP,
+        "req": {"t_av": 1, "mtype": _PREVIEW_MTYPE_JSON, "peer_t": 3, "pid": "0000b0dd", "ver": "02.03.00.00"},
+    }
+    writer.write(_preview_frame(_PREVIEW_MAGIC_CTRL, 2, _preview_json(setup)))
+    await writer.drain()
+    reply, _ = await _read_preview_reply(reader)
+    if reply is None or reply.get("result") != _PREVIEW_RESULT_OK:
+        raise PreviewRefused(None if reply is None else reply.get("result"))
+
+    request = {
+        "mtype": _PREVIEW_MTYPE_JSON,
+        "cmdtype": _PREVIEW_CMD_DOWNLOAD,
+        "sequence": 1,
+        "req": {"path": PREVIEW_MEM_PATH, "offset": 0},
+    }
+    writer.write(_preview_frame(_PREVIEW_MAGIC_CTRL, 3, _preview_json(request)))
+    await writer.drain()
+
+    image = bytearray()
+    while True:
+        reply, binary = await _read_preview_reply(reader)
+        if reply is None:
+            raise ValueError("preview answer is not JSON")
+        result = reply.get("result")
+        detail = reply.get("reply") if isinstance(reply.get("reply"), dict) else {}
+        if result not in (_PREVIEW_RESULT_OK, _PREVIEW_RESULT_CONTINUE):
+            raise PreviewRefused(result)
+        if binary and not detail.get("mem_dl_param_size"):
+            image.extend(binary)
+            if len(image) > _PREVIEW_MAX_IMAGE:
+                raise ValueError("preview image too large")
+        if result == _PREVIEW_RESULT_OK:
+            break
+
+    total = detail.get("total")
+    if total is not None and len(image) != int(total):
+        raise ValueError(f"preview size mismatch: got {len(image)}, printer said {total}")
+    md5 = str(detail.get("file_md5") or "").lower()
+    if md5 and hashlib.md5(image).hexdigest() != md5:  # noqa: S324 - integrity check against the printer's own md5
+        raise ValueError("preview md5 mismatch")
+    return bytes(image)
+
+
+async def read_preview_frame(
+    ip_address: str,
+    access_code: str,
+    timeout: float = 10.0,
+) -> bytes | None:
+    """Fetch the printer's preview JPEG over the port 6000 file channel.
+
+    For the RTSP models when port 322 gives no frame (LAN Only Liveview off).
+    Returns JPEG bytes, or None when the printer refuses or the exchange fails.
+    """
+    writer = None
+    try:
+        async with asyncio.timeout(timeout):
+            reader, writer = await asyncio.open_connection(ip_address, PREVIEW_PORT, ssl=_create_ssl_context())
+            image = await _read_preview_image(reader, writer, access_code)
+    except PreviewRefused as e:
+        logger.warning("Camera preview: %s:%s refused the preview image (%s)", ip_address, PREVIEW_PORT, e)
+        return None
+    except TimeoutError:
+        logger.error("Camera preview: timeout after %ss from %s:%s", timeout, ip_address, PREVIEW_PORT)
+        return None
+    except (OSError, ValueError, asyncio.IncompleteReadError) as e:
+        logger.error("Camera preview: failed from %s:%s: %s", ip_address, PREVIEW_PORT, e)
+        return None
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (OSError, ssl.SSLError):
+                pass  # best-effort close
+
+    if not image.startswith(JPEG_START):
+        logger.error("Camera preview: %s sent data that is not a JPEG", ip_address)
+        return None
+    return image
+
+
 async def generate_chamber_image_stream(
     ip_address: str,
     access_code: str,
@@ -764,6 +927,24 @@ async def _capture_camera_frame_bytes_uncoalesced(
         logger.info("Capturing camera frame bytes from %s using chamber image protocol (model: %s)", ip_address, model)
         return await read_chamber_image_frame(ip_address, access_code, timeout=float(timeout))
 
+    frame = await _capture_rtsp_frame_bytes(ip_address, access_code, model, timeout)
+    if frame is None and supports_preview_frame(model):
+        # Port 322 gave nothing; with LAN Only Liveview off the printer still
+        # serves its preview image on port 6000, as the slicers show it.
+        logger.info("No RTSP frame from %s; trying the preview image on port %s", ip_address, PREVIEW_PORT)
+        frame = await read_preview_frame(ip_address, access_code, timeout=float(min(timeout, 10)))
+        if frame:
+            logger.info("Successfully captured preview frame bytes: %s bytes", len(frame))
+    return frame
+
+
+async def _capture_rtsp_frame_bytes(
+    ip_address: str,
+    access_code: str,
+    model: str | None,
+    timeout: int = 15,
+) -> bytes | None:
+    """One frame from the printer's RTSPS stream (port 322) through ffmpeg."""
     # RTSP models: X1/H2/P2 - use ffmpeg piping to stdout
     # TLS proxy avoids GnuTLS compatibility issues with some printer firmwares
     port = get_camera_port(model)
