@@ -256,3 +256,40 @@ async def test_toolhead_change_syncs_as_toolheads(monkeypatch):
     monkeypatch.setattr(main, "_sync_ams_to_spoolman", fake_sync)
     await main.on_toolhead_filament_change(9, [{"id": 2}])
     assert seen == {"pid": 9, "ams": [], "external": [{"id": 2}], "kind": "toolhead", "printing": False}
+
+
+# -- U1 usage goes to the toolhead the job used ------------------------------
+
+
+def test_tracker_records_the_toolheads_a_job_used():
+    tracker = ToolheadFilamentTracker()
+    tracker.detect_objects(["print_task_config", "filament_detect"])
+    tracker.update({"toolhead": {"extruder": "extruder2"}})
+    tracker.start_job()
+    tracker.update({"print_task_config": {"extruders_used": [False, False, False, False]}})
+    assert tracker.job_toolheads() == [2]  # only the active toolhead was seen
+    tracker.start_job()
+    tracker.update({"toolhead": {"extruder": "extruder"}})
+    tracker.update({"print_task_config": {"extruders_used": [False, True, False, True]}})
+    assert tracker.job_toolheads() == [1, 3]  # the printer's own record wins
+
+
+def _row(ams, tray, spool):
+    return SimpleNamespace(ams_id=ams, tray_id=tray, spoolman_spool_id=spool)
+
+
+def test_a_single_feed_printer_is_charged_as_before():
+    from backend.app.services.external_usage import _pick
+
+    assert _pick([_row(255, 0, 7)]).spoolman_spool_id == 7
+    assert _pick([_row(255, 0, 7)], toolheads_used=[0]).spoolman_spool_id == 7
+
+
+def test_a_toolhead_printer_charges_only_the_one_toolhead_used():
+    from backend.app.services.external_usage import _pick
+
+    rows = [_row(255, t, 20 + t) for t in range(4)]
+    assert _pick(rows, toolheads_used=[2]).spoolman_spool_id == 22
+    assert _pick(rows, toolheads_used=[1, 3]) is None
+    assert _pick(rows, toolheads_used=None) is None
+    assert _pick(rows, toolheads_used=[]) is None
