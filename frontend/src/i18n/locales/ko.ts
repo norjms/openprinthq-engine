@@ -3736,7 +3736,19 @@ export default {
       printerAccessLimited: '제한됨: 프린터 {{printers}}대 선택, 위치 {{locations}}개',
       printerAccessOpen: '제한 없음: 구성원은 모든 프린터를 볼 수 있습니다.',
       managePrinterAccess: '프린터 접근 관리',
-    }
+    },
+    scope: {
+      title: "프린터 접근 권한",
+      all: "모든 프린터",
+      limited: "선택한 프린터와 위치만",
+      hint: "제한된 그룹의 구성원은 이 프린터만 볼 수 있습니다. 다른 모든 프린터는 대시보드, 대기열, 카메라, 알람, 기록, 통계, 알림 등 어디에서도 표시되지 않습니다. 여러 그룹에 속한 구성원은 모든 그룹의 프린터를 받으며, 제한 없는 그룹에 속하면 전체 팜에 접근할 수 있습니다. 관리자는 항상 모든 프린터를 볼 수 있습니다.",
+      printers: "프린터",
+      locations: "위치",
+      noPrinters: "아직 설정된 프린터가 없습니다.",
+      noLocations: "위치가 설정된 프린터가 없습니다.",
+      emptyWarning: "선택된 항목이 없습니다: 이 그룹의 구성원은 프린터를 볼 수 없습니다.",
+      adminLocked: "관리자 그룹은 항상 모든 프린터에 접근할 수 있습니다.",
+    },
   },
 
   // Printer access per group (#1727)
