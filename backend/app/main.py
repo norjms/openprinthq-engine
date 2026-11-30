@@ -12963,6 +12963,11 @@ async def lifespan(app: FastAPI):
     # Start printer runtime tracking
     start_runtime_tracking()
 
+    # Read the printer's own print time for maintenance (Moonraker, Bambu hotends)
+    from backend.app.services.printer_print_time import start_reported_print_time
+
+    start_reported_print_time()
+
     # Start SpoolBuddy device watchdog
     start_spoolbuddy_watchdog()
 
@@ -13050,6 +13055,9 @@ async def lifespan(app: FastAPI):
     stop_ams_history_recording()
     stop_printer_sensor_history_recording()
     stop_runtime_tracking()
+    from backend.app.services.printer_print_time import stop_reported_print_time
+
+    stop_reported_print_time()
     stop_spoolbuddy_watchdog()
     stop_camera_cleanup()
     stop_connection_watchdog()

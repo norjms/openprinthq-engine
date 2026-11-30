@@ -27081,6 +27081,34 @@
       "title": "Maintenance Items",
       "type": "array"
      },
+     "print_hours_reported_at": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Print Hours Reported At"
+     },
+     "print_hours_reported_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Print Hours Reported By"
+     },
+     "print_hours_source": {
+      "default": "hub",
+      "title": "Print Hours Source",
+      "type": "string"
+     },
      "printer_id": {
       "title": "Printer Id",
       "type": "integer"

@@ -1326,16 +1326,19 @@ def _effective_plate_id(explicit_plate_id: int | None, file_path: Path) -> int:
 def _wear_order(printer: Printer) -> tuple[float, int]:
     """Sort key for printers a model job could run on: fewest print hours, then id (#3480).
 
-    The same hours as maintenance's ``get_printer_total_hours``: the runtime
-    counter plus the baseline offset a user set for a second-hand or reset
-    machine.
+    The same hours as maintenance's ``get_printer_total_hours``: the printer's
+    own count when it reports one, else the runtime counter plus the baseline
+    offset a user set for a second-hand or reset machine.
     """
-    hours = (printer.runtime_seconds or 0) / 3600.0 + (printer.print_hours_offset or 0.0)
-    return hours, printer.id
+    from backend.app.services.printer_print_time import printer_total_hours
+
+    return printer_total_hours(printer), printer.id
 
 
 def _hours_of(printer: Printer) -> float:
-    return (printer.runtime_seconds or 0) / 3600.0 + (printer.print_hours_offset or 0.0)
+    from backend.app.services.printer_print_time import printer_total_hours
+
+    return printer_total_hours(printer)
 
 
 def _order_printers(

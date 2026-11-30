@@ -123,6 +123,11 @@ class PrinterMaintenanceOverview(BaseModel):
     printer_name: str
     printer_model: str | None  # For model-specific documentation links
     total_print_hours: float
+    # "printer" when the hours are the printer's own count (Moonraker job
+    # history, Bambu per-hotend print time), "hub" when the hub counted them.
+    print_hours_source: str = "hub"
+    print_hours_reported_by: str | None = None  # moonraker | bambu_hotends
+    print_hours_reported_at: datetime | None = None
     maintenance_items: list[MaintenanceStatus]
     due_count: int
     warning_count: int

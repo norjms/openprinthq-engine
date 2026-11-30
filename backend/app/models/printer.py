@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, false, func
+from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -66,6 +66,13 @@ class Printer(Base):
     last_runtime_update: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True
     )  # Last time runtime was updated
+    # The printer's own print time (Moonraker job history, Bambu per-hotend
+    # counters), kept by services/printer_print_time. When set, maintenance
+    # counts hours on it instead of runtime_seconds + print_hours_offset.
+    reported_print_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reported_print_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reported_print_counters: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reported_print_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # External camera configuration
     external_camera_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     external_camera_type: Mapped[str | None] = mapped_column(String(20), nullable=True)  # mjpeg, rtsp, snapshot
