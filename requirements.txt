@@ -68,6 +68,10 @@ defusedxml>=0.7.0  # Safe XML parsing (prevents XXE attacks)
 # Excel Export
 openpyxl>=3.1.0
 
+# Notifications: browser push (backend/app/services/webpush.py). Upstream
+# Bambuddy 1.3.2 dropped this line; the fork still sends web push.
+pywebpush>=2.0.0
+
 # Utilities
 # 0.0.27 → 0.0.31 clears three CVEs in the parser surface that FastAPI
 # uses for multipart form bodies (CVE-2026-53538/53539/53540).
