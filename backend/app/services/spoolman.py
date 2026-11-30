@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 import time
 import weakref
 from dataclasses import dataclass
@@ -32,6 +33,51 @@ TAG_REFUSAL_RETRY_SECONDS = 600
 # test_spoolman_reset_baseline_2906.py asserts the two are equal.
 BAMBU_WEIGHT_USED_BASELINE_KEY = "bambu_weight_used_baseline"
 
+# Diameters within this many mm are the same filament diameter.
+_DIAMETER_TOLERANCE = 0.05
+_DEFAULT_DIAMETER = 1.75
+
+
+def _as_diameter(value) -> float | None:
+    """A diameter in mm from a number or a string ("1.75", "2.85mm"), or None."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        d = float(value)
+    else:
+        m = re.search(r"\d+(?:\.\d+)?", str(value))
+        if not m:
+            return None
+        d = float(m.group(0))
+    # Some firmware reports hundredths of a mm (Snapmaker: 175).
+    if d > 10:
+        d = d / 100.0
+    return d if 1.0 <= d <= 3.5 else None
+
+
+def same_diameter(stored, wanted: float) -> bool:
+    """Whether a stored filament diameter (missing counts as 1.75 mm) equals ``wanted``."""
+    have = _as_diameter(stored) or _DEFAULT_DIAMETER
+    return abs(have - (wanted or _DEFAULT_DIAMETER)) < _DIAMETER_TOLERANCE
+
+
+def tray_diameter(tray_data: dict) -> float:
+    """The filament diameter a tray reports: ``tray_diameter``, else a "2.85mm" in its name.
+
+    Bambu's TPU 75A for the H3C's TPU hotend reports itself as
+    ``tray_sub_brands = "TPU 75A (2.85mm)"`` with no diameter field.
+    """
+    d = _as_diameter(tray_data.get("tray_diameter"))
+    if d:
+        return d
+    for key in ("tray_sub_brands", "tray_id_name"):
+        m = re.search(r"(\d\.\d{1,2})\s*mm", str(tray_data.get(key) or ""), re.IGNORECASE)
+        if m:
+            d = _as_diameter(m.group(1))
+            if d:
+                return d
+    return _DEFAULT_DIAMETER
+
 
 @dataclass
 class AMSTray:
@@ -47,6 +93,13 @@ class AMSTray:
     tray_uuid: str  # Spool UUID
     tray_info_idx: str  # Bambu filament preset ID like "GFA00"
     tray_weight: int  # Spool weight in grams (usually 1000)
+    # Added by OpenPrintHQ. Filament diameter in mm: the H3C's TPU hotend takes
+    # 2.85 mm, and a 2.85 mm roll must not be filed under a 1.75 mm filament.
+    diameter: float = 1.75
+    # Vendor and product line where the printer reports them apart from the
+    # material (a Snapmaker U1 toolhead: vendor "Snapmaker", sub type "SnapSpeed").
+    brand: str = ""
+    subtype: str = ""
 
 
 class SpoolmanNotFoundError(Exception):
@@ -856,6 +909,7 @@ class SpoolmanClient:
         color_hex: str,
         label_weight: int,
         color_name: str | None = None,
+        diameter: float = 1.75,
     ) -> int:
         """Return the filament ID matching material/name/brand/color, creating it if absent."""
         name = f"{material} {subtype}".strip() if subtype else material
@@ -900,8 +954,9 @@ class SpoolmanClient:
             name_match = f_subtype_part == composed_subtype
             color_match = f_color == color
             vendor_match = (not brand) or f_vendor_name == brand_norm
+            diameter_match = same_diameter(f.get("diameter"), diameter)
 
-            if material_match and name_match and color_match and vendor_match:
+            if material_match and name_match and color_match and vendor_match and diameter_match:
                 # color_name is intentionally not part of the match key and
                 # is no longer patched onto the filament here: Spoolman 0.23.1
                 # has no `color_name` field on Filament (#1357 — confirmed
@@ -923,6 +978,8 @@ class SpoolmanClient:
             material=material,
             color_hex=color,
             weight=float(label_weight),
+            # Only a non-standard diameter is sent; Spoolman defaults to 1.75 mm.
+            **({} if same_diameter(diameter, _DEFAULT_DIAMETER) else {"diameter": diameter}),
         )
         filament_id = filament.get("id")
         if not filament_id:
@@ -1325,6 +1382,11 @@ class SpoolmanClient:
         # Get remaining percentage (-1 means unknown/not read by AMS)
         remain = int(tray_data.get("remain", -1))
 
+        try:
+            tray_weight = int(tray_data.get("tray_weight") or 1000)
+        except (TypeError, ValueError):
+            tray_weight = 1000
+
         return AMSTray(
             ams_id=ams_id,
             tray_id=int(tray_data.get("id", 0)),
@@ -1335,7 +1397,10 @@ class SpoolmanClient:
             tag_uid=tag_uid,
             tray_uuid=tray_uuid,
             tray_info_idx=tray_info_idx.strip(),
-            tray_weight=int(tray_data.get("tray_weight", 1000)),
+            tray_weight=tray_weight,
+            diameter=tray_diameter(tray_data),
+            brand=str(tray_data.get("tray_vendor") or "").strip(),
+            subtype=str(tray_data.get("tray_subtype") or "").strip(),
         )
 
     def is_bambu_lab_spool(self, tray_uuid: str, tag_uid: str = "", tray_info_idx: str = "") -> bool:
@@ -1462,14 +1527,15 @@ class SpoolmanClient:
                 filament_id = filament["id"] if filament else None
             else:
                 # Non-BL spool with custom RFID: use generic vendor lookup
-                brand = tray.tray_sub_brands if tray.tray_sub_brands != tray.tray_type else None
+                brand = tray.brand or (tray.tray_sub_brands if tray.tray_sub_brands != tray.tray_type else None)
                 try:
                     filament_id = await self.find_or_create_filament(
                         material=tray.tray_type,
-                        subtype="",
+                        subtype=tray.subtype,
                         brand=brand,
                         color_hex=tray.tray_color,
                         label_weight=tray.tray_weight,
+                        diameter=tray.diameter,
                     )
                 except (SpoolmanNotFoundError, SpoolmanUnavailableError, SpoolmanClientError):
                     logger.warning("Could not find or create filament for non-BL spool %s", tray.tray_sub_brands)
@@ -1538,6 +1604,107 @@ class SpoolmanClient:
         )
         return None
 
+    async def match_or_create_untagged(
+        self,
+        tray: AMSTray,
+        cached_spools: list[dict],
+        taken: set[int],
+        auto_create: bool = True,
+    ) -> dict | None:
+        """The spool for a loaded slot that reports no RFID tag (added by OpenPrintHQ).
+
+        The tag path above never creates a spool without a tag, to avoid
+        duplicates, so a spool the printer cannot identify (a third-party roll in
+        an AMS, a Snapmaker toolhead set by hand) never reached the inventory.
+        The caller only asks for a slot whose spool is physically there (the
+        firmware's presence bit, or a toolhead's filament sensor) and that has no
+        spool linked yet.
+
+        An existing spool is reused when one fits: not archived, not linked to any
+        other slot, carrying no RFID tag, same material, same stored colour and
+        same diameter. One with
+        filament left is preferred, then the one with the most. Only when none
+        fits is a spool created, and only when ``auto_create`` (the "add unknown
+        spools" setting) allows. Re-running for the same slot finds the spool it
+        made, through the slot link the caller writes, so no duplicate follows.
+        """
+        material = (tray.tray_type or "").strip().upper()
+        color = color_match_key(tray.tray_color)
+        if not material or not color:
+            return None
+
+        candidates = []
+        for spool in cached_spools or []:
+            if spool.get("archived") or spool.get("id") in taken:
+                continue
+            # A spool with an RFID tag is identified by that tag when it is
+            # loaded, so an untagged slot never claims one.
+            if str((spool.get("extra") or {}).get("tag") or "").strip('" '):
+                continue
+            filament = spool.get("filament") or {}
+            if (filament.get("material") or "").strip().upper() != material:
+                continue
+            if color_match_key(filament.get("color_hex")) != color:
+                continue
+            if not same_diameter(filament.get("diameter"), tray.diameter):
+                continue
+            candidates.append(spool)
+        if candidates:
+
+            def _left(s: dict) -> float:
+                try:
+                    return float(s.get("remaining_weight") or 0)
+                except (TypeError, ValueError):
+                    return 0.0
+
+            best = sorted(candidates, key=lambda s: (_left(s) <= 0, -_left(s), s.get("id") or 0))[0]
+            logger.info(
+                "AMS %s tray %s: no RFID tag; matched existing spool %s (%s %s)",
+                tray.ams_id,
+                tray.tray_id,
+                best.get("id"),
+                material,
+                color,
+            )
+            return best
+
+        if not auto_create:
+            return None
+
+        subtype = tray.subtype
+        if not subtype and tray.tray_sub_brands and tray.tray_sub_brands.strip().upper() != material:
+            sub = tray.tray_sub_brands.strip()
+            subtype = sub[len(material) :].strip() if sub.upper().startswith(material + " ") else sub
+        try:
+            filament_id = await self.find_or_create_filament(
+                material=tray.tray_type.strip(),
+                subtype=subtype,
+                brand=tray.brand or None,
+                color_hex=tray.tray_color,
+                label_weight=tray.tray_weight if tray.tray_weight > 0 else 1000,
+                diameter=tray.diameter,
+            )
+        except (SpoolmanNotFoundError, SpoolmanUnavailableError, SpoolmanClientError) as exc:
+            logger.warning("Could not find or create a filament for untagged %s: %s", tray.tray_type, exc)
+            return None
+        if not filament_id:
+            return None
+        logger.info(
+            "AMS %s tray %s: no RFID tag and no matching spool; creating %s %s %.2f mm",
+            tray.ams_id,
+            tray.tray_id,
+            material,
+            color,
+            tray.diameter,
+        )
+        # No remaining weight: the printer cannot measure a roll it cannot
+        # identify (the AMS reports 0 or -1 for one), so Spoolman starts it full.
+        return await self.create_spool(
+            filament_id=filament_id,
+            comment="Added by OpenPrintHQ when it was loaded in a printer",
+            initial_weight=tray.tray_weight if tray.tray_weight > 0 else None,
+        )
+
     async def _find_or_create_filament(self, tray: AMSTray, catalog_color: CatalogColor | None) -> dict | None:
         """Return the Bambu Lab filament for this tray's product line, creating it if absent.
 
@@ -1570,7 +1737,11 @@ class SpoolmanClient:
             if fil_vendor_id != bambu_vendor_id:
                 continue
             fil_material = filament.get("material") or ""
-            if fil_material.upper() == material_upper and color_match_key(filament.get("color_hex")) == color:
+            if (
+                fil_material.upper() == material_upper
+                and color_match_key(filament.get("color_hex")) == color
+                and same_diameter(filament.get("diameter"), tray.diameter)
+            ):
                 same_colour.append(filament)
         existing = best_product_line_match(same_colour, color_name, sub_brand, tray.tray_type)
         if existing is not None:
@@ -1588,7 +1759,11 @@ class SpoolmanClient:
             if manufacturer != "bambu lab" and not ext_id.startswith("bambulab_"):
                 continue
             fil_material = filament.get("material") or ""
-            if fil_material.upper() == material_upper and color_match_key(filament.get("color_hex")) == color:
+            if (
+                fil_material.upper() == material_upper
+                and color_match_key(filament.get("color_hex")) == color
+                and same_diameter(filament.get("diameter"), tray.diameter)
+            ):
                 bambu_candidates.append(filament)
 
         # SpoolmanDB folds the product line into the name ("Matte Charcoal",
@@ -1614,6 +1789,7 @@ class SpoolmanClient:
             material=tray.tray_type,
             color_hex=color,
             weight=tray.tray_weight,
+            diameter=tray.diameter,
         )
 
     async def _create_filament_from_external(self, external: dict, tray: AMSTray) -> dict | None:
@@ -1638,6 +1814,7 @@ class SpoolmanClient:
             color_hex=external.get("color_hex") or color_match_key(tray.tray_color),
             weight=external.get("weight", tray.tray_weight),
             density=external.get("density"),
+            diameter=_as_diameter(external.get("diameter")) or tray.diameter,
         )
 
 

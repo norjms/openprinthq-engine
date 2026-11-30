@@ -49,7 +49,7 @@ async def test_a_burst_of_ams_updates_syncs_to_spoolman_one_at_a_time(monkeypatc
     most = 0
     runs: list[int] = []
 
-    async def fake_sync(printer_id, ams_data, logger, printing_now=False):
+    async def fake_sync(printer_id, ams_data, logger, printing_now=False, *rest):
         nonlocal inside, most
         inside += 1
         most = max(most, inside)
@@ -69,7 +69,7 @@ async def test_same_printer_never_overlaps(monkeypatch):
     inside = {5: 0}
     most = {5: 0}
 
-    async def fake_sync(printer_id, ams_data, logger, printing_now=False):
+    async def fake_sync(printer_id, ams_data, logger, printing_now=False, *rest):
         inside[printer_id] += 1
         most[printer_id] = max(most[printer_id], inside[printer_id])
         await asyncio.sleep(0.02)
