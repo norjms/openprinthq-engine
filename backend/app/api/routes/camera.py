@@ -336,8 +336,55 @@ def _mjpeg_part(frame: bytes) -> bytes:
     )
 
 
-# How long the no-RTSP stream waits on the cloud camera before showing a preview image instead.
+# How long the no-RTSP stream waits on a running cloud camera before showing a preview image instead.
 CLOUD_FRAME_WAIT_S = 4.0
+# Until the cloud camera sends its first frame, previews and the cloud race for each picture this long at most.
+FIRST_PICTURE_WAIT_S = 10.0
+
+
+async def _wait_cloud_frame(ip_address: str, after: float, timeout: float) -> tuple[bytes, float] | None:
+    """The printer's next cloud frame newer than ``after`` within ``timeout``, also while its stream is still being
+    set up (the mint takes a few seconds, before which there is no stream to wait on)."""
+    from backend.app.services import camera_cloud
+
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while (left := end - loop.time()) > 0:
+        got = await camera_cloud.next_cloud_frame(ip_address, after, left)
+        if got is not None:
+            return got
+        if not camera_cloud.cloud_stream_pending(ip_address):
+            return None
+        await asyncio.sleep(min(0.25, max(0.0, end - loop.time())))
+    return None
+
+
+async def _preview_or_cloud(
+    ip_address: str, access_code: str, after: float, timeout: float = FIRST_PICTURE_WAIT_S
+) -> tuple[bytes | None, float | None]:
+    """A picture while the cloud camera has not started sending: the port 6000 preview or the cloud's first frame,
+    whichever comes first. Returns the frame and, for a cloud frame, its time (None for a preview).
+
+    Asked one after another, previews come about once a second until the cloud stream runs; a printer whose preview
+    never comes (an H2C) shows the cloud's first frame as soon as it arrives instead of after the preview's timeout.
+    """
+    preview = asyncio.create_task(preview_frame_if_allowed(ip_address, access_code, timeout=timeout))
+    cloud = asyncio.create_task(_wait_cloud_frame(ip_address, after, timeout))
+    try:
+        pending: set[asyncio.Task] = {preview, cloud}
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            if cloud in done and cloud.result() is not None:
+                frame, at = cloud.result()
+                return frame, at
+            if preview in done and preview.result():
+                return preview.result(), None
+        return None, None
+    finally:
+        for task in (preview, cloud):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(preview, cloud, return_exceptions=True)
 
 
 async def generate_no_rtsp_mjpeg_stream(
@@ -352,9 +399,9 @@ async def generate_no_rtsp_mjpeg_stream(
     """MJPEG for an RTSP model whose port 322 is closed (LAN Only Liveview off).
 
     The RTSP stream gave such a printer no picture at all, so the live view fell back to one still a minute.
-    This shows the port 6000 preview at once (about two seconds), starts the cloud camera, and from its first
-    frame on streams it at up to ``fps`` (the cloud decoder's own cap, 10 by default). Without the cloud camera
-    (no Bambu sign-in, or it failed) it keeps showing preview images, one every two seconds or so.
+    This starts the cloud camera and meanwhile shows port 6000 previews one after another (each about a second),
+    and from the cloud's first frame on streams it at up to ``fps`` (the cloud decoder's own cap, 10 by default).
+    Without the cloud camera (no Bambu sign-in, or it failed) it keeps showing previews.
     """
     from backend.app.services import camera_cloud
 
@@ -372,18 +419,21 @@ async def generate_no_rtsp_mjpeg_stream(
 
     try:
         camera_cloud.start_cloud_stream(ip_address)
-        # The first picture at once: the running cloud stream's, else the preview's.
-        frame = camera_cloud.running_frame(ip_address) or await preview_frame_if_allowed(ip_address, access_code)
+        # The first picture at once when the cloud stream already runs.
+        frame = camera_cloud.running_frame(ip_address)
         while not gone():
             if frame is None:
-                got = await camera_cloud.next_cloud_frame(ip_address, last_at, CLOUD_FRAME_WAIT_S)
+                # Once the cloud camera sends, its next frame; until then, or when it stops, a preview or the
+                # cloud's frame, whichever comes first.
+                got = await camera_cloud.next_cloud_frame(ip_address, last_at, CLOUD_FRAME_WAIT_S) if last_at else None
                 if got is not None:
                     frame, last_at = got
                 else:
-                    # No cloud frame (not signed in, failed, or still starting): a preview image meanwhile, and
-                    # the cloud camera asked again (it keeps its own back-off after a failure).
+                    # The cloud camera asked again too (it keeps its own back-off after a failure).
                     camera_cloud.start_cloud_stream(ip_address)
-                    frame = await preview_frame_if_allowed(ip_address, access_code)
+                    frame, cloud_at = await _preview_or_cloud(ip_address, access_code, last_at)
+                    if cloud_at is not None:
+                        last_at = cloud_at
                     if frame is None:
                         misses += 1
                         if misses == 1:
