@@ -263,3 +263,135 @@ async def test_chamber_models_never_reach_the_cloud_camera(no_preview_memory):
     ):
         assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.24", "code", "P1S", 15) is None
     cloud.assert_not_awaited()
+
+
+def test_decoder_keeps_key_frames_only_at_zero_fps():
+    args = camera_cloud.ffmpeg_decode_args(0)
+    assert args[args.index("-skip_frame") + 1] == "nokey"
+    assert "-vf" not in args
+
+
+def test_decoder_decodes_every_frame_up_to_the_rate_by_arrival_time():
+    args = camera_cloud.ffmpeg_decode_args(10)
+    assert "-skip_frame" not in args
+    assert args[args.index("-vf") + 1] == "fps=10"
+    assert args[args.index("-use_wallclock_as_timestamps") + 1] == "1"
+    # The input options come before the input.
+    assert args.index("-use_wallclock_as_timestamps") < args.index("-i")
+    assert args[-1] == "pipe:1"
+
+
+async def test_next_frame_waits_for_a_newer_frame(obn):
+    obn(frames=(JPEG_A, JPEG_B), linger=5)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        assert await stream.get_frame("tok", "global", timeout=10) in (JPEG_A, JPEG_B)
+        await asyncio.sleep(0.3)
+        frame, at = await stream.next_frame(0.0, timeout=1)
+        assert frame == JPEG_B
+        # Nothing newer arrives: the probe has sent its two frames.
+        assert await stream.next_frame(at, timeout=0.3) is None
+    finally:
+        await stream.stop()
+
+
+async def test_next_frame_without_a_stream_returns_at_once():
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    assert await stream.next_frame(0.0, timeout=5) is None
+    assert await camera_cloud.next_cloud_frame("192.0.2.30", 0.0, timeout=5) is None
+
+
+async def test_start_cloud_stream_starts_one_in_the_background(obn):
+    obn()
+    with (
+        patch.object(camera_cloud, "_cloud_credentials", AsyncMock(return_value=("tok", "global"))),
+        patch.object(camera_cloud, "_serial_for_ip", AsyncMock(return_value="SERIAL1")),
+    ):
+        try:
+            camera_cloud.start_cloud_stream("192.0.2.31")
+            got = await camera_cloud.next_cloud_frame("192.0.2.31", 0.0, timeout=0.01)
+            assert got is None  # not created yet: the start does not wait
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if camera_cloud.running_frame("192.0.2.31"):
+                    break
+            assert camera_cloud.running_frame("192.0.2.31") in (JPEG_A, JPEG_B)
+            with patch.object(camera_cloud, "read_cloud_frame", AsyncMock()) as again:
+                camera_cloud.start_cloud_stream("192.0.2.31")
+                await asyncio.sleep(0)
+                again.assert_not_called()  # already running
+        finally:
+            await camera_cloud.stop_all()
+
+
+async def test_start_cloud_stream_without_the_bundle_does_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(camera_cloud, "OBN_HOME", tmp_path / "missing")
+    with patch.object(camera_cloud, "read_cloud_frame", AsyncMock()) as read:
+        camera_cloud.start_cloud_stream("192.0.2.32")
+        await asyncio.sleep(0)
+    read.assert_not_called()
+
+
+async def test_a_working_preview_also_starts_the_cloud_stream(no_preview_memory):
+    with (
+        patch.object(camera_service, "_capture_rtsp_frame_bytes", AsyncMock(return_value=None)),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=JPEG_A)),
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "start_cloud_stream") as start,
+    ):
+        assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.33", "code", "H2D", 15) == JPEG_A
+    start.assert_called_once_with("192.0.2.33")
+
+
+async def _parts(gen, n):
+    out = []
+    async for part in gen:
+        out.append(part)
+        if len(out) == n:
+            break
+    await gen.aclose()
+    return out
+
+
+async def test_no_rtsp_stream_shows_the_preview_first_then_the_cloud_frames(no_preview_memory):
+    from backend.app.api.routes import camera as camera_routes
+
+    cloud = [(JPEG_B, 1.0), (JPEG_A, 2.0)]
+
+    async def next_cloud(_ip, after, _timeout):
+        return next((c for c in cloud if c[1] > after), None)
+
+    with (
+        patch.object(camera_cloud, "start_cloud_stream") as start,
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "next_cloud_frame", side_effect=next_cloud),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=JPEG_A)) as preview,
+    ):
+        parts = await _parts(
+            camera_routes.generate_no_rtsp_mjpeg_stream("192.0.2.34", "code", "H2D", fps=30, printer_id=None), 3
+        )
+    assert [p.endswith(f + b"\r\n") for p, f in zip(parts, (JPEG_A, JPEG_B, JPEG_A), strict=True)] == [True] * 3
+    assert all(p.startswith(b"--frame\r\nContent-Type: image/jpeg\r\n") for p in parts)
+    preview.assert_awaited_once()  # once the cloud runs, no more previews
+    start.assert_called()
+
+
+async def test_no_rtsp_stream_keeps_to_previews_without_the_cloud(no_preview_memory):
+    from backend.app.api.routes import camera as camera_routes
+
+    with (
+        patch.object(camera_cloud, "start_cloud_stream"),
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "next_cloud_frame", AsyncMock(return_value=None)),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(side_effect=[JPEG_A, JPEG_B])),
+    ):
+        parts = await _parts(
+            camera_routes.generate_no_rtsp_mjpeg_stream("192.0.2.35", "code", "H2D", fps=30, printer_id=None), 2
+        )
+    assert parts[0].endswith(JPEG_A + b"\r\n") and parts[1].endswith(JPEG_B + b"\r\n")
+
+
+async def test_rtsp_port_open_is_false_for_a_closed_port():
+    assert await camera_service.rtsp_port_open("127.0.0.1", "H2D", timeout=1) in (False, True)
+    with patch.object(camera_service, "get_camera_port", return_value=1):
+        assert await camera_service.rtsp_port_open("127.0.0.1", "H2D", timeout=1) is False
