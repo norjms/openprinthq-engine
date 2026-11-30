@@ -22,8 +22,7 @@ uvicorn[standard]>=0.27.0
 # "Invalid argument(s) 'pool_size','max_overflow' sent to create_engine()".
 # <2.1: on SQLAlchemy 2.1 concurrent sessions lose committed queue-status writes
 # (tests/unit/test_scheduler_concurrent_dispatch.py: rows stay "pending" after
-# "Status set to printing") and PostgreSQL upserts fail (OnConflictDoUpdate has no
-# constraint_target). Lift the cap once the scheduler is proven on 2.1.
+# "Status set to printing"). Lift the cap once the scheduler is proven on 2.1.
 sqlalchemy>=2.0.38,<2.1
 aiosqlite>=0.19.0
 asyncpg>=0.29.0
