@@ -65,6 +65,12 @@ async def _complete(test_engine, printer_id: int) -> list:
             {"status": "failed", "filename": "multi.gcode.3mf", "subtask_name": "multi", "progress": 40},
         )
 
+        # Let the background work finish before tearing down what is left:
+        # cancelling a task in the middle of a query closes the one shared
+        # SQLite connection, and the test's own session then fails to close.
+        started = asyncio.all_tasks() - tasks_before
+        if started:
+            await asyncio.wait(started, timeout=5)
         for task in asyncio.all_tasks() - tasks_before:
             task.cancel()
             try:
