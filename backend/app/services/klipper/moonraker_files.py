@@ -136,8 +136,10 @@ async def get_console(ip_address: str, port: int, *, count: int = 100, api_key: 
     return {"gcode_store": store, "homed_axes": homed_axes}
 
 
-# Moonraker file path of a still some Klipper printers keep up to date for
-# their own app (the Snapmaker U1 writes it about once a second).
+# Moonraker file path of a still some Klipper printers keep for their own app.
+# The Snapmaker U1 rewrites it about once a second for a while after a
+# camera.start_monitor call; external_camera sends that call while the camera
+# is in use.
 MONITOR_SNAPSHOT_PATH = "/server/files/camera/monitor.jpg"
 
 

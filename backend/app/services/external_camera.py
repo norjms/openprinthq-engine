@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import functools
 import ipaddress
+import json
 import logging
 import re
 import shutil
@@ -870,6 +871,81 @@ def _log_snapshot_failure(safe_url: str, message: str, *args) -> None:
         logger.log(level, message, *args)
 
 
+# Snapmaker U1 on stock firmware: its camera writes camera/monitor.jpg in
+# Moonraker's camera file root only for a while after something asks for it,
+# with the JSON-RPC camera.start_monitor over Moonraker's websocket (Moonraker
+# refuses it over HTTP). The Snapmaker app sends it while it shows the camera.
+# A camera set up as a snapshot of that file is woken here before a poll when
+# the last wake is older than _MONITOR_WAKE_EVERY, so the picture stays live
+# with the app closed.
+_MONITOR_PATH = "/server/files/camera/monitor.jpg"
+_MONITOR_WAKE_EVERY = 20.0
+_MONITOR_FRESH_WAIT = 3.0
+_monitor_woken_at: dict[str, float] = {}
+
+
+def _monitor_ws_url(url: str) -> str | None:
+    """Moonraker websocket URL for a camera/monitor.jpg snapshot URL, else None."""
+    parsed = urlparse(url)
+    if parsed.scheme != "http" or parsed.path != _MONITOR_PATH or not parsed.hostname:
+        return None
+    netloc = parsed.netloc.rsplit("@", 1)[-1]
+    return f"ws://{netloc}/websocket"
+
+
+async def _wake_monitor(url: str) -> bool:
+    """Send camera.start_monitor when a wake is due. True when one was accepted now."""
+    ws_url = _monitor_ws_url(url)
+    if not ws_url:
+        return False
+    now = time.monotonic()
+    last = _monitor_woken_at.get(ws_url)
+    if last is not None and now - last < _MONITOR_WAKE_EVERY:
+        return False
+    _monitor_woken_at[ws_url] = now
+    from websockets.asyncio.client import connect as ws_connect
+
+    request = {"jsonrpc": "2.0", "method": "camera.start_monitor", "params": {"domain": "lan", "interval": 0}, "id": 1}
+    try:
+        async with asyncio.timeout(3), ws_connect(ws_url, open_timeout=3) as ws:
+            await ws.send(json.dumps(request))
+            while True:
+                reply = json.loads(await ws.recv())
+                if reply.get("id") == 1:
+                    break
+    except Exception as exc:  # noqa: BLE001 — best effort, the poll goes on
+        logger.debug("Camera monitor wake failed for %s: %s", ws_url, exc)
+        return False
+    if "error" in reply:
+        logger.debug("Camera monitor wake refused by %s: %s", ws_url, reply["error"])
+        return False
+    return True
+
+
+async def _await_fresh_monitor_frame(url: str) -> None:
+    """After a wake, wait (up to _MONITOR_FRESH_WAIT) until the still is rewritten.
+
+    Compares Last-Modified with the stale copy, not with the clock, so a
+    printer whose clock is off does not matter.
+    """
+    deadline = time.monotonic() + _MONITOR_FRESH_WAIT
+    first: str | None = None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_MONITOR_FRESH_WAIT)) as session:
+            while time.monotonic() < deadline:
+                async with session.head(url, allow_redirects=False) as response:
+                    stamp = response.headers.get("Last-Modified")
+                if stamp is None:
+                    return
+                if first is None:
+                    first = stamp
+                elif stamp != first:
+                    return
+                await asyncio.sleep(0.25)
+    except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+        logger.debug("Camera monitor freshness check failed: %s", exc)
+
+
 async def _capture_snapshot(url: str, timeout: int, force: bool = False) -> bytes | None:
     """Fetch snapshot from HTTP URL.
 
@@ -895,6 +971,9 @@ async def _capture_snapshot(url: str, timeout: int, force: bool = False) -> byte
         # the point: it is what stops an off printer from generating traffic.
         logger.debug("Snapshot skipped, endpoint backing off: %s...", safe_url[:50])
         return None
+
+    if await _wake_monitor(safe_url):
+        await _await_fresh_monitor_frame(safe_url)
 
     try:
         # One deadline for every redirect and the read, as the client's own
