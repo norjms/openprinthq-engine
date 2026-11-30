@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
@@ -389,6 +390,28 @@ async def create_printer(
             logger.info("Webcam auto-detect skipped for printer %s", printer.id, exc_info=True)
 
     return printer
+
+
+class PrinterProbeRequest(BaseModel):
+    ip_address: str = Field(min_length=1, max_length=253)
+    connection_type: str = Field(min_length=1, max_length=20)
+    port: int | None = Field(default=None, ge=1, le=65535)
+
+
+@router.post("/probe")
+async def probe_printer_connection(
+    body: PrinterProbeRequest,
+    current_user: User | None = cloud_caller(Permission.PRINTERS_CREATE),
+):
+    """Check that a non-Bambu printer answers on the transport Add printer chose.
+
+    Saves nothing. When the chosen transport doesn't answer, ``suggestions``
+    lists the transports that do (OpenPrintHQ, 2026-11-30: a Snapmaker U1 was
+    saved as a Snapmaker 2.0 on a closed port and never connected).
+    """
+    from backend.app.services.printer_probe import probe_printer
+
+    return await probe_printer(body.ip_address, body.connection_type, body.port)
 
 
 @router.post("/{printer_id}/wled/presets", response_model=list[WLEDPreset])
