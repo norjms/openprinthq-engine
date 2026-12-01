@@ -34,14 +34,16 @@ class Unsubscribe(BaseModel):
 
 
 @router.get("/vapid-public-key")
-async def vapid_public_key(db: AsyncSession = Depends(get_db), _: User | None = Depends(_read)):
+async def vapid_public_key(db: AsyncSession = Depends(get_db, scope="function"), _: User | None = Depends(_read)):
     """The key a browser passes to PushManager.subscribe as applicationServerKey."""
     _pem, pub = await webpush.vapid_keys(db)
     return {"public_key": pub}
 
 
 @router.post("/subscribe", status_code=201)
-async def subscribe(body: Subscription, db: AsyncSession = Depends(get_db), user: User | None = Depends(_read)):
+async def subscribe(
+    body: Subscription, db: AsyncSession = Depends(get_db, scope="function"), user: User | None = Depends(_read)
+):
     if not body.endpoint.startswith("https://"):
         raise HTTPException(400, "Push endpoints are https URLs")
     row = (
@@ -58,7 +60,9 @@ async def subscribe(body: Subscription, db: AsyncSession = Depends(get_db), user
 
 
 @router.delete("/subscribe")
-async def unsubscribe(body: Unsubscribe, db: AsyncSession = Depends(get_db), _: User | None = Depends(_read)):
+async def unsubscribe(
+    body: Unsubscribe, db: AsyncSession = Depends(get_db, scope="function"), _: User | None = Depends(_read)
+):
     row = (
         await db.execute(select(PushSubscription).where(PushSubscription.endpoint == body.endpoint))
     ).scalar_one_or_none()

@@ -1,0 +1,265 @@
+"""Cloud camera (TUTK) through Open Bamboo Networking's tools.
+
+The OBN binaries and ffmpeg are replaced by small scripts: a fake
+plugin_runner that writes a camera URL, a fake tutk_probe that writes JPEGs,
+and an ffmpeg that copies its input. That checks the wiring (token file,
+URL on stdin, frame parsing, idle and failure handling) without a printer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import stat
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from backend.app.services import camera as camera_service, camera_cloud
+
+JPEG_A = b"\xff\xd8\xff\xe0" + b"A" * 300 + b"\xff\xd9"
+JPEG_B = b"\xff\xd8\xff\xe0" + b"B" * 300 + b"\xff\xd9"
+URL = "bambu:///tutk?uid=UID&authkey=KEY&passwd=PW&region=us"
+
+RUNNER = r"""#!{python}
+import json, os, stat, sys
+args = sys.argv[1:]
+opt = {{args[i]: args[i + 1] for i in range(0, len(args) - 1) if args[i].startswith("--")}}
+session = opt["--user-info"].lstrip("@")
+mode = stat.S_IMODE(os.stat(session).st_mode)
+token = json.load(open(session))["access_token"]
+open(os.path.join({log!r}, "runner.json"), "w").write(json.dumps(
+    {{"argv": args, "mode": mode, "token": token,
+      "conf": open(os.path.join(opt["--data-dir"], "obn.conf")).read()}}))
+if {sleep}:
+    import time; time.sleep({sleep})
+if {write_url}:
+    open(opt["--camera-url-out"], "w").write({url!r} + "\n")
+print(json.dumps({{"event": "get_camera_url", "rc": 0, "callback": {write_url}}}))
+"""
+
+PROBE = r"""#!{python}
+import os, sys, time
+url = sys.stdin.readline().strip()
+open(os.path.join({log!r}, "probe_url"), "w").write(url)
+open(os.path.join({log!r}, "probe_argv"), "w").write(" ".join(sys.argv[1:]))
+out = sys.stdout.buffer
+for frame in {frames!r}:
+    out.write(frame); out.flush(); time.sleep(0.05)
+time.sleep({linger})
+"""
+
+FFMPEG = r"""#!{python}
+import os
+while True:
+    chunk = os.read(0, 65536)
+    if not chunk:
+        break
+    os.write(1, chunk)
+"""
+
+
+def _script(path: Path, body: str) -> None:
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+@pytest.fixture
+def obn(tmp_path, monkeypatch):
+    """A fake OBN bundle and ffmpeg; returns a function that writes the scripts."""
+    home = tmp_path / "obn"
+    (home / "bin").mkdir(parents=True)
+    (home / "lib").mkdir()
+    (home / "lib" / "libbambu_networking.so").write_bytes(b"")
+    (home / "lib" / "libBambuSource.so").write_bytes(b"")
+    bindir = tmp_path / "pathbin"
+    bindir.mkdir()
+    log = tmp_path / "log"
+    log.mkdir()
+    data = tmp_path / "data" / "obn-camera"
+    monkeypatch.setattr(camera_cloud, "OBN_HOME", home)
+    monkeypatch.setattr(camera_cloud, "DATA_DIR", data)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
+    _script(bindir / "ffmpeg", FFMPEG.format(python=sys.executable))
+    camera_cloud._streams.clear()
+
+    def setup(write_url=True, sleep=0, frames=(JPEG_A, JPEG_B), linger=5):
+        _script(
+            home / "bin" / "plugin_runner",
+            RUNNER.format(python=sys.executable, log=str(log), sleep=sleep, write_url=write_url, url=URL),
+        )
+        _script(
+            home / "bin" / "tutk_probe",
+            PROBE.format(python=sys.executable, log=str(log), frames=list(frames), linger=linger),
+        )
+        return log, data
+
+    yield setup
+    camera_cloud._streams.clear()
+
+
+def test_split_jpegs_takes_complete_frames_and_keeps_the_rest():
+    buf = bytearray(b"junk" + JPEG_A + JPEG_B + JPEG_A[:10])
+    assert camera_cloud.split_jpegs(buf) == [JPEG_A, JPEG_B]
+    assert bytes(buf) == JPEG_A[:10]
+    buf.extend(JPEG_A[10:])
+    assert camera_cloud.split_jpegs(buf) == [JPEG_A]
+    assert buf == bytearray()
+
+
+async def test_mint_passes_the_token_in_a_private_file_and_cleans_up(obn):
+    log, data = obn()
+    url = await camera_cloud.mint_camera_url("SERIAL1", "tok-123", "global")
+
+    assert url == URL
+    import json
+
+    seen = json.loads((log / "runner.json").read_text())
+    assert seen["token"] == "tok-123"
+    assert seen["mode"] == 0o600
+    assert "tok-123" not in " ".join(seen["argv"])
+    assert seen["argv"][seen["argv"].index("--dev-id") + 1] == "SERIAL1"
+    assert seen["argv"][seen["argv"].index("--country") + 1] == "US"
+    assert "client_name = BambuStudio" in seen["conf"] and "block_cloud = 0" in seen["conf"]
+    assert [p.name for p in data.iterdir()] == ["obn.conf"]  # the token file and URL file are gone
+
+
+async def test_mint_uses_cn_for_the_china_region(obn):
+    log, _ = obn()
+    await camera_cloud.mint_camera_url("SERIAL1", "tok", "china")
+    import json
+
+    argv = json.loads((log / "runner.json").read_text())["argv"]
+    assert argv[argv.index("--country") + 1] == "CN"
+
+
+async def test_mint_without_a_url_returns_none(obn):
+    obn(write_url=False)
+    assert await camera_cloud.mint_camera_url("SERIAL1", "tok", "global") is None
+
+
+async def test_mint_timeout_returns_none(obn):
+    obn(sleep=5)
+    assert await camera_cloud.mint_camera_url("SERIAL1", "tok", "global", timeout=1) is None
+
+
+async def test_stream_hands_the_url_on_stdin_and_returns_the_latest_frame(obn):
+    log, _ = obn()
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        frame = await stream.get_frame("tok", "global", timeout=10)
+        assert frame in (JPEG_A, JPEG_B)
+        await asyncio.sleep(0.3)
+        assert stream.fresh_frame() == JPEG_B
+        assert (log / "probe_url").read_text() == URL
+        argv = (log / "probe_argv").read_text()
+        assert URL not in argv and "--dump -" in argv and "--seconds 0" in argv
+    finally:
+        await stream.stop()
+    assert not stream.running
+
+
+async def test_stream_without_frames_backs_off(obn):
+    obn(frames=(), linger=0)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        assert await stream.get_frame("tok", "global", timeout=3) is None
+        await asyncio.sleep(0.5)
+        assert not stream.running
+        with patch.object(camera_cloud, "mint_camera_url", AsyncMock()) as mint:
+            assert await stream.get_frame("tok", "global", timeout=1) is None
+            mint.assert_not_awaited()  # inside the cooldown no new mint is tried
+    finally:
+        await stream.stop()
+
+
+async def test_read_cloud_frame_needs_a_bambu_sign_in(obn):
+    obn()
+    with (
+        patch.object(camera_cloud, "_cloud_credentials", AsyncMock(return_value=None)),
+        patch.object(camera_cloud, "_serial_for_ip", AsyncMock(return_value="SERIAL1")),
+    ):
+        assert await camera_cloud.read_cloud_frame("192.0.2.9", timeout=1) is None
+    assert camera_cloud._streams == {}
+
+
+async def test_read_cloud_frame_without_the_bundle_returns_none(monkeypatch, tmp_path):
+    monkeypatch.setattr(camera_cloud, "OBN_HOME", tmp_path / "missing")
+    creds = AsyncMock(return_value=("tok", "global"))
+    with patch.object(camera_cloud, "_cloud_credentials", creds):
+        assert await camera_cloud.read_cloud_frame("192.0.2.9", timeout=1) is None
+    creds.assert_not_awaited()
+
+
+async def test_read_cloud_frame_streams_for_the_printer_at_that_address(obn):
+    obn()
+    with (
+        patch.object(camera_cloud, "_cloud_credentials", AsyncMock(return_value=("tok", "global"))),
+        patch.object(camera_cloud, "_serial_for_ip", AsyncMock(return_value="SERIAL1")),
+    ):
+        try:
+            assert await camera_cloud.read_cloud_frame("192.0.2.9", timeout=10) in (JPEG_A, JPEG_B)
+            assert camera_cloud._streams["192.0.2.9"].serial == "SERIAL1"
+            await asyncio.sleep(0.3)
+            assert camera_cloud.running_frame("192.0.2.9") == JPEG_B
+        finally:
+            await camera_cloud.stop_all()
+
+
+@pytest.fixture
+def no_preview_memory():
+    camera_service._preview_refused_until.clear()
+    yield
+    camera_service._preview_refused_until.clear()
+
+
+async def test_capture_uses_a_running_cloud_stream_before_the_lan_preview(no_preview_memory):
+    preview = AsyncMock(return_value=JPEG_A)
+    with (
+        patch.object(camera_service, "_capture_rtsp_frame_bytes", AsyncMock(return_value=None)),
+        patch.object(camera_service, "read_preview_frame", preview),
+        patch.object(camera_cloud, "running_frame", return_value=JPEG_B),
+    ):
+        frame = await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.21", "code", "H2C", 15)
+    assert frame == JPEG_B
+    preview.assert_not_awaited()
+
+
+async def test_capture_falls_back_to_the_cloud_when_the_preview_is_refused(no_preview_memory):
+    preview = AsyncMock(return_value=None)
+    cloud = AsyncMock(return_value=JPEG_B)
+    with (
+        patch.object(camera_service, "_capture_rtsp_frame_bytes", AsyncMock(return_value=None)),
+        patch.object(camera_service, "read_preview_frame", preview),
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "read_cloud_frame", cloud),
+    ):
+        assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.22", "code", "H2C", 15) == JPEG_B
+        # The printer refused the preview, so the next capture skips it for a while.
+        assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.22", "code", "H2C", 15) == JPEG_B
+    preview.assert_awaited_once()
+    assert cloud.await_count == 2
+
+
+async def test_capture_keeps_the_lan_preview_when_it_works(no_preview_memory):
+    cloud = AsyncMock(return_value=JPEG_B)
+    with (
+        patch.object(camera_service, "_capture_rtsp_frame_bytes", AsyncMock(return_value=None)),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=JPEG_A)),
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "read_cloud_frame", cloud),
+    ):
+        assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.23", "code", "H2D", 15) == JPEG_A
+    cloud.assert_not_awaited()
+
+
+async def test_chamber_models_never_reach_the_cloud_camera(no_preview_memory):
+    cloud = AsyncMock(return_value=JPEG_B)
+    with (
+        patch.object(camera_service, "read_chamber_image_frame", AsyncMock(return_value=None)),
+        patch.object(camera_cloud, "read_cloud_frame", cloud),
+    ):
+        assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.24", "code", "P1S", 15) is None
+    cloud.assert_not_awaited()

@@ -235,6 +235,25 @@ def merge_plate_3mfs(
     return out_buf.getvalue()
 
 
+def _with_own_colour(anchor_json: str, own_json: str) -> str:
+    """*anchor_json* carrying *own_json*'s ``filament_colour`` (#3355).
+
+    The substitution is there for the slicer's material and printer checks,
+    which never read the colour. Copying the anchor's colour too recoloured
+    the slot in the sliced file, and the print's AMS mapping then matched it
+    to the anchor's spool, so a slot wrongly taken for unused printed in the
+    wrong colour. A profile that isn't a JSON object is passed through as is.
+    """
+    try:
+        anchor = json.loads(anchor_json)
+        own = json.loads(own_json)
+    except json.JSONDecodeError:
+        return anchor_json
+    if not isinstance(anchor, dict) or not isinstance(own, dict) or "filament_colour" not in own:
+        return anchor_json
+    return json.dumps({**anchor, "filament_colour": own["filament_colour"]})
+
+
 def substitute_unused_plate_filaments(source_3mf_bytes: bytes, plate_id: int | None, items: list[str]) -> list[str]:
     """Replace any filament-list entry whose 1-indexed slot isn't used by
     ``plate_id`` with the entry from the plate's lowest *used* slot.
@@ -264,14 +283,27 @@ def substitute_unused_plate_filaments(source_3mf_bytes: bytes, plate_id: int | N
     doesn't even use.
 
     The substitution is a no-op when:
-    - ``plate_id`` is None (we can't determine which slots are unused),
+    - ``plate_id`` is not a real plate — ``None`` (caller couldn't say) or
+      ``0`` (the slice-all sentinel, where every slot is used by *some*
+      plate so there is nothing unused to substitute). Callers that know
+      "absent means plate 1" must resolve that themselves before calling;
+      this function will not guess, because guessing wrong rewrites a
+      filament the plate actually prints with.
     - the source isn't a valid 3MF / zip,
     - the source doesn't carry plate-extruder metadata (parse returns
       empty set — treat as "every slot is used", same fallback the
       SliceModal uses),
     - ``items`` has fewer than 2 entries (nothing to substitute).
+
+    The ``0`` guard is load-bearing rather than cosmetic. Plate ids are
+    1-indexed, so the geometry lookup for plate 0 matches nothing — but
+    the support-filament slots unioned in below come from the project
+    config and carry no plate scope at all. Without the guard a slice-all
+    of a project with a dedicated support slot would see ``used`` as just
+    that one slot, anchor on it, and rewrite every colour in the project
+    to the support material (#2711).
     """
-    if plate_id is None or len(items) < 2:
+    if plate_id is None or plate_id < 1 or len(items) < 2:
         return items
     # Local import keeps the bytes->ZipFile boundary in this module and
     # avoids dragging zipfile into every caller.
@@ -313,7 +345,7 @@ def substitute_unused_plate_filaments(source_3mf_bytes: bytes, plate_id: int | N
         slot = idx + 1
         if slot not in used:
             substituted.append(slot)
-            out[idx] = out[anchor_slot - 1]
+            out[idx] = _with_own_colour(out[anchor_slot - 1], items[idx])
     if substituted:
         logger.info(
             "Substituted slot-%s filament for unused slot(s) %s on plate %s "

@@ -1,0 +1,419 @@
+"""Bambu cloud camera: live video the way Bambu Studio and OrcaSlicer get it.
+
+With LAN Only Liveview off, an H2-series printer closes port 322 and, while it
+prints, refuses the port 6000 preview image too. The slicers still show live
+video then: they ask Bambu's cloud for a one-time camera URL
+(``bambu:///tutk?...``) and open a TUTK session to the printer, directly over
+the LAN when they can and through Bambu's relay otherwise.
+
+The engine does the same with Open Bamboo Networking (AGPL-3.0, the openprinthq
+fork), shipped in the image under ``OPHQ_OBN_HOME``:
+
+- ``plugin_runner --action camera_url`` loads OBN's networking plugin, signs in
+  with the Bambu account the engine already holds (Settings > Bambu account),
+  and mints the camera URL for one printer.
+- ``tutk_probe --dump -`` opens that URL through OBN's ``libBambuSource`` and
+  streams the H.264 samples to stdout.
+- ffmpeg decodes only the key frames into JPEGs, which this module keeps as the
+  printer's latest frame.
+
+A stream starts on the first frame request and stops after ``IDLE_STOP_S``
+without one, so the Cameras page keeps it warm while someone looks at it. The
+token and the minted URL never reach a log or argv: the token goes to the
+plugin in a 0600 file that is deleted straight after the mint, and the URL goes
+to ``tutk_probe`` on stdin.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import shutil
+import tempfile
+import time
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+OBN_HOME = Path(os.environ.get("OPHQ_OBN_HOME", "/opt/obn"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data")) / "obn-camera"
+
+MINT_TIMEOUT_S = 45
+FIRST_FRAME_TIMEOUT_S = 30
+FRAME_MAX_AGE_S = 20
+IDLE_STOP_S = 90
+FAIL_COOLDOWN_S = 60
+_MAX_JPEG = 8_000_000
+
+_JPEG_START = b"\xff\xd8"
+_JPEG_END = b"\xff\xd9"
+
+# The plugin's settings for a headless run: cloud allowed, the client name the
+# camera mint is accepted under, quiet logs. Written before every mint.
+_OBN_CONF = """\
+# Written by the OpenPrintHQ engine before each camera mint; edits are replaced.
+block_cloud = 0
+client_name = BambuStudio
+log_level = warn
+log_stderr = 1
+bambusource_log_level = warn
+bambusource_log_stderr = 1
+"""
+
+
+def _paths() -> dict[str, Path]:
+    return {
+        "plugin": OBN_HOME / "lib" / "libbambu_networking.so",
+        "source": OBN_HOME / "lib" / "libBambuSource.so",
+        "runner": OBN_HOME / "bin" / "plugin_runner",
+        "probe": OBN_HOME / "bin" / "tutk_probe",
+    }
+
+
+def cloud_camera_installed() -> bool:
+    """True when the OBN camera bundle is in the image."""
+    return all(p.exists() for p in _paths().values()) and shutil.which("ffmpeg") is not None
+
+
+def _country(region: str) -> str:
+    return "CN" if region == "china" else "US"
+
+
+async def mint_camera_url(serial: str, token: str, region: str, timeout: float = MINT_TIMEOUT_S) -> str | None:
+    """Ask Bambu's cloud for the printer's camera URL through OBN's plugin.
+
+    Returns the ``bambu:///`` URL, or None when the mint fails.
+    """
+    paths = _paths()
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(DATA_DIR, 0o700)
+    (DATA_DIR / "obn.conf").write_text(_OBN_CONF)
+    work = Path(tempfile.mkdtemp(prefix="mint-", dir=DATA_DIR))
+    session_file = work / "session.json"
+    url_file = work / "url"
+    try:
+        fd = os.open(session_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"access_token": token}, f)
+        proc = await asyncio.create_subprocess_exec(
+            str(paths["runner"]),
+            "--action",
+            "camera_url",
+            "--plugin-path",
+            str(paths["plugin"]),
+            "--user-info",
+            f"@{session_file}",
+            "--dev-id",
+            serial,
+            "--camera-url-out",
+            str(url_file),
+            "--camera-settle-s",
+            "0",
+            "--data-dir",
+            str(DATA_DIR),
+            "--country",
+            _country(region),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, _err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+            logger.warning("Cloud camera: the camera URL request for %s timed out after %ss", serial, timeout)
+            return None
+        url = url_file.read_text().strip() if url_file.exists() else ""
+        if not url.startswith("bambu:///"):
+            logger.warning(
+                "Cloud camera: no camera URL for %s (plugin_runner exit %s, %s)",
+                serial,
+                proc.returncode,
+                _summarise_runner_events(out),
+            )
+            return None
+        logger.info("Cloud camera: camera URL ready for %s (%s)", serial, url.split("?", 1)[0])
+        return url
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _summarise_runner_events(stdout: bytes) -> str:
+    """The plugin_runner events worth logging: event names and return codes, never URLs or bodies."""
+    keep = []
+    for line in stdout.decode("utf-8", "replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        name = ev.get("event") or ev.get("type")
+        if name in ("connect_server", "add_subscribe", "get_camera_url", "get_camera_url_no_callback", "fatal"):
+            detail = {k: ev[k] for k in ("rc", "server_ready", "callback", "wait_info", "attempts") if k in ev}
+            keep.append(f"{name} {detail}" if detail else str(name))
+    return "; ".join(keep[-6:]) or "no events"
+
+
+def split_jpegs(buffer: bytearray) -> list[bytes]:
+    """Take every complete JPEG off the front of ``buffer`` (ffmpeg's image2pipe output)."""
+    frames = []
+    while True:
+        start = buffer.find(_JPEG_START)
+        if start < 0:
+            buffer.clear()
+            return frames
+        end = buffer.find(_JPEG_END, start + 2)
+        if end < 0:
+            if start:
+                del buffer[:start]
+            if len(buffer) > _MAX_JPEG:
+                buffer.clear()
+            return frames
+        frames.append(bytes(buffer[start : end + 2]))
+        del buffer[: end + 2]
+
+
+class CloudCameraStream:
+    """One printer's cloud video, decoded to its latest key-frame JPEG."""
+
+    def __init__(self, serial: str) -> None:
+        self.serial = serial
+        self.latest: bytes | None = None
+        self.latest_at = 0.0
+        self.last_used = 0.0
+        self._new_frame = asyncio.Event()
+        self._lock = asyncio.Lock()
+        self._probe: asyncio.subprocess.Process | None = None
+        self._ffmpeg: asyncio.subprocess.Process | None = None
+        self._reader: asyncio.Task | None = None
+        self._starter: asyncio.Task | None = None
+        self._failed_until = 0.0
+
+    @property
+    def running(self) -> bool:
+        return self._reader is not None and not self._reader.done()
+
+    def fresh_frame(self) -> bytes | None:
+        if self.latest and time.monotonic() - self.latest_at <= FRAME_MAX_AGE_S:
+            return self.latest
+        return None
+
+    async def get_frame(self, token: str, region: str, timeout: float) -> bytes | None:
+        self.last_used = time.monotonic()
+        frame = self.fresh_frame()
+        if frame:
+            return frame
+        if not self.running:
+            if time.monotonic() < self._failed_until:
+                return None
+            # The start (mint + TUTK connect) can outlast this caller; it keeps
+            # going so the next request finds frames.
+            if self._starter is None or self._starter.done():
+                self._starter = asyncio.create_task(self._start(token, region))
+        try:
+            await asyncio.wait_for(self._wait_for_frame(), timeout=timeout)
+        except TimeoutError:
+            return None
+        return self.fresh_frame()
+
+    async def _wait_for_frame(self) -> None:
+        while not self.fresh_frame():
+            self._new_frame.clear()
+            await self._new_frame.wait()
+
+    async def _start(self, token: str, region: str) -> None:
+        async with self._lock:
+            if self.running:
+                return
+            url = await mint_camera_url(self.serial, token, region)
+            if not url:
+                self._failed_until = time.monotonic() + FAIL_COOLDOWN_S
+                return
+            paths = _paths()
+            read_fd, write_fd = os.pipe()
+            try:
+                self._probe = await asyncio.create_subprocess_exec(
+                    str(paths["probe"]),
+                    "--url-file",
+                    "-",
+                    "--lib",
+                    str(paths["source"]),
+                    "--seconds",
+                    "0",
+                    "--dump",
+                    "-",
+                    "--quiet-lib",
+                    "--device",
+                    self.serial,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=write_fd,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    env={**os.environ, "OBN_CONFIG_DIR": str(DATA_DIR)},
+                )
+                self._ffmpeg = await asyncio.create_subprocess_exec(
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-skip_frame",
+                    "nokey",
+                    "-f",
+                    "h264",
+                    "-i",
+                    "pipe:0",
+                    "-an",
+                    "-fps_mode",
+                    "passthrough",
+                    "-q:v",
+                    "5",
+                    "-f",
+                    "image2pipe",
+                    "-c:v",
+                    "mjpeg",
+                    "pipe:1",
+                    stdin=read_fd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+            finally:
+                os.close(read_fd)
+                os.close(write_fd)
+            assert self._probe.stdin is not None
+            self._probe.stdin.write(url.encode() + b"\n")
+            await self._probe.stdin.drain()
+            self._probe.stdin.close()
+            self._reader = asyncio.create_task(self._read_frames())
+            logger.info("Cloud camera: stream started for %s", self.serial)
+
+    async def _read_frames(self) -> None:
+        assert self._ffmpeg is not None and self._ffmpeg.stdout is not None
+        started = time.monotonic()
+        got_any = False
+        buffer = bytearray()
+        try:
+            while True:
+                chunk = await self._ffmpeg.stdout.read(65536)
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+                for frame in split_jpegs(buffer):
+                    self.latest = frame
+                    self.latest_at = time.monotonic()
+                    got_any = True
+                    self._new_frame.set()
+                if time.monotonic() - self.last_used > IDLE_STOP_S:
+                    logger.info("Cloud camera: stopping the idle stream for %s", self.serial)
+                    break
+        finally:
+            await self._stop_processes()
+            if not got_any:
+                self._failed_until = time.monotonic() + FAIL_COOLDOWN_S
+                logger.warning(
+                    "Cloud camera: the stream for %s ended after %.0fs without a frame",
+                    self.serial,
+                    time.monotonic() - started,
+                )
+
+    async def _stop_processes(self) -> None:
+        for proc in (self._probe, self._ffmpeg):
+            if proc is None or proc.returncode is not None:
+                continue
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+        self._probe = self._ffmpeg = None
+
+    async def stop(self) -> None:
+        for task in (self._starter, self._reader):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        await self._stop_processes()
+
+
+_streams: dict[str, CloudCameraStream] = {}
+
+
+async def _cloud_credentials() -> tuple[str, str] | None:
+    """The engine's Bambu account token and region, or None when nobody is signed in."""
+    from sqlalchemy import select
+
+    from backend.app.core.database import async_session
+    from backend.app.models.user import User
+    from backend.app.services.bambu_cloud_credentials import get_stored_token, is_cloud_token_invalid
+
+    async with async_session() as db:
+        token, _email, region = await get_stored_token(db, None)
+        user = None
+        if not token:
+            # With auth on, the sign-in is stored per user: use the first one that has it.
+            result = await db.execute(
+                select(User).where(User.cloud_token.is_not(None), User.cloud_token != "").order_by(User.id).limit(1)
+            )
+            user = result.scalars().first()
+            if user is None:
+                return None
+            token, _email, region = await get_stored_token(db, user)
+        if not token or await is_cloud_token_invalid(db, user):
+            return None
+        return token, region
+
+
+async def _serial_for_ip(ip_address: str) -> str | None:
+    from sqlalchemy import select
+
+    from backend.app.core.database import async_session
+    from backend.app.models.printer import Printer
+
+    async with async_session() as db:
+        result = await db.execute(select(Printer.serial_number).where(Printer.ip_address == ip_address).limit(1))
+        return result.scalars().first()
+
+
+def running_frame(ip_address: str) -> bytes | None:
+    """The latest frame of a cloud stream already running for this printer, if any."""
+    stream = _streams.get(ip_address)
+    if stream is None or not stream.running:
+        return None
+    stream.last_used = time.monotonic()
+    return stream.fresh_frame()
+
+
+async def read_cloud_frame(ip_address: str, timeout: float = 15.0) -> bytes | None:
+    """One JPEG from the printer's cloud camera, starting its stream when needed.
+
+    Returns None when the bundle is missing, nobody is signed in to a Bambu
+    account, the printer is unknown, or no frame arrives within ``timeout``.
+    """
+    if not cloud_camera_installed():
+        return None
+    creds = await _cloud_credentials()
+    if creds is None:
+        logger.info("Cloud camera: no Bambu account signed in; skipping %s", ip_address)
+        return None
+    serial = await _serial_for_ip(ip_address)
+    if not serial:
+        return None
+    stream = _streams.get(ip_address)
+    if stream is None or stream.serial != serial:
+        if stream is not None:
+            await stream.stop()
+        stream = _streams[ip_address] = CloudCameraStream(serial)
+    return await stream.get_frame(creds[0], creds[1], timeout)
+
+
+async def stop_all() -> None:
+    for stream in list(_streams.values()):
+        await stream.stop()
+    _streams.clear()

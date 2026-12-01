@@ -1,11 +1,15 @@
-"""Per-printer permission scoping (#57), end to end through the real routes.
+"""Per-printer permission scoping, end to end through the real routes.
 
-Fixture farm: printer IN (in scope by id), LOC (in scope by location "Bay 1",
-stored as " bay 1 " to prove the match is trimmed and case-insensitive) and
-OUT (location "Bay 2", out of scope). The scoped user is in one group limited
-to IN plus location "Bay 1"; the unscoped user is in a group with the same
-permissions and no scope. Every out-of-scope access must answer 404 so a
-scoped user cannot tell a hidden printer from a missing one.
+Written for the fork's own scoping (#57); since the merge to 1.3.2 the scope
+comes from upstream's restrict_printers / group_printers / group_locations
+(#1727), and these tests check that the fork's routes honour it.
+
+Fixture farm: printer IN (in scope by id), LOC (in scope by location "Bay 1";
+upstream matches locations exactly) and OUT (location "Bay 2", out of scope).
+The scoped user is in one group limited to IN plus location "Bay 1"; the
+unscoped user is in a group with the same permissions and no restriction.
+Every out-of-scope access must answer 404 so a scoped user cannot tell a
+hidden printer from a missing one.
 """
 
 from __future__ import annotations
@@ -22,23 +26,20 @@ from backend.app.core.permissions import ALL_PERMISSIONS
 @pytest.fixture
 async def farm(async_client: AsyncClient, db_session, printer_factory, archive_factory):
     from backend.app.core.auth import create_access_token, generate_api_key, get_password_hash
-    from backend.app.core.printer_scope import clear_api_key_owner_cache
     from backend.app.models.api_key import APIKey
     from backend.app.models.group import Group
     from backend.app.models.settings import Settings
     from backend.app.models.user import User
 
-    clear_api_key_owner_cache()
     db_session.add(Settings(key="auth_enabled", value="true"))
     p_in = await printer_factory(name="In", location="Bay 3")
-    p_loc = await printer_factory(name="Loc", location=" bay 1 ")
+    p_loc = await printer_factory(name="Loc", location="Bay 1")
     p_out = await printer_factory(name="Out", location="Bay 2")
 
     scoped_group = Group(
         name="Bay 1 crew",
         permissions=list(ALL_PERMISSIONS),
-        scope_printer_ids=[p_in.id],
-        scope_locations=["Bay 1"],
+        restrict_printers=True,
     )
     open_group = Group(name="Whole farm", permissions=list(ALL_PERMISSIONS))
     db_session.add_all([scoped_group, open_group])
@@ -46,6 +47,12 @@ async def farm(async_client: AsyncClient, db_session, printer_factory, archive_f
     unscoped = User(username="unscoped", password_hash=get_password_hash("pw123456"), role="user")
     db_session.add_all([scoped, unscoped])
     await db_session.commit()
+    await db_session.execute(
+        text("INSERT INTO group_printers (group_id, printer_id) VALUES (:g, :p)"), {"g": scoped_group.id, "p": p_in.id}
+    )
+    await db_session.execute(
+        text("INSERT INTO group_locations (group_id, location) VALUES (:g, 'Bay 1')"), {"g": scoped_group.id}
+    )
     for user, group in ((scoped, scoped_group), (unscoped, open_group)):
         await db_session.execute(
             text("INSERT INTO user_groups (user_id, group_id) VALUES (:u, :g)"), {"u": user.id, "g": group.id}
@@ -246,7 +253,8 @@ class TestQueue:
             json={"archive_id": farm["a_in"].id, "printer_id": farm["out"].id},
             headers=farm["h_scoped"],
         )
-        assert resp.status_code == 400
+        # Upstream answers a hidden printer with the 404 a missing one gets (#1727).
+        assert resp.status_code == 404
         assert resp.json()["detail"] == "Printer not found"
 
     async def test_create_on_in_scope_printer_ok(self, async_client, farm):
@@ -422,10 +430,14 @@ class TestFeeds:
         assert resp.status_code == 404
 
     async def test_notification_providers(self, async_client, farm, notification_provider_factory):
+        p_in = await notification_provider_factory(name="in", printer_id=farm["in"].id)
         p_out = await notification_provider_factory(name="out", printer_id=farm["out"].id)
         p_all = await notification_provider_factory(name="all", printer_id=None)
         ids = _ids(await async_client.get("/api/v1/notifications/", headers=farm["h_scoped"]))
-        assert p_all.id in ids and p_out.id not in ids
+        # Upstream (#1727) also hides providers for every printer from a limited
+        # caller: they deliver events of printers outside the caller's groups.
+        assert ids == {p_in.id}
+        assert p_all.id not in ids and p_out.id not in ids
         resp = await async_client.get(f"/api/v1/notifications/{p_out.id}", headers=farm["h_scoped"])
         assert resp.status_code == 404
 
@@ -460,10 +472,10 @@ class TestCamera:
 
 
 class _FakeSocket:
-    def __init__(self, visible):
+    def __init__(self, scope):
         from types import SimpleNamespace
 
-        self.state = SimpleNamespace(printer_visible_ids=visible, printer_scope_user_id=None)
+        self.state = SimpleNamespace(bambuddy_printer_scope=scope)
         self.sent: list[str] = []
 
     async def send_text(self, data: str) -> None:
@@ -471,20 +483,13 @@ class _FakeSocket:
 
 
 class TestWebsocket:
-    async def test_ws_token_records_scope_user(self, async_client, farm):
-        from backend.app.core.auth import websocket_token_scope_user_id
-
-        token = (await async_client.post("/api/v1/auth/ws-token", headers=farm["h_scoped"])).json()["token"]
-        assert await websocket_token_scope_user_id(token) == farm["scoped"].id
-        key_token = (await async_client.post("/api/v1/auth/ws-token", headers=farm["h_key"])).json()["token"]
-        assert await websocket_token_scope_user_id(key_token) == farm["scoped"].id
-
     async def test_broadcast_filters_scoped_sockets(self, farm):
+        from backend.app.core.printer_scope import ALL_PRINTERS, PrinterScope
         from backend.app.core.websocket import ConnectionManager
 
         mgr = ConnectionManager()
-        scoped = _FakeSocket({farm["in"].id})
-        open_ = _FakeSocket(None)
+        scoped = _FakeSocket(PrinterScope(frozenset({farm["in"].id})))
+        open_ = _FakeSocket(ALL_PRINTERS)
         mgr.active_connections = [scoped, open_]
         await mgr.send_printer_status(farm["out"].id, {"state": "RUNNING"})
         await mgr.send_archive_created({"id": 1, "printer_id": farm["out"].id})
@@ -494,21 +499,13 @@ class TestWebsocket:
         assert len(scoped.sent) == 2
         assert all(str(farm["out"].id) not in s or '"printer_id": ' + str(farm["in"].id) in s for s in scoped.sent)
 
-    async def test_refresh_recomputes_from_group(self, async_client, db_session, farm):
-        from backend.app.core.websocket import ConnectionManager
 
-        mgr = ConnectionManager()
-        sock = _FakeSocket(set())
-        sock.state.printer_scope_user_id = farm["scoped"].id
-        mgr.active_connections = [sock]
-        await mgr.refresh_printer_scopes()
-        assert sock.state.printer_visible_ids == {farm["in"].id, farm["loc"].id}
+# --- groups ------------------------------------------------------------------
+# The groups API itself (restrict_printers, printer_ids, locations) is covered
+# by upstream's tests; these check how membership combines.
 
 
-# --- groups API --------------------------------------------------------------
-
-
-class TestGroupsApi:
+class TestGroups:
     @pytest.fixture
     async def admin_headers(self, db_session):
         from backend.app.core.auth import create_access_token, get_password_hash
@@ -518,52 +515,13 @@ class TestGroupsApi:
         await db_session.commit()
         return {"Authorization": f"Bearer {create_access_token(data={'sub': 'boss'})}"}
 
-    async def test_create_update_clear_scope(self, async_client, farm, admin_headers):
-        resp = await async_client.post(
-            "/api/v1/groups/",
-            json={
-                "name": "Night",
-                "permissions": [],
-                "scope_printer_ids": [farm["out"].id],
-                "scope_locations": [" Bay 9 "],
-            },
-            headers=admin_headers,
-        )
-        assert resp.status_code == 201, resp.text
-        body = resp.json()
-        assert body["scope_printer_ids"] == [farm["out"].id]
-        assert body["scope_locations"] == ["Bay 9"]
-
-        gid = body["id"]
-        resp = await async_client.patch(f"/api/v1/groups/{gid}", json={"description": "x"}, headers=admin_headers)
-        assert resp.json()["scope_printer_ids"] == [farm["out"].id]  # omitted = unchanged
-        resp = await async_client.patch(
-            f"/api/v1/groups/{gid}", json={"scope_printer_ids": None, "scope_locations": None}, headers=admin_headers
-        )
-        assert resp.json()["scope_printer_ids"] is None and resp.json()["scope_locations"] is None
-
-    async def test_unknown_printer_refused(self, async_client, farm, admin_headers):
-        resp = await async_client.post(
-            "/api/v1/groups/", json={"name": "Bad", "scope_printer_ids": [999999]}, headers=admin_headers
-        )
-        assert resp.status_code == 400
-
-    async def test_administrators_cannot_be_scoped(self, async_client, db_session, farm, admin_headers):
-        from sqlalchemy import select
-
-        from backend.app.models.group import Group
-
-        admins = (await db_session.execute(select(Group).where(Group.name == "Administrators"))).scalar_one()
-        resp = await async_client.patch(
-            f"/api/v1/groups/{admins.id}", json={"scope_printer_ids": [farm["in"].id]}, headers=admin_headers
-        )
-        assert resp.status_code == 400
-
     async def test_admin_sees_everything(self, async_client, farm, admin_headers):
         ids = _ids(await async_client.get("/api/v1/printers/", headers=admin_headers))
         assert {farm["in"].id, farm["loc"].id, farm["out"].id} <= ids
 
-    async def test_adding_unscoped_group_restores_full_access(self, async_client, db_session, farm):
+    async def test_unrestricted_group_does_not_widen_scope(self, async_client, db_session, farm):
+        """Upstream's rule (#1727), narrower than the fork's: a group that limits
+        no printers grants permissions only, so joining one keeps the limit."""
         from backend.app.models.group import Group
 
         extra = Group(name="Extra", permissions=[])
@@ -575,7 +533,7 @@ class TestGroupsApi:
         )
         await db_session.commit()
         ids = _ids(await async_client.get("/api/v1/printers/", headers=farm["h_scoped"]))
-        assert farm["out"].id in ids
+        assert farm["out"].id not in ids
 
 
 class TestAuthDisabled:

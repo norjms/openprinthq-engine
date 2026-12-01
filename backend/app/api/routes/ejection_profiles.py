@@ -18,6 +18,7 @@ from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
 from backend.app.models.ejection_profile import EjectionProfile
 from backend.app.models.printer import Printer
+from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.services import bed_ejection
 from backend.app.services.printer_manager import printer_manager
 
@@ -35,7 +36,9 @@ class EjectionProfileIn(BaseModel):
     verify_with_camera: bool = False
 
 
-class EjectionProfilePatch(BaseModel):
+class EjectionProfilePatch(IgnoresNullForRequiredColumns):
+    __orm_table__ = "ejection_profiles"
+
     name: str | None = Field(default=None, min_length=1, max_length=100)
     gcode: str | None = Field(default=None, min_length=1, max_length=20000)
     max_bed_temp_c: float | None = Field(default=None, ge=0, le=150)
@@ -66,7 +69,7 @@ class EjectStatus(BaseModel):
 
 @router.get("/ejection-profiles", response_model=list[EjectionProfileOut])
 async def list_profiles(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
 ):
     rows = (await db.execute(select(EjectionProfile).order_by(EjectionProfile.name))).scalars().all()
@@ -76,7 +79,7 @@ async def list_profiles(
 @router.post("/ejection-profiles", response_model=EjectionProfileOut, status_code=201)
 async def create_profile(
     body: EjectionProfileIn,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ):
     p = EjectionProfile(**body.model_dump())
@@ -90,7 +93,7 @@ async def create_profile(
 async def update_profile(
     profile_id: int,
     body: EjectionProfilePatch,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ):
     p = await db.get(EjectionProfile, profile_id)
@@ -106,7 +109,7 @@ async def update_profile(
 @router.delete("/ejection-profiles/{profile_id}")
 async def delete_profile(
     profile_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ):
     p = await db.get(EjectionProfile, profile_id)
@@ -137,7 +140,7 @@ async def _status(db: AsyncSession, printer_id: int) -> EjectStatus:
 @router.get("/printers/{printer_id}/eject", response_model=EjectStatus)
 async def eject_status(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
 ):
     return await _status(db, printer_id)
@@ -146,7 +149,7 @@ async def eject_status(
 @router.post("/printers/{printer_id}/eject", response_model=EjectStatus, status_code=202)
 async def eject_now(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
 ):
     """Run the printer's ejection profile now (a person asked for it).

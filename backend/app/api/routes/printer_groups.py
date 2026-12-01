@@ -104,7 +104,7 @@ async def _assert_name_free(db: AsyncSession, name: str, exclude_id: int | None 
 @router.get("", response_model=list[PrinterGroupResponse])
 @router.get("/", response_model=list[PrinterGroupResponse])
 async def list_printer_groups(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -117,7 +117,7 @@ async def list_printer_groups(
 @router.post("/", response_model=PrinterGroupResponse, status_code=201)
 async def create_printer_group(
     data: PrinterGroupCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_CREATE),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -146,7 +146,7 @@ async def create_printer_group(
 @router.get("/{group_id}", response_model=PrinterGroupResponse)
 async def get_printer_group(
     group_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -157,7 +157,7 @@ async def get_printer_group(
 async def update_printer_group(
     group_id: int,
     data: PrinterGroupUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -193,7 +193,7 @@ async def update_printer_group(
 async def add_printer_to_group(
     group_id: int,
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -211,7 +211,7 @@ async def add_printer_to_group(
 async def remove_printer_from_group(
     group_id: int,
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):
@@ -231,7 +231,7 @@ async def remove_printer_from_group(
 @router.delete("/{group_id}", status_code=204)
 async def delete_printer_group(
     group_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_DELETE),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):

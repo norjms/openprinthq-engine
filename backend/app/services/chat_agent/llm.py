@@ -76,7 +76,16 @@ def interpret_response(content: str) -> ParsedIntent:
 
 async def classify(text: str, *, base_url: str, model: str, api_key: str = "", client=None) -> ParsedIntent:
     """Ask the configured model which intent ``text`` is. Failures become UNKNOWN."""
+    from backend.app.api.routes._url_safety import assert_safe_lan_service_url
+
     url = base_url.rstrip("/") + "/chat/completions"
+    try:
+        # Checked again here, for an address saved before the settings route
+        # guarded it.
+        assert_safe_lan_service_url(url, label="Language model URL")
+    except ValueError as e:
+        logger.warning("chat agent: language model URL refused: %s", e)
+        return ParsedIntent(Intent.UNKNOWN, source="llm")
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

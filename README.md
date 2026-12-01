@@ -16,7 +16,7 @@ Bambuddy project.
 | Repository | Role |
 |---|---|
 | [openprinthq](https://github.com/norjms/openprinthq) | The hub: products, model library, inventory and storefronts |
-| [openprinthq-farm](https://github.com/norjms/openprinthq-farm) | The farm, served under the hub at `/apps/farm` |
+| [openprinthq](https://github.com/norjms/openprinthq/tree/main/farm) `farm/` | The farm, served under the hub at `/apps/farm` (it had its own repository, `norjms/openprinthq-farm`, until November 2026) |
 | **openprinthq-engine** (this repository) | The farm's print engine |
 | [openprinthq-link](https://github.com/norjms/openprinthq-link) | Connects a hub to printers on other networks |
 
@@ -72,7 +72,7 @@ ghcr.io/norjms/openprinthq-engine:<tag>
 
 | Tag | Meaning |
 |---|---|
-| `1.2.5` (and later versions) | The upstream Bambuddy version the build is based on |
+| `1.3.2` (and later versions) | The upstream Bambuddy version the build is based on |
 | `sha-<commit>` | One exact build. Pin this in production. |
 | `test` | The latest build from the development branch |
 
@@ -81,8 +81,9 @@ the upstream instructions in [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md) 
 
 ## Staying in step with upstream
 
-Bambuddy releases are merged into this fork by pull request. Upstream authorship and commit history
-are kept unchanged. Bugs that also occur in upstream Bambuddy are best reported
+Bambuddy releases are merged into this fork on a `merge/upstream-<version>` branch, then land on
+`feature/klipper-extended` by pull request once the required checks pass. The current base is
+Bambuddy 1.3.2, merged in November 2026. Upstream authorship and commit history are kept unchanged. Bugs that also occur in upstream Bambuddy are best reported
 [there](https://github.com/maziggy/bambuddy/issues), so every user benefits.
 
 ## Contributing
