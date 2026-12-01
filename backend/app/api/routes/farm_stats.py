@@ -15,7 +15,7 @@ router = APIRouter(tags=["stats"])
 @router.get("/stats/farm")
 async def farm_stats(
     days: int = Query(7, ge=1, le=365),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
     scope: PrinterScope | None = Depends(get_printer_scope),
 ):

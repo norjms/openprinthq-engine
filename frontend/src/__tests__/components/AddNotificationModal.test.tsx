@@ -18,6 +18,7 @@ import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
 import { AddNotificationModal } from '../../components/AddNotificationModal';
+import { NotificationProviderCard } from '../../components/NotificationProviderCard';
 import type { NotificationProvider } from '../../api/client';
 
 afterEach(() => {
@@ -48,6 +49,7 @@ function buildProvider(overrides: Partial<NotificationProvider> = {}): Notificat
     on_ams_ht_humidity_high: false,
     on_ams_ht_temperature_high: false,
     on_plate_not_empty: true,
+    on_plate_clear_required: false,
     on_bed_cooled: false,
     on_first_layer_complete: false,
     on_queue_job_added: false,
@@ -223,6 +225,148 @@ describe('AddNotificationModal — ntfy Priority (#990)', () => {
   });
 });
 
+describe('AddNotificationModal — Gotify (#2743)', () => {
+  const gotifyProvider = () =>
+    buildProvider({
+      name: 'My Gotify',
+      provider_type: 'gotify',
+      config: { server: 'https://gotify.example.com', app_token: 'Atoken' },
+    });
+
+  it('shows the server and token fields, with the token masked', async () => {
+    render(<AddNotificationModal provider={gotifyProvider()} onClose={() => undefined} />);
+
+    expect(await screen.findByDisplayValue('https://gotify.example.com')).toBeInTheDocument();
+    const token = screen.getByDisplayValue('Atoken');
+    expect(token).toHaveAttribute('type', 'password');
+  });
+
+  it('renders its own priority section and saves event_priorities', async () => {
+    let captured: unknown = null;
+    server.use(
+      http.patch('*/api/v1/notifications/1', async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={gotifyProvider()} onClose={onClose} />);
+
+    const sectionHeader = await screen.findByText(/gotify priority/i);
+    expect(screen.queryByText(/ntfy priority/i)).not.toBeInTheDocument();
+    const sectionRoot = sectionHeader.closest('div')!;
+    const failedRow = within(sectionRoot).getByText('Failed').closest('div')!;
+    await user.selectOptions(within(failedRow).getByRole('combobox'), '4');
+
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const payload = captured as { config: Record<string, unknown> };
+    expect(payload.config).toMatchObject({
+      server: 'https://gotify.example.com',
+      app_token: 'Atoken',
+      event_priorities: { on_print_failed: 4 },
+    });
+  });
+});
+
+describe('AddNotificationModal — provider type list', () => {
+  it('lists the providers alphabetically by their label', async () => {
+    render(<AddNotificationModal onClose={() => undefined} />);
+
+    const select = (await screen.findByDisplayValue('Email')) as HTMLSelectElement;
+    const labels = Array.from(select.options).map((o) => o.textContent);
+
+    // OPHQ: the fork adds the 'webpush' provider ('Browser push').
+    expect(labels).toEqual([
+      'Bark',
+      'Browser push',
+      'CallMeBot/WhatsApp',
+      'Discord',
+      'Email',
+      'Gotify',
+      'Home Assistant',
+      'Notify!',
+      'ntfy',
+      'Pushover',
+      'Telegram',
+      'Webhook',
+    ]);
+  });
+});
+
+describe('AddNotificationModal — plate clear required (#2525)', () => {
+  it('renders the toggle off by default', async () => {
+    render(<AddNotificationModal provider={buildProvider()} onClose={() => undefined} />);
+
+    await screen.findByDisplayValue('My ntfy');
+
+    const toggle = screen
+      .getAllByRole('switch')
+      .find((s) => s.closest('div')?.textContent?.match(/plate clear required/i));
+    expect(toggle).toBeDefined();
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('pre-fills the toggle from the existing provider value', async () => {
+    render(
+      <AddNotificationModal
+        provider={buildProvider({ on_plate_clear_required: true })}
+        onClose={() => undefined}
+      />,
+    );
+
+    await screen.findByDisplayValue('My ntfy');
+
+    const toggle = screen
+      .getAllByRole('switch')
+      .find((s) => s.closest('div')?.textContent?.match(/plate clear required/i))!;
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('persists on_plate_clear_required on save', async () => {
+    let captured: unknown = null;
+    server.use(
+      http.patch('*/api/v1/notifications/1', async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={buildProvider()} onClose={onClose} />);
+
+    await screen.findByDisplayValue('My ntfy');
+
+    const toggle = screen
+      .getAllByRole('switch')
+      .find((s) => s.closest('div')?.textContent?.match(/plate clear required/i))!;
+    await user.click(toggle);
+
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+
+    const payload = captured as Record<string, unknown>;
+    expect(payload.on_plate_clear_required).toBe(true);
+  });
+
+  it('lists the event in the ntfy priority section once enabled', async () => {
+    render(
+      <AddNotificationModal
+        provider={buildProvider({ on_plate_clear_required: true })}
+        onClose={() => undefined}
+      />,
+    );
+
+    const sectionHeader = await screen.findByText(/ntfy priority/i);
+    const sectionRoot = sectionHeader.closest('div')!;
+    expect(within(sectionRoot).getByText(/plate clear required/i)).toBeInTheDocument();
+  });
+});
+
 describe('AddNotificationModal — stock alert toggles', () => {
   it('renders Inventory Alerts section with both stock alert toggles', async () => {
     render(<AddNotificationModal provider={buildProvider()} onClose={() => undefined} />);
@@ -384,5 +528,565 @@ describe('AddNotificationModal — AI Failure Detection toggle (#1794)', () => {
     const priorityRoot = priorityHeader.closest('div')!;
 
     expect(within(priorityRoot).getByText('AI Failure Detection')).toBeInTheDocument();
+  });
+});
+
+describe('AddNotificationModal — Storage Location Sensor Alert toggle (#2824)', () => {
+  it('renders its own toggle, separate from the printer Sensor Alert toggle', async () => {
+    render(<AddNotificationModal provider={buildProvider()} onClose={() => undefined} />);
+
+    expect(await screen.findByText('Printer Sensor Alert')).toBeInTheDocument();
+    expect(await screen.findByText('Storage Location Sensor Alert')).toBeInTheDocument();
+  });
+
+  it('persists on_location_ha_sensor_alert on save (and does NOT touch on_ha_sensor_alert)', async () => {
+    // The regression this guards: the two events used to share one column,
+    // so a provider scoped to a single printer's sensor alerts would also
+    // start receiving storage-location alerts the moment either toggle went on.
+    let captured: Record<string, unknown> | null = null;
+    server.use(
+      http.patch('*/api/v1/notifications/1', async ({ request }) => {
+        captured = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={buildProvider()} onClose={onClose} />);
+
+    const label = await screen.findByText('Storage Location Sensor Alert');
+    const row = label.closest('div.flex')!;
+    const toggle = within(row).getByRole('switch');
+    await user.click(toggle);
+
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+
+    expect(captured).not.toBeNull();
+    expect(captured!.on_location_ha_sensor_alert).toBe(true);
+    expect(captured!.on_ha_sensor_alert).toBe(false);
+  });
+
+  it('appears in ntfy priority section when enabled', async () => {
+    render(
+      <AddNotificationModal
+        provider={buildProvider({ provider_type: 'ntfy', on_location_ha_sensor_alert: true })}
+        onClose={() => undefined}
+      />,
+    );
+
+    const priorityHeader = await screen.findByText(/ntfy priority/i);
+    const priorityRoot = priorityHeader.closest('div')!;
+
+    expect(within(priorityRoot).getByText('Storage Location Sensor Alert')).toBeInTheDocument();
+  });
+});
+
+describe('AddNotificationModal — Home Assistant custom data (#1441)', () => {
+  const haProvider = () =>
+    buildProvider({
+      provider_type: 'homeassistant',
+      config: { service: 'notify.mobile_app_myphone' },
+    });
+
+  it('renders the Data (JSON) textarea for the homeassistant provider', async () => {
+    render(<AddNotificationModal provider={haProvider()} onClose={() => undefined} />);
+
+    await screen.findByDisplayValue('My ntfy');
+    expect(screen.getByText(/data \(json, optional\)/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/"priority": "high"/)).toBeInTheDocument();
+  });
+
+  it('rejects malformed JSON in the Data field on save', async () => {
+    const patchSpy = vi.fn();
+    server.use(
+      http.patch('*/api/v1/notifications/1', () => {
+        patchSpy();
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={haProvider()} onClose={onClose} />);
+
+    const textarea = await screen.findByPlaceholderText(/"priority": "high"/);
+    await user.type(textarea, '{{priority: high}');
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    expect(await screen.findByText(/must be a valid JSON object/i)).toBeInTheDocument();
+    expect(patchSpy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('round-trips valid Data JSON into config on save', async () => {
+    let captured: { config: Record<string, unknown> } | null = null;
+    server.use(
+      http.patch('*/api/v1/notifications/1', async ({ request }) => {
+        captured = (await request.json()) as { config: Record<string, unknown> };
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={haProvider()} onClose={onClose} />);
+
+    const textarea = await screen.findByPlaceholderText(/"priority": "high"/);
+    await user.type(textarea, '{{"ttl": 0}');
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).not.toBeNull();
+    expect(captured!.config).toMatchObject({
+      service: 'notify.mobile_app_myphone',
+      data: '{"ttl": 0}',
+    });
+  });
+});
+
+describe('AddNotificationModal — Bark provider (#1495)', () => {
+  it('offers Bark in the provider select and renders its config fields', async () => {
+    render(
+      <AddNotificationModal
+        provider={buildProvider({ provider_type: 'bark', config: { device_key: 'abc123' } })}
+        onClose={() => undefined}
+      />,
+    );
+
+    await screen.findByDisplayValue('My ntfy');
+    expect(screen.getByRole('option', { name: 'Bark' })).toBeInTheDocument();
+    expect(screen.getByText(/device key/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('https://api.day.app')).toBeInTheDocument();
+    expect(screen.getByText(/interruption level/i)).toBeInTheDocument();
+  });
+
+  it('round-trips Bark options into config on save', async () => {
+    let captured: { config: Record<string, unknown> } | null = null;
+    server.use(
+      http.patch('*/api/v1/notifications/1', async ({ request }) => {
+        captured = (await request.json()) as { config: Record<string, unknown> };
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <AddNotificationModal
+        provider={buildProvider({ provider_type: 'bark', config: { device_key: 'abc123' } })}
+        onClose={onClose}
+      />,
+    );
+
+    const groupInput = await screen.findByPlaceholderText('Bambuddy');
+    await user.type(groupInput, 'Printers');
+    const levelRow = screen.getByText(/interruption level/i).closest('div')!;
+    await user.selectOptions(within(levelRow).getByRole('combobox'), 'critical');
+
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).not.toBeNull();
+    expect(captured!.config).toMatchObject({
+      device_key: 'abc123',
+      group: 'Printers',
+      level: 'critical',
+    });
+  });
+});
+
+describe('AddNotificationModal — Telegram forum topic (#1518)', () => {
+  const telegramProvider = (config: Record<string, unknown> = { bot_token: 'x', chat_id: '-100123' }) =>
+    buildProvider({ provider_type: 'telegram', config });
+
+  it('offers the Forum Topic ID field as optional for telegram', async () => {
+    render(<AddNotificationModal provider={telegramProvider()} onClose={() => undefined} />);
+
+    const label = await screen.findByText(/forum topic id/i);
+    // Required fields are marked with a trailing asterisk — this one must not be.
+    expect(label.textContent).not.toContain('*');
+    expect(screen.getByText(/leave empty for the general topic/i)).toBeInTheDocument();
+  });
+
+  it('does not offer the field for other providers', async () => {
+    render(<AddNotificationModal provider={buildProvider()} onClose={() => undefined} />);
+
+    await screen.findByDisplayValue('My ntfy');
+    expect(screen.queryByText(/forum topic id/i)).not.toBeInTheDocument();
+  });
+
+  it('round-trips the topic id into config on save', async () => {
+    let captured: { config: Record<string, unknown> } | null = null;
+    server.use(
+      http.patch('*/api/v1/notifications/1', async ({ request }) => {
+        captured = (await request.json()) as { config: Record<string, unknown> };
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={telegramProvider()} onClose={onClose} />);
+
+    await user.type(await screen.findByPlaceholderText('123'), '25');
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).not.toBeNull();
+    expect(captured!.config).toMatchObject({ chat_id: '-100123', message_thread_id: '25' });
+  });
+
+  it('keeps the config free of the key when the field is left empty', async () => {
+    let captured: { config: Record<string, unknown> } | null = null;
+    server.use(
+      http.patch('*/api/v1/notifications/1', async ({ request }) => {
+        captured = (await request.json()) as { config: Record<string, unknown> };
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={telegramProvider()} onClose={onClose} />);
+
+    await screen.findByPlaceholderText('123');
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured!.config).not.toHaveProperty('message_thread_id');
+  });
+
+  it('blocks save on a non-numeric topic id', async () => {
+    // Reaches the form via a config written by the API rather than the picker —
+    // the number input itself already filters most junk out.
+    let patched = false;
+    server.use(
+      http.patch('*/api/v1/notifications/1', async () => {
+        patched = true;
+        return HttpResponse.json({ id: 1 });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <AddNotificationModal
+        provider={telegramProvider({ bot_token: 'x', chat_id: '-100123', message_thread_id: 'General' })}
+        onClose={onClose}
+      />,
+    );
+
+    await screen.findByText(/forum topic id/i);
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    expect(await screen.findByText(/forum topic id must be a number/i)).toBeInTheDocument();
+    expect(patched).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('AddNotificationModal — Notify!', () => {
+  const notifyProvider = (config: Record<string, unknown> = {}) => buildProvider({
+    name: 'My Notify!',
+    provider_type: 'notify',
+    config: { device_id: 'IO12345678901234', token: 'notify-secret', ...config },
+  });
+
+  const liveActivitiesSwitch = () => within(
+    screen.getByRole('group', { name: 'Live Activities (iOS)' }),
+  ).getByRole('switch');
+
+  const widgetsSwitch = () => within(
+    screen.getByRole('group', { name: 'Lock Screen Widgets (iOS)' }),
+  ).getByRole('switch');
+
+  const photoSwitch = () => screen.getAllByRole('switch').find(
+    (toggle) => toggle.parentElement?.textContent?.includes('Attach Photo'),
+  )!;
+
+  it('offers Notify! with masked credentials and Live Activities disabled by default', async () => {
+    const user = userEvent.setup();
+    render(<AddNotificationModal onClose={() => undefined} />);
+    await user.selectOptions(await screen.findByDisplayValue('Email'), 'notify');
+
+    expect(screen.getByLabelText(/device or group id/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/notify! token/i)).toHaveAttribute('type', 'password');
+    expect(liveActivitiesSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(widgetsSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByText('Live Activity appearance')).not.toBeInTheDocument();
+    expect(screen.getByText(/Use an iOS device ID; add a separate provider for group pushes/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /test configuration/i })).toBeDisabled();
+    await user.type(screen.getByLabelText(/device or group id/i), 'GRP12345678901234');
+    expect(screen.getByRole('button', { name: /test configuration/i })).toBeDisabled();
+  });
+
+  it('creates a group push provider with Live Activities explicitly disabled', async () => {
+    let captured: Record<string, unknown> | null = null;
+    server.use(http.post('*/api/v1/notifications/', async ({ request }) => {
+      captured = await request.json() as Record<string, unknown>;
+      return HttpResponse.json({ id: 2 });
+    }));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal onClose={onClose} />);
+    await user.selectOptions(await screen.findByDisplayValue('Email'), 'notify');
+    await user.type(screen.getByPlaceholderText(/My Notifications/i), 'Notify! group');
+    await user.type(screen.getByLabelText(/device or group id/i), 'GRP12345678901234');
+    await user.type(screen.getByLabelText(/notify! token/i), 'secret');
+    await user.click(screen.getByRole('button', { name: /^add$/i }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).toMatchObject({
+      provider_type: 'notify',
+      config: { device_id: 'GRP12345678901234', token: 'secret', live_activities: false },
+    });
+  });
+
+  it('saves tile customization with boolean and array types without enabling push events', async () => {
+    let captured: Record<string, unknown> | null = null;
+    server.use(http.patch('*/api/v1/notifications/1', async ({ request }) => {
+      captured = await request.json() as Record<string, unknown>;
+      return HttpResponse.json({ id: 1 });
+    }));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={notifyProvider()} onClose={onClose} />);
+    await user.click(liveActivitiesSwitch());
+    expect(screen.getByText(/Event toggles below control push alerts only/)).toBeInTheDocument();
+    expect(screen.getByText(/Quiet hours block new activities; existing activities still update and end/)).toBeInTheDocument();
+    await user.click(screen.getByText('Live Activity appearance'));
+    await user.selectOptions(screen.getByLabelText('Hide file name on tile'), 'true');
+    await user.selectOptions(screen.getByLabelText('Show print stage'), 'true');
+    await user.selectOptions(screen.getByLabelText('Progress style'), 'segments');
+    await user.selectOptions(screen.getByLabelText('Time Sensitive problem alerts'), 'true');
+    await user.click(screen.getByRole('checkbox', { name: 'ETA' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Bed' }));
+    await user.type(screen.getByLabelText('Dashboard URL (optional)'), 'https://bambuddy.example.com');
+    await user.type(screen.getByLabelText('Tint (optional)'), '#123456');
+    await user.type(screen.getByLabelText('Symbol (optional)'), 'printer');
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).toMatchObject({
+      on_print_start: false,
+      on_print_progress: false,
+      config: {
+        live_activities: true,
+        live_activity_privacy: true,
+        live_activity_stage: true,
+        live_activity_style: 'segments',
+        live_activity_metrics: ['eta', 'bed'],
+        live_activity_button_url: 'https://bambuddy.example.com',
+        live_activity_tint: '#123456',
+        live_activity_symbol: 'printer',
+        time_sensitive: true,
+      },
+    });
+  });
+
+  it('preserves existing customization while disabling Live Activities', async () => {
+    let captured: Record<string, unknown> | null = null;
+    server.use(http.patch('*/api/v1/notifications/1', async ({ request }) => {
+      captured = await request.json() as Record<string, unknown>;
+      return HttpResponse.json({ id: 1 });
+    }));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={notifyProvider({
+      live_activities: true,
+      live_activity_privacy: true,
+      live_activity_style: 'none',
+      live_activity_metrics: ['layers', 'nozzle'],
+      time_sensitive: false,
+    })} onClose={onClose} />);
+    expect(liveActivitiesSwitch()).toHaveAttribute('aria-checked', 'true');
+    await user.click(screen.getByText('Live Activity appearance'));
+    expect(screen.getByLabelText('Hide file name on tile')).toHaveValue('true');
+    expect(screen.getByLabelText('Progress style')).toHaveValue('none');
+    expect(screen.getByRole('checkbox', { name: 'Layer' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Nozzle' })).toBeChecked();
+    await user.click(liveActivitiesSwitch());
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).toMatchObject({ config: {
+      live_activities: false,
+      live_activity_privacy: true,
+      live_activity_style: 'none',
+      live_activity_metrics: ['layers', 'nozzle'],
+      time_sensitive: false,
+    } });
+  });
+
+  it.each(['GRP12345678901234', 'wb12345678901234', 'MC12345678901234'])('keeps %s eligible for pushes with Live Activities disabled', async (deviceId) => {
+    let captured: Record<string, unknown> | null = null;
+    server.use(http.patch('*/api/v1/notifications/1', async ({ request }) => {
+      captured = await request.json() as Record<string, unknown>;
+      return HttpResponse.json({ id: 1 });
+    }));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={notifyProvider({ device_id: deviceId, live_activities: true, lock_screen_widgets: true })} onClose={onClose} />);
+    expect(liveActivitiesSwitch()).toBeDisabled();
+    expect(liveActivitiesSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(widgetsSwitch()).toBeDisabled();
+    expect(widgetsSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText(/Group, browser and macOS IDs use push notifications only/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /test configuration/i })).toBeEnabled();
+    expect(screen.queryByText('Live Activity appearance')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).toMatchObject({ config: {
+      device_id: deviceId,
+      token: 'notify-secret',
+      live_activities: false,
+      lock_screen_widgets: false,
+    } });
+  });
+
+  it.each(['GRP12345678901234', 'WB12345678901234'])('turns off Live Activities when changing an iOS ID to %s', async (deviceId) => {
+    let captured: Record<string, unknown> | null = null;
+    server.use(http.post('*/api/v1/notifications/test-config', async ({ request }) => {
+      captured = await request.json() as Record<string, unknown>;
+      return HttpResponse.json({ success: true, message: 'Push delivered' });
+    }));
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={notifyProvider({ live_activities: true, lock_screen_widgets: true })} onClose={() => undefined} />);
+    expect(liveActivitiesSwitch()).toHaveAttribute('aria-checked', 'true');
+    expect(widgetsSwitch()).toHaveAttribute('aria-checked', 'true');
+    const target = screen.getByLabelText(/device or group id/i);
+    await user.clear(target);
+    await user.type(target, deviceId);
+    expect(liveActivitiesSwitch()).toBeDisabled();
+    expect(liveActivitiesSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(widgetsSwitch()).toBeDisabled();
+    expect(widgetsSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(photoSwitch()).toBeDisabled();
+    expect(photoSwitch()).toHaveAttribute('aria-checked', 'false');
+    await user.click(screen.getByRole('button', { name: /test configuration/i }));
+    expect(await screen.findByText('Push delivered')).toBeInTheDocument();
+    expect(captured).toMatchObject({ attach_photo: false });
+    expect(captured).toMatchObject({ config: {
+      device_id: deviceId,
+      token: 'notify-secret',
+      live_activities: false,
+      lock_screen_widgets: false,
+    } });
+    await user.clear(target);
+    await user.type(target, 'IO12345678901234');
+    expect(liveActivitiesSwitch()).toBeEnabled();
+    expect(liveActivitiesSwitch()).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('sends setup tests through the push test endpoint with typed config', async () => {
+    let captured: Record<string, unknown> | null = null;
+    server.use(http.post('*/api/v1/notifications/test-config', async ({ request }) => {
+      captured = await request.json() as Record<string, unknown>;
+      return HttpResponse.json({ success: true, message: 'Push delivered' });
+    }));
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={notifyProvider({ live_activities: true })} onClose={() => undefined} />);
+    expect(screen.getByText(/Testing sends a push notification/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /test configuration/i }));
+    expect(await screen.findByText('Push delivered')).toBeInTheDocument();
+    expect(captured).toMatchObject({
+      provider_type: 'notify',
+      config: { device_id: 'IO12345678901234', token: 'notify-secret', live_activities: true, live_activity_metrics: [] },
+    });
+  });
+
+  it('clears Notify customization when changing provider type', async () => {
+    const user = userEvent.setup();
+    render(<AddNotificationModal onClose={() => undefined} />);
+    const providerSelect = await screen.findByDisplayValue('Email');
+    await user.selectOptions(providerSelect, 'notify');
+    await user.click(liveActivitiesSwitch());
+    await user.click(screen.getByText('Live Activity appearance'));
+    await user.click(screen.getByRole('checkbox', { name: 'ETA' }));
+    await user.selectOptions(providerSelect, 'ntfy');
+    await user.selectOptions(providerSelect, 'notify');
+    expect(liveActivitiesSwitch()).toHaveAttribute('aria-checked', 'false');
+    await user.click(liveActivitiesSwitch());
+    await user.click(screen.getByText('Live Activity appearance'));
+    expect(screen.getByRole('checkbox', { name: 'ETA' })).not.toBeChecked();
+  });
+
+  it('defaults to the timer with optional metrics unchecked', async () => {
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={notifyProvider({ live_activities: true })} onClose={() => undefined} />);
+    await user.click(screen.getByText('Live Activity appearance'));
+    expect(screen.getByText(/The timer is shown by default/)).toBeInTheDocument();
+    for (const checkbox of screen.getAllByRole('checkbox')) expect(checkbox).not.toBeChecked();
+  });
+
+  it('enables Lock Screen widgets independently of Live Activities and push events', async () => {
+    let captured: Record<string, unknown> | null = null;
+    server.use(http.patch('*/api/v1/notifications/1', async ({ request }) => {
+      captured = await request.json() as Record<string, unknown>;
+      return HttpResponse.json({ id: 1 });
+    }));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={notifyProvider()} onClose={onClose} />);
+    expect(screen.getByText(/iOS refreshes roughly every 15 minutes or longer/)).toBeInTheDocument();
+    expect(screen.getByText(/Only active printers outside maintenance mode receive widgets/)).toBeInTheDocument();
+    expect(screen.getByText(/Notify! allows 10 widgets per device in total/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue('All printers')).toBeEnabled();
+    await user.click(widgetsSwitch());
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).toMatchObject({
+      on_print_start: false,
+      on_print_progress: false,
+      printer_id: null,
+      config: { token: 'notify-secret', live_activities: false, lock_screen_widgets: true },
+    });
+  });
+
+  it.each(['GRP12345678901234', 'WB12345678901234'])('saves %s with photo attachments disabled', async (deviceId) => {
+    let captured: Record<string, unknown> | null = null;
+    server.use(http.patch('*/api/v1/notifications/1', async ({ request }) => {
+      captured = await request.json() as Record<string, unknown>;
+      return HttpResponse.json({ id: 1 });
+    }));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AddNotificationModal provider={notifyProvider({ device_id: deviceId })} onClose={onClose} />);
+    expect(photoSwitch()).toBeDisabled();
+    expect(photoSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText(/Browser and group recipients support text notifications only/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(captured).toMatchObject({ attach_photo: false, config: { device_id: deviceId, token: 'notify-secret' } });
+  });
+
+  it.each(['GRP12345678901234', 'WB12345678901234'])('disables photo attachments in the %s provider card', async (deviceId) => {
+    const user = userEvent.setup();
+    render(<NotificationProviderCard provider={notifyProvider({ device_id: deviceId, live_activities: true, lock_screen_widgets: true })} onEdit={() => undefined} />);
+    expect(screen.queryByText('Live Activities (iOS)')).not.toBeInTheDocument();
+    expect(screen.queryByText('Lock Screen Widgets (iOS)')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /event settings/i }));
+    expect(photoSwitch()).toBeDisabled();
+    expect(photoSwitch()).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('shows a separate badge when Lock Screen widgets are enabled', () => {
+    render(<NotificationProviderCard provider={notifyProvider({ lock_screen_widgets: true })} onEdit={() => undefined} />);
+    expect(screen.getByText('Lock Screen Widgets (iOS)')).toBeInTheDocument();
+    expect(screen.queryByText('Live Activities (iOS)')).not.toBeInTheDocument();
+  });
+
+  it('shows the Live Activities badge on enabled Notify! provider cards', () => {
+    render(<NotificationProviderCard provider={notifyProvider({ live_activities: true })} onEdit={() => undefined} />);
+    expect(screen.getByText('Notify!')).toBeInTheDocument();
+    expect(screen.getByText('Live Activities (iOS)')).toBeInTheDocument();
+  });
+
+  it('does not show the Live Activities badge for push-only providers', () => {
+    render(<NotificationProviderCard provider={notifyProvider({ live_activities: false })} onEdit={() => undefined} />);
+    expect(screen.queryByText('Live Activities (iOS)')).not.toBeInTheDocument();
   });
 });

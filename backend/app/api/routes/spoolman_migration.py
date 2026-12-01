@@ -37,7 +37,7 @@ class MigrationRequest(BaseModel):
 
 @router.get("")
 async def get_migration_status(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.SETTINGS_READ),
 ) -> dict:
     return await migration.migration_status(db)
@@ -46,7 +46,7 @@ async def get_migration_status(
 @router.post("")
 async def run_migration(
     body: MigrationRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.SETTINGS_UPDATE),
 ) -> dict:
     url = body.spoolman_url.strip().rstrip("/")

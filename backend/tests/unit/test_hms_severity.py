@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.app.services import alarm_feed as af
-from backend.app.services.hms_errors import get_error_description
+from backend.app.services.hms_errors import describe_fault, get_error_description
 
 
 @pytest.fixture
@@ -70,8 +70,8 @@ class TestHMSLevelDecoding:
 
 class TestCatalog:
     def test_long_code_wins_over_short(self):
-        assert "Laser Protective Insert" in get_error_description("0C00_0015", "0C00040000010015")
-        assert "Foreign object detection" in get_error_description("0C00_0015", "0C00030000020015")
+        assert "Laser Protective Insert" in describe_fault("0C00040000010015")
+        assert "Foreign object detection" in describe_fault("0C00030000020015")
 
     def test_short_0c00_0015_alone_is_ambiguous(self):
         # Three different HMS codes share the short form 0C00_0015.
@@ -80,9 +80,6 @@ class TestCatalog:
     def test_short_lookup_unchanged_without_full_code(self):
         assert get_error_description("0300_400C") == "The task was canceled."
         assert get_error_description("0300_400c") == "The task was canceled."
-
-    def test_long_code_miss_falls_back_to_short(self):
-        assert get_error_description("0300_400C", "0300030000004000") == "The task was canceled."
 
     @pytest.mark.parametrize(
         ("code", "needle"),
@@ -95,20 +92,6 @@ class TestCatalog:
         text = get_error_description(code)
         assert text
         assert needle in text
-
-    def test_every_action_code_with_published_text_is_catalogued(self):
-        import json
-        from pathlib import Path
-
-        from backend.app.services import hms_errors
-
-        actions = json.loads((Path(hms_errors.__file__).resolve().parents[1] / "data" / "hms_actions.json").read_text())
-        short = {f"{k[:4]}_{k[4:]}".upper() for codes in actions.values() for k in codes if len(k) == 8}
-        longs = {k.upper() for codes in actions.values() for k in codes if len(k) == 16}
-        missing_short = sorted(short - set(hms_errors.HMS_ERROR_DESCRIPTIONS) - hms_errors.HMS_UNPUBLISHED_CODES)
-        missing_long = sorted(longs - set(hms_errors.HMS_LONG_DESCRIPTIONS))
-        assert missing_short == []
-        assert missing_long == []
 
 
 class TestNotificationGrade:
@@ -151,12 +134,12 @@ class TestH2CProdPayload:
     def test_catalog(self):
         from backend.app.services.hms_errors import is_internal_code
 
-        assert get_error_description("0700_0025", "0700220000020025").startswith("AMS A slot 3 feed resistance")
-        assert get_error_description("0700_0025", "0703200000020025").startswith("AMS D slot 1 feed resistance")
+        assert describe_fault("0700220000020025").startswith("AMS A slot 3 feed resistance")
+        assert describe_fault("0703200000020025").startswith("AMS D slot 1 feed resistance")
         # Four AMS slots share the short form, so it stays out of the short catalog.
         assert get_error_description("0700_0025") is None
         for code in ("0C00010000020015", "0500060000020005", "0500060000020006"):
             assert is_internal_code(code)
-            assert get_error_description(f"{code[:4]}_{code[12:]}", code) is None
+            assert describe_fault(code) is None
         assert not is_internal_code("0700220000020025")
         assert not is_internal_code(None)

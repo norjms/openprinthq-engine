@@ -169,7 +169,7 @@ class TestMaintenanceLog:
         r = await async_client.post(f"/api/v1/maintenance/items/{pm.id}/perform", json={"performed_by": "ana"})
         assert r.status_code == 200, r.text
         r = await async_client.post(
-            f"/api/v1/maintenance/printers/{p.id}/log",
+            f"/api/v1/maintenance/printers/{p.id}/worklog",
             json={"title": "Replaced PTFE tube", "category": "Consumable", "notes": "Parts: PTFE 1m"},
         )
         assert r.status_code == 200, r.text
@@ -177,7 +177,7 @@ class TestMaintenanceLog:
         assert entry["scheduled"] is False and entry["category"] == "consumable"
         assert entry["printer_maintenance_id"] is None and entry["title"] == "Replaced PTFE tube"
 
-        r = await async_client.get(f"/api/v1/maintenance/printers/{p.id}/log")
+        r = await async_client.get(f"/api/v1/maintenance/printers/{p.id}/worklog")
         assert r.status_code == 200
         rows = r.json()
         assert len(rows) == 2
@@ -186,9 +186,9 @@ class TestMaintenanceLog:
         assert sched["performed_by"] == "ana" and sched["printer_id"] == p.id
 
         # Scheduled rows are not deletable from the log; free-form ones are.
-        assert (await async_client.delete(f"/api/v1/maintenance/log/{sched['id']}")).status_code == 409
-        assert (await async_client.delete(f"/api/v1/maintenance/log/{entry['id']}")).status_code == 200
-        assert len((await async_client.get(f"/api/v1/maintenance/printers/{p.id}/log")).json()) == 1
+        assert (await async_client.delete(f"/api/v1/maintenance/worklog/{sched['id']}")).status_code == 409
+        assert (await async_client.delete(f"/api/v1/maintenance/worklog/{entry['id']}")).status_code == 200
+        assert len((await async_client.get(f"/api/v1/maintenance/printers/{p.id}/worklog")).json()) == 1
 
         # The per-schedule history still works.
         r = await async_client.get(f"/api/v1/maintenance/items/{pm.id}/history")
@@ -197,18 +197,18 @@ class TestMaintenanceLog:
     async def test_validation(self, async_client, db_session):
         p = await _printer(db_session, "Val")
         await db_session.commit()
-        url = f"/api/v1/maintenance/printers/{p.id}/log"
+        url = f"/api/v1/maintenance/printers/{p.id}/worklog"
         assert (await async_client.post(url, json={"title": "  "})).status_code == 422
         assert (await async_client.post(url, json={"title": "x", "category": "vibes"})).status_code == 422
         assert (
-            await async_client.post("/api/v1/maintenance/printers/999999/log", json={"title": "x"})
+            await async_client.post("/api/v1/maintenance/printers/999999/worklog", json={"title": "x"})
         ).status_code == 404
-        assert (await async_client.get("/api/v1/maintenance/printers/999999/log")).status_code == 404
+        assert (await async_client.get("/api/v1/maintenance/printers/999999/worklog")).status_code == 404
 
     async def test_deleting_the_printer_removes_free_form_rows(self, async_client, db_session):
         p = await _printer(db_session, "Gone")
         await db_session.commit()
-        await async_client.post(f"/api/v1/maintenance/printers/{p.id}/log", json={"title": "Lubed rods"})
+        await async_client.post(f"/api/v1/maintenance/printers/{p.id}/worklog", json={"title": "Lubed rods"})
         r = await async_client.delete(f"/api/v1/printers/{p.id}?delete_archives=false")
         assert r.status_code == 200, r.text
         left = (

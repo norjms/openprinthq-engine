@@ -142,10 +142,10 @@ def canonical_material(material: str | None) -> str:
     """
     if not material:
         return ""
-    from backend.app.services.print_scheduler import _canonical_filament_type
+    from backend.app.utils.filament_types import canonical_filament_type
 
     text = str(material).strip().upper()
-    return _canonical_filament_type(text)
+    return canonical_filament_type(text)
 
 
 # --------------------------------------------------------------------------

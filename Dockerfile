@@ -1,5 +1,7 @@
-# Build frontend
-FROM node:22-bookworm-slim AS frontend-builder
+# Build frontend. Its output is plain JS/CSS, the same on every architecture,
+# so it is built natively on the build host: under QEMU emulation the arm64
+# vite build ran for hours or hung.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend-builder
 
 WORKDIR /app/frontend
 
@@ -29,6 +31,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libcap2-bin \
     openssh-client \
     ca-certificates \
+    libcurl4t64 \
+    libminizip1t64 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the Tailscale CLI only (no tailscaled — the daemon runs on the host).
@@ -43,6 +47,27 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
     && apt-get update && apt-get install -y --no-install-recommends tailscale \
     && rm -rf /var/lib/apt/lists/*
 
+# Cloud camera: Open Bamboo Networking's networking plugin, libBambuSource and
+# the plugin_runner/tutk_probe tools (AGPL-3.0, norjms/open-bamboo-networking,
+# branch ophq-engine-camera), built for this base image by the fork's "Engine
+# camera bundle" workflow. backend/app/services/camera_cloud.py uses them to show
+# H2-series cameras through Bambu's cloud, as the slicers do. The tarball is
+# checked against the sha256 below before it is unpacked.
+ARG TARGETARCH
+ARG OBN_BUNDLE_TAG=engine-bundle-02.08.04.99-26906d3
+RUN set -eux; \
+    case "$TARGETARCH" in \
+        amd64) sha=85a0def3f386390cab35e0ef7f11fca860299321bcd605c31c89106c4bd9c171 ;; \
+        arm64) sha=e5de906c6437af2205eabdf57e14ebb7c525b79127a08a22fd80c0f280e669cd ;; \
+        *) echo "no Open Bamboo camera bundle for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/obn.tgz \
+        "https://github.com/norjms/open-bamboo-networking/releases/download/${OBN_BUNDLE_TAG}/obn-engine-bundle-linux-${TARGETARCH}.tar.gz"; \
+    echo "$sha  /tmp/obn.tgz" | sha256sum -c -; \
+    mkdir -p /opt/obn; tar -xzf /tmp/obn.tgz -C /opt/obn; rm /tmp/obn.tgz; \
+    LD_LIBRARY_PATH=/opt/obn/lib ldd /opt/obn/bin/plugin_runner /opt/obn/lib/*.so | (! grep "not found")
+ENV OPHQ_OBN_HOME=/opt/obn
+
 # Allow binding to privileged ports (e.g. 990/FTPS) as non-root user.
 # File capabilities are more reliable than Docker cap_add with user: directive,
 # which depends on ambient capability support in the container runtime.
@@ -52,10 +77,11 @@ RUN setcap cap_net_bind_service=+ep "$(readlink -f /usr/local/bin/python3)"
 # pip is upgraded to >=26.1 first to close CVE-2026-6357 — the python:3.13-slim
 # base image ships pip 26.0.1, which runs its self-update check after installing
 # wheels (so a hostile wheel could hijack stdlib imports during install).
-COPY requirements.txt ./
+# requirements.lock pins the exact versions that were tested (see CONTRIBUTING.md).
+COPY requirements.txt requirements.lock ./
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --root-user-action=ignore --upgrade 'pip>=26.1.2' \
- && pip install --root-user-action=ignore -r requirements.txt
+ && pip install --root-user-action=ignore -r requirements.lock
 
 # Copy backend
 COPY backend/ ./backend/
@@ -71,15 +97,6 @@ COPY .git/HEAD ./.git/HEAD
 
 # Copy built frontend from builder stage
 COPY --from=frontend-builder /app/static ./static
-
-# Copy embedded GCode viewer static assets (PrettyGCode + Bambuddy adapter).
-# Served by the explicit @app.get("/gcode-viewer/{...}") routes in main.py,
-# which resolve files under (static_dir.parent / "gcode_viewer") = /app/gcode_viewer/.
-# Without this COPY the routes return a bare 404 at request time and the 3D
-# Preview iframe shows {"detail":"Not Found"} (see #1218). The directory is
-# vendored third-party JS — the Vite build does NOT stage it into static/,
-# the dev server serves it via a configureServer middleware that's dev-only.
-COPY gcode_viewer/ ./gcode_viewer/
 
 # Create data directories. Ownership is normalised at startup by the
 # entrypoint (chowns to PUID:PGID and drops privileges via gosu before
