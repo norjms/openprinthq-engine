@@ -223,6 +223,11 @@ jobs:
           # The release tags: older releases' code builds the databases to upgrade.
           fetch-depth: 0
 
+      - name: Fetch the release tags
+        # This fork carries none of the upstream release tags the check builds
+        # its older databases from, so take them from upstream.
+        run: git fetch --no-tags https://github.com/maziggy/bambuddy.git '+refs/tags/v*:refs/tags/v*'
+
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
