@@ -342,6 +342,7 @@ def reset_manual_nozzle_cache():
     _MANUAL_NOZZLES.clear()
 
 
+@pytest.fixture(autouse=True)
 def disconnect_printers_registered_during_a_test():
     """Give every test an empty ``printer_manager`` singleton.
 
