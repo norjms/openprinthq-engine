@@ -202,6 +202,26 @@ async def test_stream_without_frames_backs_off(obn):
         await stream.stop()
 
 
+async def test_a_stream_that_ended_is_started_again_at_once(obn):
+    """The last frame of a stream that ended is not served as fresh, so the next request starts a new stream
+    instead of waiting for that frame to age out."""
+    obn(frames=(JPEG_A,), linger=0)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        assert await stream.get_frame("tok", "global", timeout=5) == JPEG_A
+        for _ in range(50):
+            if not stream.running:
+                break
+            await asyncio.sleep(0.1)
+        assert not stream.running
+        assert stream.fresh_frame() is None
+        with patch.object(camera_cloud, "mint_camera_url", AsyncMock(return_value=None)) as mint:
+            assert await stream.get_frame("tok", "global", timeout=1) is None
+            mint.assert_awaited_once()
+    finally:
+        await stream.stop()
+
+
 async def test_read_cloud_frame_needs_a_bambu_sign_in(obn):
     obn()
     with (
