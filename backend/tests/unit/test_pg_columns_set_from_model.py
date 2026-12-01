@@ -8,7 +8,7 @@ DEFAULT None.
 
 from sqlalchemy.dialects import postgresql
 
-from backend.app.core.database import _PG_COLUMNS_SET_FROM_MODEL
+from backend.app.core.database import _PG_COLUMNS_NULLABLE_FROM_MODEL, _PG_COLUMNS_SET_FROM_MODEL
 from backend.tests.unit.test_code_quality import _load_all_models
 
 
@@ -24,3 +24,13 @@ def test_every_listed_column_exists_and_has_a_server_default():
         elif compiler.get_column_default_string(model_column) is None:
             missing.append(f"{table}.{column}: no server_default")
     assert missing == []
+
+
+def test_every_column_listed_as_nullable_is_nullable_in_the_model():
+    tables = _load_all_models().metadata.tables
+    wrong = [
+        f"{table}.{column}"
+        for table, column in _PG_COLUMNS_NULLABLE_FROM_MODEL
+        if table not in tables or column not in tables[table].c or not tables[table].c[column].nullable
+    ]
+    assert wrong == []

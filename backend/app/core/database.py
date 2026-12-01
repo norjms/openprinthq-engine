@@ -6527,6 +6527,7 @@ _PG_COLUMNS_SET_FROM_MODEL = (
     ("groups", "restrict_printers"),
     ("library_files", "variant_position"),
     ("library_folders", "shared"),
+    ("locations", "kind"),
     ("notification_providers", "attach_photo"),
     ("notification_providers", "on_ai_failure_detection"),
     ("notification_providers", "on_ams_drying_suspended"),
@@ -6557,7 +6558,20 @@ _PG_COLUMNS_SET_FROM_MODEL = (
     ("print_queue", "nozzle_offset_cali"),
     ("print_queue", "preheat_override"),
     ("print_queue", "skip_filament_check"),
+    ("print_queue", "filament_confirmed"),
+    ("print_queue", "max_retries"),
+    ("print_queue", "priority"),
+    ("print_queue", "retry_count"),
     ("printers", "camera_light_auto"),
+    ("printers", "auto_eject"),
+    ("printers", "chamber_heater"),
+    ("printers", "connection_type"),
+    ("printers", "consecutive_ejects"),
+    ("printers", "moonraker_port"),
+    ("printers", "out_of_service"),
+    ("printers", "show_bed_ejection"),
+    ("printers", "show_filament_panel"),
+    ("printers", "track_switch_mode"),
     ("smart_plugs", "auto_off_after_drying"),
     ("smart_plugs", "controls_printer_power"),
     ("smart_plugs", "off_delay_after_drying_minutes"),
@@ -6570,8 +6584,14 @@ _PG_COLUMNS_SET_FROM_MODEL = (
 )
 
 
+# Columns the model made nullable after an older release created them NOT NULL.
+# printers.access_code: Klipper and other non-Bambu printers have none.
+_PG_COLUMNS_NULLABLE_FROM_MODEL = (("printers", "access_code"),)
+
+
 async def _migrate_pg_columns_to_model(conn) -> None:
-    """Give the columns in _PG_COLUMNS_SET_FROM_MODEL the model's default and NOT NULL.
+    """Give the columns in _PG_COLUMNS_SET_FROM_MODEL the model's default and NOT NULL,
+    and drop NOT NULL from the columns in _PG_COLUMNS_NULLABLE_FROM_MODEL.
 
     PostgreSQL only; SQLite can't change either, and its ADD COLUMN ... DEFAULT
     filled every existing row. The default is set every start (a catalog
@@ -6592,6 +6612,9 @@ async def _migrate_pg_columns_to_model(conn) -> None:
         return
     compiler = conn.dialect.ddl_compiler(conn.dialect, None)
     tables = load_all_models().tables
+    for table, column in _PG_COLUMNS_NULLABLE_FROM_MODEL:
+        if tables[table].c[column].nullable:
+            await _safe_execute(conn, f"ALTER TABLE {table} ALTER COLUMN {column} DROP NOT NULL")
     for table, column in _PG_COLUMNS_SET_FROM_MODEL:
         model_column = tables[table].c[column]
         default = compiler.get_column_default_string(model_column)
