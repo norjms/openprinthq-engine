@@ -10,6 +10,19 @@ def _future_iso(hours: int = 2) -> str:
     return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
 
 
+@pytest.fixture(autouse=True)
+def _printer_offline(monkeypatch):
+    """No live status unless a test patches one in.
+
+    printer_manager is process-wide and keyed by printer id. On PostgreSQL every
+    test schema starts its ids at 1, so a status an earlier test in the same
+    worker left behind would be read as this printer's firmware.
+    """
+    from backend.app.services.printer_manager import printer_manager
+
+    monkeypatch.setattr(printer_manager, "get_status", lambda printer_id: None)
+
+
 @pytest.mark.asyncio
 async def test_create_and_list(async_client, printer_factory):
     printer = await printer_factory()

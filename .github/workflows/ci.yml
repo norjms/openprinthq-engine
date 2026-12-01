@@ -305,10 +305,12 @@ jobs:
 
       - name: Run tests on PostgreSQL (shard ${{ matrix.shard }}/4)
         # Each test gets its own schema and real connections, so the PostgreSQL
-        # shards are slower than SQLite; shard 1 needed more than 15 minutes, and
-        # after the 1.3.2 merge an evenly split shard 1 ran past 30. The recorded
-        # durations balance the shards; the limit leaves room for a slow runner.
-        timeout-minutes: 50
+        # shards are far slower than SQLite, and not in proportion: split by the
+        # SQLite timings, shard 1 ran past 50 minutes while shard 3 took 11.
+        # tests/.test_durations_pg holds timings from a PostgreSQL run
+        # (pytest --store-durations --durations-path tests/.test_durations_pg);
+        # the limit leaves room for a slow runner.
+        timeout-minutes: 75
         run: |
           cd backend
           python -m pytest tests/ \
@@ -316,7 +318,7 @@ jobs:
             --timeout=60 --timeout-method=thread \
             -n auto \
             --splits 4 --group ${{ matrix.shard }} \
-            --durations-path tests/.test_durations
+            --durations-path tests/.test_durations_pg
 
   # ============================================================================
   # Frontend Checks
