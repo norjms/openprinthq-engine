@@ -510,13 +510,14 @@ jobs:
   # rare-but-real cases where a test passes on the GHA host but fails in
   # the python:3.13-slim test image (system-binary version differences,
   # locale/timezone, container vs host user, cwd assumptions). Without
-  # sharding this was a 5-10 min single-runner job; with sharding it's
-  # ~120-150s per shard running in parallel, gated by max(shard).
+  # sharding this was a 5-10 min single-runner job. The suite has grown since:
+  # a shard now runs 8 to 15 minutes on a 2-core runner, so the limit leaves
+  # room above the slowest shard.
   docker-backend-tests:
     name: Docker Backend Tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner || vars.CI_ON_OWNER_PRS == 'true'
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
