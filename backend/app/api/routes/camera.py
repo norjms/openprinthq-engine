@@ -1502,6 +1502,11 @@ async def camera_stream(
             },
         )
 
+    # A printer that is not a Bambu printer has no camera of its own (see
+    # _snapshot_response); its camera, when it has one, is the external camera.
+    if not _has_own_camera(printer):
+        raise HTTPException(status_code=404, detail="This printer has no camera.")
+
     # Validate FPS - A1/P1 models max out at ~5 FPS
     if is_chamber_image_model(printer.model):
         fps = min(max(fps, 1), 5)
@@ -1727,6 +1732,11 @@ async def _stop_printer_streams(printer_id: int) -> int:
 GO2RTC_FRAME_TIMEOUT = 8.0
 
 
+def _has_own_camera(printer: Printer) -> bool:
+    """Whether the printer itself carries a camera this module can read (Bambu only)."""
+    return (printer.connection_type or "bambu") == "bambu"
+
+
 async def _go2rtc_frame(printer: Printer) -> bytes | None:
     """A Bambu Lab printer's frame from the farm's go2rtc, which keeps one connection to the camera for the live
     view, the cam wall and every snapshot. A capture of its own per snapshot is one more connection, and these
@@ -1843,6 +1853,12 @@ async def _snapshot_response(printer_id: int, printer: Printer) -> Response:
                 "Content-Disposition": f'inline; filename="snapshot_{printer_id}.jpg"',
             },
         )
+
+    # Only a Bambu printer has a camera of its own to capture from. Another
+    # printer without an external camera has none, and the Bambu capture
+    # below would spend its whole timeout on a port that printer never opens.
+    if not _has_own_camera(printer):
+        raise HTTPException(status_code=404, detail="This printer has no camera.")
 
     # Create temporary file for the snapshot (0600 so only the app user can read it)
     fd, tmp_name = tempfile.mkstemp(suffix=".jpg")
