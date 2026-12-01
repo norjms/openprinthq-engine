@@ -51,7 +51,12 @@ async def scoped_farm(async_client, db_session, printer_factory):
     r = await async_client.post(
         "/api/v1/groups/",
         headers=admin_h,
-        json={"name": "Voron crew", "permissions": operators["permissions"], "scope_printer_ids": [p_in.id]},
+        json={
+            "name": "Voron crew",
+            "permissions": operators["permissions"],
+            "restrict_printers": True,
+            "printer_ids": [p_in.id],
+        },
     )
     assert r.status_code in (200, 201), r.text
     for name, gid in (("scop", r.json()["id"]), ("wide", operators["id"])):

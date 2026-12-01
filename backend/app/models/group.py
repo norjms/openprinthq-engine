@@ -23,6 +23,29 @@ user_groups = Table(
     Column("group_id", Integer, ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True),
 )
 
+# Printers a group with ``restrict_printers`` set is allowed to see and control
+# (#1727). Rows are only meaningful while the flag is on; turning it off keeps
+# them so the selection survives toggling. SQLite doesn't enforce the FK
+# cascades, so printer and group deletes remove their rows explicitly.
+group_printers = Table(
+    "group_printers",
+    Base.metadata,
+    Column("group_id", Integer, ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True),
+    Column("printer_id", Integer, ForeignKey("printers.id", ondelete="CASCADE"), primary_key=True),
+)
+
+# Locations a restricted group may use (#1727): every printer whose
+# ``location`` matches, now or later, so a printer added to "Lab A" reaches
+# the Lab A team without anyone ticking it. Matched exactly against
+# ``printers.location``; a name no printer carries any more simply grants
+# nothing. Like ``group_printers``, kept while the flag is off.
+group_locations = Table(
+    "group_locations",
+    Base.metadata,
+    Column("group_id", Integer, ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True),
+    Column("location", String(100), primary_key=True),
+)
+
 
 class Group(Base):
     """Group model for organizing users and assigning permissions.
@@ -30,6 +53,10 @@ class Group(Base):
     Groups contain a list of permissions that are granted to all members.
     Users can belong to multiple groups, and their permissions are additive.
     System groups (Administrators, Operators, Viewers) cannot be deleted.
+
+    Permissions say *what* a member may do; ``restrict_printers`` says *where*.
+    A group without the flag doesn't narrow printer access at all, so it can be
+    combined with a team group that does. See ``core/printer_scope.py``.
     """
 
     __tablename__ = "groups"
@@ -39,12 +66,13 @@ class Group(Base):
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     permissions: Mapped[list[str]] = mapped_column(JSON, default=list)
     is_system: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Printer scope (see core/printer_scope.py). Both NULL = the group is not
-    # scoped and grants every printer (every group created before scoping
-    # existed). Either set = members see only the listed printers plus the
-    # printers whose location is listed; an empty list grants nothing.
+    # Legacy OPHQ printer scope (#57). Nothing reads these any more: the
+    # startup migration _migrate_fork_group_scopes copies them into
+    # restrict_printers / group_printers / group_locations and clears them.
+    # Kept so that copy can run on databases from before the 1.3.2 merge.
     scope_printer_ids: Mapped[list[int] | None] = mapped_column(JSON(none_as_null=True), nullable=True, default=None)
     scope_locations: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True, default=None)
+    restrict_printers: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 

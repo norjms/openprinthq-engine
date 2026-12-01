@@ -40,7 +40,7 @@ class _CountingSession:
         self._body = body
         self._raise_exc = raise_exc
 
-    def get(self, _url):
+    def get(self, _url, **_kwargs):
         type(self).calls += 1
         if self._raise_exc:
             raise self._raise_exc

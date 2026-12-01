@@ -113,7 +113,12 @@ def client_mock():
     client.pause_print.return_value = True
     client.resume_print.return_value = True
     client.stop_print.return_value = True
-    with patch.object(printer_manager, "get_client", return_value=client):
+    # Since 1.3.2 the stop route sends through printer_manager.stop_print,
+    # which reads the connected clients directly rather than get_client.
+    with (
+        patch.object(printer_manager, "get_client", return_value=client),
+        patch.object(printer_manager, "stop_print", side_effect=lambda _printer_id: client.stop_print()),
+    ):
         yield client
 
 

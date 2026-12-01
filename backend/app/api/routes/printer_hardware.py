@@ -70,7 +70,7 @@ async def _get_printer(db: AsyncSession, printer_id: int) -> Printer:
 @router.get("/{printer_id}/nozzles")
 async def get_printer_nozzles(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
 ) -> dict:
     """Nozzles per extruder with their merge source, plus H2C rack docks."""
@@ -83,7 +83,7 @@ async def put_printer_nozzle(
     printer_id: int,
     body: NozzleUpdate,
     extruder_index: int = Path(..., ge=0, le=15),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ) -> dict:
     """Set a manual nozzle override for one extruder. Returns the merged nozzle view."""
@@ -97,7 +97,7 @@ async def put_printer_nozzle(
 async def delete_printer_nozzle(
     printer_id: int,
     extruder_index: int = Path(..., ge=0, le=15),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ) -> dict:
     """Drop the manual override; live/stored MQTT values take over again."""
@@ -111,7 +111,7 @@ async def delete_printer_nozzle(
 @router.get("/{printer_id}/filament-paths")
 async def get_printer_filament_paths(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
 ) -> dict:
     """Which extruders each known slot can feed, and the track-switch state."""
@@ -123,7 +123,7 @@ async def get_printer_filament_paths(
 async def put_printer_filament_paths(
     printer_id: int,
     body: FilamentPathsUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ) -> dict:
     """Replace the manual filament-path rows and/or set the track-switch mode."""
@@ -186,7 +186,7 @@ def _color_hex(rgba: str | None) -> str | None:
 @router.get("/{printer_id}/loaded")
 async def get_printer_loaded(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
 ) -> dict:
     """What is installed: per slot the assigned spool, its extruder and live tray data."""

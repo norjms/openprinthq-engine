@@ -1,13 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, VideoOff, WifiOff } from 'lucide-react';
+import { AlertTriangle, Box, Flame, RectangleHorizontal, VideoOff, WifiOff } from 'lucide-react';
 import { getAuthToken, getStreamToken, withStreamToken } from '../api/client';
 import { useWhepPlayer } from '../hooks/useWhepPlayer';
 import { pickLiveSource, whepEndpoint } from '../utils/whep';
-import { formatDuration } from '../utils/date';
+import { formatDuration, formatETA, type TimeFormat } from '../utils/date';
+import { useStreamImgRef } from '../hooks/useStreamImgRef';
+import { useCameraViewerId } from '../hooks/useCameraViewerId';
+import { isSideways, useSidewaysBox } from '../hooks/useSidewaysBox';
 
 export type CameraTileMode = 'live' | 'snapshot' | 'paused';
 export type CameraTileStatusMode = 'off' | 'compact' | 'full';
+
+/** The heater readings a tile shows in the full overlay (#3479). */
+export interface CameraTileTemperatures {
+  nozzle?: number;
+  nozzle_2?: number;
+  bed?: number;
+  chamber?: number;
+}
 
 interface CameraTileProps {
   printerId: number;
@@ -30,12 +41,25 @@ interface CameraTileProps {
   // The printer has a WebRTC (WHEP) URL: live mode tries WebRTC first and
   // falls back to MJPEG, then to snapshots (#56).
   webrtc?: boolean;
+  // Full overlay only (#3479): the heaters, on every connected tile, and the
+  // finish time beside the time left while printing.
+  temperatures?: CameraTileTemperatures | null;
+  timeFormat?: TimeFormat;
 }
 
 // Tiles render lighter than EmbeddedCameraViewer's full window: lower fps,
 // no drag/resize/zoom shell, and snapshot fallback when off-cap. The server
 // still does the MJPEG fan-out, so per-tile cost is one TLS pull on the wire.
 const LIVE_FPS = 8;
+const LIVE_RENEWAL_MS = 60_000;
+// Between closing the old stream and opening the new one: a USB camera serves
+// one reader, and the old ffmpeg must let go of the device first.
+const RENEWAL_GAP_MS = 200;
+// A renewal that failed is tried once more after this.
+const RENEWAL_RETRY_MS = 5_000;
+// A renewal with no frame by then has failed too: a snapshot camera that is
+// down keeps its stream open without one, and the img fires no event at all.
+const RENEWAL_FIRST_FRAME_MS = 15_000;
 
 type StatusBucket = 'printing' | 'paused' | 'finished' | 'error' | 'idle';
 
@@ -79,13 +103,34 @@ export function CameraTile({
   printName = null,
   hmsErrorCount = 0,
   webrtc = false,
+  temperatures = null,
+  timeFormat = 'system',
 }: CameraTileProps) {
   const { t } = useTranslation();
   const [bust, setBust] = useState(0);
   const [errored, setErrored] = useState(false);
   // Live mode only: the snapshot fallback after MJPEG has failed too.
   const [snapErrored, setSnapErrored] = useState(false);
+  // The old stream is closed and the new one not yet due: the img renders with
+  // no src (removing it closes the connection), so no re-render reopens it early.
+  const [reopening, setReopening] = useState(false);
   const lastModeRef = useRef<CameraTileMode>(mode);
+  // Every img this tile drops (leaving live mode, a renewal, unmounting) has
+  // its stream closed; the /camera/stop sent on leaving live mode is skipped
+  // while a dropped img still holds it.
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  // On its stream and its /camera/stop: the stop ends this tile's stream only.
+  const viewerId = useCameraViewerId();
+  // 'renewed': the current img is a renewal not yet showing a frame; 'retried':
+  // it is the one retry of a renewal that failed.
+  const renewalRef = useRef<'none' | 'renewed' | 'retried'>('none');
+  // A failed snapshot is retried once at the next refresh: the server answers
+  // 503 while a live view of this printer is still starting (it will not take
+  // the camera from that viewer). Not more: each failed camera img re-mints the
+  // page's stream token.
+  const snapshotRetriedRef = useRef(false);
+  const renewalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const firstFrameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Tell the backend to release its MJPEG transcoder when this tile stops
   // being live — either by unmounting or by transitioning to snapshot/paused.
@@ -98,7 +143,7 @@ export function CameraTile({
       const headers: Record<string, string> = {};
       const token = getAuthToken();
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      fetch(`/api/v1/printers/${printerId}/camera/stop`, {
+      fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, {
         method: 'POST',
         keepalive: true,
         headers,
@@ -106,8 +151,9 @@ export function CameraTile({
     }
     setErrored(false);
     setSnapErrored(false);
+    snapshotRetriedRef.current = false;
     setBust((b) => b + 1);
-  }, [mode, printerId]);
+  }, [mode, printerId, viewerId]);
 
   const whep = useWhepPlayer(
     mode === 'live' && connected && webrtc ? whepEndpoint(printerId, getStreamToken()) : null,
@@ -126,14 +172,14 @@ export function CameraTile({
         const headers: Record<string, string> = {};
         const token = getAuthToken();
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        fetch(`/api/v1/printers/${printerId}/camera/stop`, {
+        fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, {
           method: 'POST',
           keepalive: true,
           headers,
         }).catch(() => {});
       }
     };
-  }, [printerId]);
+  }, [printerId, viewerId]);
 
   useEffect(() => {
     if (!polling) return;
@@ -141,12 +187,84 @@ export function CameraTile({
     return () => clearInterval(interval);
   }, [polling, snapshotIntervalMs]);
 
+  // A stream the server ended (its re-check, the camera dropping) fires no img
+  // event: the tile would keep its last frame. Renew it, closing the old
+  // connection first (a detached img keeps it open). No /camera/stop: other
+  // viewers of the printer share the stream. Not in a hidden page, where the
+  // stream token is not refreshed. A tile showing no signal is left alone:
+  // each failed camera img makes the app re-mint the stream token and
+  // reconnect every camera on the page.
+  //
+  // Built once: they only use refs and state setters, and call each other.
+  const { clearFirstFrameTimer, streamFailed, reopenAfter } = useMemo(() => {
+    const clearFirstFrameTimer = () => {
+      if (firstFrameTimerRef.current !== null) clearTimeout(firstFrameTimerRef.current);
+      firstFrameTimerRef.current = null;
+    };
+
+    // The stream failed (an error, or a renewal with no frame in time): a
+    // renewal is retried once, anything else shows no signal.
+    const streamFailed = () => {
+      clearFirstFrameTimer();
+      if (renewalRef.current === 'renewed') {
+        renewalRef.current = 'retried';
+        reopenAfter(RENEWAL_RETRY_MS);
+        return;
+      }
+      renewalRef.current = 'none';
+      setErrored(true);
+    };
+
+    const reopenAfter = (ms: number) => {
+      // Closed now, not at the next render: React may batch this with the reopen.
+      imgRef.current?.removeAttribute('src');
+      setReopening(true);
+      if (renewalTimerRef.current !== null) clearTimeout(renewalTimerRef.current);
+      renewalTimerRef.current = setTimeout(() => {
+        renewalTimerRef.current = null;
+        setReopening(false);
+        setBust((b) => b + 1);
+        clearFirstFrameTimer();
+        // A hidden page does not load a lazy img: that time does not count.
+        const deadline = () => {
+          if (document.hidden) {
+            firstFrameTimerRef.current = setTimeout(deadline, RENEWAL_FIRST_FRAME_MS);
+            return;
+          }
+          streamFailed();
+        };
+        firstFrameTimerRef.current = setTimeout(deadline, RENEWAL_FIRST_FRAME_MS);
+      }, ms);
+    };
+
+    return { clearFirstFrameTimer, streamFailed, reopenAfter };
+  }, []);
+
+  useEffect(() => {
+    renewalRef.current = 'none';
+    if (mode !== 'live' || !connected) return;
+    const interval = setInterval(() => {
+      if (document.hidden || !imgRef.current || renewalTimerRef.current !== null) return;
+      renewalRef.current = 'renewed';
+      reopenAfter(RENEWAL_GAP_MS);
+    }, LIVE_RENEWAL_MS);
+    return () => {
+      clearInterval(interval);
+      if (renewalTimerRef.current !== null) clearTimeout(renewalTimerRef.current);
+      renewalTimerRef.current = null;
+      clearFirstFrameTimer();
+      setReopening(false);
+    };
+  }, [mode, connected, reopenAfter, clearFirstFrameTimer]);
+
   const liveUrl = withStreamToken(
-    `/api/v1/printers/${printerId}/camera/stream?fps=${LIVE_FPS}&t=${bust}`,
+    `/api/v1/printers/${printerId}/camera/stream?fps=${LIVE_FPS}&t=${bust}&viewer=${viewerId}`,
   );
   const snapshotUrl = withStreamToken(
     `/api/v1/printers/${printerId}/camera/snapshot?t=${bust}`,
   );
+  // The img gets its src from here, at commit, never from a prop (#3431).
+  const attachImg = useStreamImgRef(imgRef, reopening ? undefined : mode === 'live' && liveSource === 'mjpeg' ? liveUrl : snapshotUrl);
 
   // A kiosk wall passes no onClick — there is no pointer at a TV, and the page
   // is authenticated by a token that cannot open the single-camera view. Render
@@ -154,7 +272,26 @@ export function CameraTile({
   // clickable and then does nothing.
   const interactive = onClick != null;
 
-  const transform = cameraRotation ? `rotate(${cameraRotation}deg)` : undefined;
+  // A sideways camera is laid out at the tile's sides swapped and centred, or
+  // the rotated picture is cut off at the tile's top and bottom (#3362).
+  // One ref for either root: the tile is a button when it can be clicked.
+  const tileRef = useRef<HTMLDivElement & HTMLButtonElement>(null);
+  const sideways = isSideways(cameraRotation);
+  const tile = useSidewaysBox(tileRef, sideways);
+  const imgStyle: CSSProperties | undefined =
+    sideways && tile
+      ? {
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          width: tile.height,
+          height: tile.width,
+          maxWidth: 'none',
+          transform: `translate(-50%, -50%) rotate(${cameraRotation}deg)`,
+        }
+      : cameraRotation
+        ? { transform: `rotate(${cameraRotation}deg)` }
+        : undefined;
 
   const bucket = classifyState(printerState, hmsErrorCount);
   // Hide chip for idle to keep cold walls clean; always show when something
@@ -166,6 +303,11 @@ export function CameraTile({
   const progressPct = progress != null ? Math.round(progress) : null;
   const hasLayers = layerNum != null && totalLayers != null && totalLayers > 0;
   const hasRemaining = remainingMin != null && remainingMin > 0;
+  // Heaters a printer has no sensor for are absent from its status, not 0.
+  const showTemps = connected && statusMode === 'full' && temperatures != null;
+  const nozzleTemps = [temperatures?.nozzle, temperatures?.nozzle_2].filter(
+    (v): v is number => v != null,
+  );
 
   const rootClass = `group relative aspect-video w-full overflow-hidden rounded-lg border border-bambu-dark-tertiary bg-black text-left ${
     interactive ? 'focus:outline-none focus:ring-2 focus:ring-bambu-green' : 'cursor-default'
@@ -191,7 +333,7 @@ export function CameraTile({
               alt={printerName}
               draggable={false}
               className="absolute inset-0 h-full w-full select-none object-contain"
-              style={{ transform }}
+              style={imgStyle}
             />
           )}
           <video
@@ -202,7 +344,7 @@ export function CameraTile({
             playsInline
             onPlaying={whep.onPlaying}
             className={`h-full w-full select-none object-contain ${whep.phase === 'playing' ? '' : 'opacity-0'}`}
-            style={{ transform }}
+            style={imgStyle}
           />
         </>
       ) : (mode === 'live' ? liveSource === 'none' : errored) ? (
@@ -212,14 +354,31 @@ export function CameraTile({
         </div>
       ) : (
         <img
+          ref={attachImg}
           key={`${mode}-${liveSource}-${bust}`}
-          src={liveSource === 'mjpeg' ? liveUrl : snapshotUrl}
           alt={printerName}
           draggable={false}
           loading="lazy"
           className="h-full w-full select-none object-contain"
-          style={{ transform }}
-          onError={() => (liveSource === 'snapshot' ? setSnapErrored(true) : setErrored(true))}
+          style={imgStyle}
+          onLoad={() => {
+            clearFirstFrameTimer();
+            renewalRef.current = 'none';
+            snapshotRetriedRef.current = false;
+          }}
+          onError={(e) => {
+            // An img with an empty or missing src is closed, not failed.
+            if (!e.currentTarget.getAttribute('src')) return;
+            if (mode === 'snapshot' && !snapshotRetriedRef.current) {
+              snapshotRetriedRef.current = true;
+              return;
+            }
+            if (mode === 'live' && liveSource === 'snapshot') {
+              setSnapErrored(true);
+              return;
+            }
+            streamFailed();
+          }}
         />
       )}
 
@@ -283,7 +442,35 @@ export function CameraTile({
                   })}
                 </span>
               )}
+              {/* A paused print has no finish time: it moves with the pause. */}
+              {hasRemaining && bucket === 'printing' && (
+                <span>
+                  {t('printers.camWall.eta', { time: formatETA(remainingMin ?? 0, timeFormat, t) })}
+                </span>
+              )}
             </div>
+          </div>
+        )}
+        {showTemps && (
+          <div className="mb-0.5 flex flex-wrap items-center gap-x-2 text-[11px] leading-tight text-bambu-gray">
+            {nozzleTemps.length > 0 && (
+              <span className="flex items-center gap-0.5" title={t('printers.temperatures.nozzle')}>
+                <Flame className="h-3 w-3" aria-label={t('printers.temperatures.nozzle')} />
+                {nozzleTemps.map((v) => `${Math.round(v)}°`).join(' / ')}
+              </span>
+            )}
+            {temperatures?.bed != null && (
+              <span className="flex items-center gap-0.5" title={t('printers.temperatures.bed')}>
+                <RectangleHorizontal className="h-3 w-3" aria-label={t('printers.temperatures.bed')} />
+                {Math.round(temperatures.bed)}°
+              </span>
+            )}
+            {temperatures?.chamber != null && (
+              <span className="flex items-center gap-0.5" title={t('printers.temperatures.chamber')}>
+                <Box className="h-3 w-3" aria-label={t('printers.temperatures.chamber')} />
+                {Math.round(temperatures.chamber)}°
+              </span>
+            )}
           </div>
         )}
         <span className="block truncate text-xs font-medium">{printerName}</span>
@@ -293,14 +480,14 @@ export function CameraTile({
 
   if (!interactive) {
     return (
-      <div className={rootClass} title={printerName}>
+      <div ref={tileRef} className={rootClass} title={printerName}>
         {content}
       </div>
     );
   }
 
   return (
-    <button type="button" onClick={onClick} className={rootClass} title={printerName}>
+    <button ref={tileRef} type="button" onClick={onClick} className={rootClass} title={printerName}>
       {content}
     </button>
   );

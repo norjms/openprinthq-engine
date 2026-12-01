@@ -2,7 +2,9 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
+
+from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 
 
 class GroupBrief(BaseModel):
@@ -15,34 +17,32 @@ class GroupBrief(BaseModel):
         from_attributes = True
 
 
-_SCOPE_IDS_DOC = (
-    "Printer scope: ids of the printers members may see. Leave both scope fields null for an "
-    "unscoped group (every printer). Members see the union of these printers and the printers "
-    "in scope_locations; an empty list with no locations grants no printers."
-)
-_SCOPE_LOCS_DOC = "Printer scope: printer locations (matched case-insensitively) whose printers members may see."
-
-
 class GroupCreate(BaseModel):
     """Schema for creating a new group."""
 
     name: str
     description: str | None = None
     permissions: list[str] = []
-    scope_printer_ids: list[int] | None = Field(default=None, description=_SCOPE_IDS_DOC)
-    scope_locations: list[str] | None = Field(default=None, description=_SCOPE_LOCS_DOC)
+    # Printer scope (#1727): when set, members only see these printers plus
+    # every printer in these locations
+    restrict_printers: bool = False
+    printer_ids: list[int] = []
+    locations: list[str] = []
 
 
-class GroupUpdate(BaseModel):
+class GroupUpdate(IgnoresNullForRequiredColumns):
     """Schema for updating a group."""
+
+    __orm_table__ = "groups"
 
     name: str | None = None
     description: str | None = None
     permissions: list[str] | None = None
     # Sending a scope field (even as null) replaces it; omitting it keeps it.
     # Null for both clears the scope (full farm access).
-    scope_printer_ids: list[int] | None = Field(default=None, description=_SCOPE_IDS_DOC)
-    scope_locations: list[str] | None = Field(default=None, description=_SCOPE_LOCS_DOC)
+    restrict_printers: bool | None = None
+    printer_ids: list[int] | None = None
+    locations: list[str] | None = None
 
 
 class GroupResponse(BaseModel):
@@ -53,9 +53,10 @@ class GroupResponse(BaseModel):
     description: str | None
     permissions: list[str]
     is_system: bool
+    restrict_printers: bool = False
+    printer_ids: list[int] = []
+    locations: list[str] = []
     user_count: int = 0
-    scope_printer_ids: list[int] | None = None
-    scope_locations: list[str] | None = None
     created_at: datetime
     updated_at: datetime
 

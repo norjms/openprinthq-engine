@@ -443,3 +443,102 @@ class TestSubstituteUnusedPlateFilaments:
         result = substitute_unused_plate_filaments(zip_bytes, plate_id=2, items=items)
 
         assert result == ["pla.json", "pla.json", "pva.json"]
+
+    # ---- #2711: plate 0 is the slice-all sentinel, not a plate ----------
+
+    def test_no_op_for_the_slice_all_sentinel(self):
+        """``plate=0`` means every plate, so every slot is used by something."""
+        zip_bytes = _make_3mf({"Metadata/model_settings.config": self._model_settings_xml([(1, [1]), (2, [2])])})
+        items = ["pla_white.json", "pla_red.json"]
+
+        result = substitute_unused_plate_filaments(zip_bytes, plate_id=0, items=items)
+
+        assert result == items
+
+    def test_slice_all_is_not_collapsed_onto_the_support_filament(self):
+        """The guard that makes the plate-0 no-op load-bearing.
+
+        Geometry lookup for plate 0 matches nothing (plates are 1-indexed),
+        but the support-filament union reads project settings and has no
+        plate scope — so it survives as the *only* member of the used set.
+        Anchored on it, a slice-all would rewrite every colour in the
+        project to the support material and print the whole thing in PVA.
+        """
+        model_settings = self._model_settings_xml([(1, [1]), (2, [2]), (3, [3])])
+        project_settings = json.dumps(
+            {
+                "enable_support": "1",
+                "support_filament": "4",
+                "support_interface_filament": "4",
+                "filament_type": ["PLA", "PLA", "PLA", "PVA"],
+            }
+        ).encode()
+        zip_bytes = _make_3mf(
+            {
+                "Metadata/model_settings.config": model_settings,
+                "Metadata/project_settings.config": project_settings,
+            }
+        )
+        items = ["white.json", "red.json", "blue.json", "pva.json"]
+
+        result = substitute_unused_plate_filaments(zip_bytes, plate_id=0, items=items)
+
+        assert result == items, "slice-all collapsed the project onto the support filament"
+
+    def test_negative_plate_id_is_a_no_op(self):
+        """Not reachable through the schema (``ge=0``), but the function is the
+        thing that must not guess — a caller resolving a plate wrongly should
+        get the user's picks back, not a rewrite anchored on nothing."""
+        zip_bytes = _make_3mf({"Metadata/model_settings.config": self._model_settings_xml([(1, [1])])})
+        items = ["a.json", "b.json"]
+
+        assert substitute_unused_plate_filaments(zip_bytes, plate_id=-1, items=items) == items
+
+    def test_a_substituted_slot_keeps_its_own_colour(self):
+        """The anchor's profile, for the slicer's material checks, but the
+        slot's own colour (#3355): copying the anchor's colour recoloured the
+        slot in the sliced file and the AMS mapping then matched it to the
+        anchor's spool."""
+        zip_bytes = _make_3mf({"Metadata/model_settings.config": self._model_settings_xml([(1, [1])])})
+        items = [
+            json.dumps({"name": "Bambu PLA Basic", "filament_colour": ["#FFFFFF"]}),
+            json.dumps({"name": "Bambu ABS", "filament_colour": ["#000000"]}),
+            json.dumps({"name": "Bambu ABS"}),
+        ]
+
+        result = [json.loads(p) for p in substitute_unused_plate_filaments(zip_bytes, plate_id=1, items=items)]
+
+        assert result[1] == {"name": "Bambu PLA Basic", "filament_colour": ["#000000"]}
+        # A slot with no colour of its own takes the anchor's profile as is.
+        assert result[2] == {"name": "Bambu PLA Basic", "filament_colour": ["#FFFFFF"]}
+
+    def test_a_painted_model_keeps_every_colour(self):
+        """The reporter's case end to end (#3355): an object on filament 3
+        with filaments 1 and 2 painted on. Every slot is used."""
+        triangles = "".join(f'<triangle v1="0" v2="1" v3="2" paint_color="{p}"/>' for p in ["4"] * 30 + ["8"] * 30)
+        zip_bytes = _make_3mf(
+            {
+                "Metadata/model_settings.config": self._model_settings_xml([(1, [3])]),
+                "3D/3dmodel.model": (
+                    b'<?xml version="1.0"?>'
+                    b'<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"'
+                    b' xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">'
+                    b'<resources><object id="1" type="model"><components>'
+                    b'<component p:path="/3D/Objects/object_1.model" objectid="2"/>'
+                    b"</components></object></resources><build/></model>"
+                ),
+                "3D/Objects/object_1.model": (
+                    '<?xml version="1.0"?><model><resources><object id="2" type="model"><mesh>'
+                    f"<triangles>{triangles}</triangles></mesh></object></resources><build/></model>"
+                ).encode(),
+            }
+        )
+        items = [
+            json.dumps({"name": "Bambu PLA Basic", "filament_colour": [c]})
+            for c in ["#000000", "#FFFFFF", "#00AE42", "#00AE42"]
+        ]
+
+        result = substitute_unused_plate_filaments(zip_bytes, plate_id=1, items=items)
+
+        # Slot 4 is unused and takes slot 1's profile, with its own colour.
+        assert [json.loads(p)["filament_colour"][0] for p in result] == ["#000000", "#FFFFFF", "#00AE42", "#00AE42"]

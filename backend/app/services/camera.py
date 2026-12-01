@@ -1,20 +1,37 @@
 """Camera capture service for Bambu Lab printers.
 
-Supports two camera protocols:
+Supports three camera protocols:
 - RTSP: Used by X1, X1C, X1E, X2D, H2C, H2D, H2DPRO, H2S, P2S (port 322)
 - Chamber Image: Used by A1, A1MINI, P1P, P1S (port 6000, custom binary protocol)
+- Preview image: the RTSP models' still JPEG over the port 6000 file channel,
+  used when the printer serves no RTSP stream (LAN Only Liveview off)
+- Cloud camera: the RTSP models' video through Bambu's cloud (TUTK), as the
+  slicers show it, when the printer gives neither (camera_cloud.py)
 """
 
 import asyncio
+import functools
+import hashlib
+import json
 import logging
 import os
 import shutil
 import ssl
 import struct
 import subprocess
+import time
 import uuid
+import weakref
 from datetime import datetime
 from pathlib import Path
+
+from backend.app.utils.ffmpeg_output import (
+    FFMPEG_RTSP_LOGLEVEL,
+    NO_FFMPEG_OUTPUT,
+    read_ffmpeg_log_until_open,
+    reap_ffmpeg,
+    summarize_ffmpeg_stderr,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +48,48 @@ _rtsp_socket_timeout_flag: str | None = None
 # Track PIDs of ffmpeg processes spawned for one-shot frame capture (snapshot).
 # The cleanup task in routes/camera.py checks this set to avoid killing active captures.
 _active_capture_pids: set[int] = set()
+
+# In-flight one-shot captures, keyed by printer IP (#2705).
+#
+# Bambu firmware allows exactly one camera connection, and the existing guards
+# (is_stream_active / try_get_active_buffered_frame, #1271 + #1348) only stop a
+# capturer from competing with the fan-out BROADCASTER. They do nothing for
+# capturer-vs-capturer with no viewer attached, where every consumer correctly
+# concludes it isn't competing with a viewer and then collides with the others.
+# Eight paths reach capture_camera_frame_bytes() independently — Obico polling,
+# /camera/snapshot, the finish-photo moment and its disk-writing sibling, plate
+# detection, the camera test and the diagnose tool — so the single-flight lives
+# at the bottom of the stack and needs no call-site changes.
+#
+# Keyed by IP rather than printer_id because IP is what the firmware's one-
+# connection limit applies to: two printer rows pointing at the same address
+# still share one camera. (This function never sees a printer_id anyway.) The
+# key deliberately excludes the timeout, or callers that disagree about it —
+# and they all do, from 10s to 30s — would never coalesce, which is exactly
+# the Obico-vs-snapshot pair from the report.
+_inflight_captures: dict[str, asyncio.Task[bytes | None]] = {}
+
+# In-flight connection handlers for each live TLS proxy server (#3001).
+#
+# This belongs on the server object, and for one release it lived there as an
+# instance attribute. That works on asyncio's own Server and raises
+# AttributeError on uvloop's, which is a Cython cdef class with no __dict__.
+# Every launch path this repo ships pins --loop asyncio (added for #1896), so
+# none of them could hit it -- but requirements.txt pins uvicorn[standard],
+# which installs uvloop, so anything launched without that flag gets uvloop
+# from --loop auto and loses every RTSP camera. That is real deployments: the
+# Proxmox VE Helper-Scripts LXC writes its own unit, and native installs
+# predating the #1896 pin never get it either, since update.sh does not rewrite
+# unit files. So the loop is not ours to assume, and this must not depend on it.
+# The test suite could not see it either: conftest builds the loop from the
+# default policy, so it only ever exercised the loop where the assignment is
+# legal.
+#
+# Keyed weakly so a server that is dropped without close_tls_proxy() -- an
+# exception between create and close -- takes its entry with it. Keying on
+# id(server) instead would leak those entries forever and, worse, hand a later
+# server a dead one's handler set once CPython recycles the address.
+_proxy_handlers: "weakref.WeakKeyDictionary[asyncio.Server, set[asyncio.Task]]" = weakref.WeakKeyDictionary()
 
 
 def get_ffmpeg_path() -> str | None:
@@ -136,7 +195,7 @@ def rtsp_socket_timeout_flag() -> str:
 def supports_rtsp(model: str | None) -> bool:
     """Check if printer model supports RTSP camera streaming.
 
-    RTSP supported: X1, X1C, X1E, X2D, H2C, H2D, H2DPRO, H2S, P2S
+    RTSP supported: X1, X1C, X1E, X2D, H2C, H2D, H2DPRO, H2S, H3C, P2S
     Chamber image only: A1, A1MINI, P1P, P1S
 
     Note: Model can be either display name (e.g., "P2S") or internal code (e.g., "N7").
@@ -149,14 +208,15 @@ def supports_rtsp(model: str | None) -> bool:
       - O1S: H2S
       - O1E, O2D: H2D Pro
       - N7: P2S
+      - N10: H3C
     """
     if model:
         model_upper = model.upper()
-        # Display names: X1, X1C, X1E, X2D, H2C, H2D, H2DPRO, H2S, P2S
-        if model_upper.startswith(("X1", "X2", "H2", "P2")):
+        # Display names: X1, X1C, X1E, X2D, H2C, H2D, H2DPRO, H2S, H3C, P2S
+        if model_upper.startswith(("X1", "X2", "H2", "H3", "P2")):
             return True
         # Internal codes for RTSP models
-        if model_upper in ("BL-P001", "C13", "N6", "O1D", "O1C", "O1C2", "O1S", "O1E", "O2D", "N7"):
+        if model_upper in ("BL-P001", "C13", "N6", "O1D", "O1C", "O1C2", "O1S", "O1E", "O2D", "N7", "N10"):
             return True
     # A1/P1 and unknown models use chamber image protocol
     return False
@@ -165,7 +225,7 @@ def supports_rtsp(model: str | None) -> bool:
 def get_camera_port(model: str | None) -> int:
     """Get the camera port based on printer model.
 
-    X1/X2/H2/P2 series use RTSP on port 322.
+    X1/X2/H2/H3/P2 series use RTSP on port 322.
     A1/P1 series use chamber image protocol on port 6000.
     """
     if supports_rtsp(model):
@@ -208,7 +268,8 @@ async def create_tls_proxy(target_host: str, target_port: int) -> tuple[int, "as
     rewrites ``127.0.0.1:<proxy_port>`` → ``<target_host>:<target_port>`` in
     client→server data so the printer recognises the stream path.
 
-    Returns ``(local_port, server)``.  Caller must close the server when done.
+    Returns ``(local_port, server)``.  Caller must close it with
+    :func:`close_tls_proxy` when done.
     """
     ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ssl_ctx.check_hostname = False
@@ -217,7 +278,22 @@ async def create_tls_proxy(target_host: str, target_port: int) -> tuple[int, "as
     # Filled in after the server socket is created (handler only runs after).
     _local_port: list[int] = [0]
 
+    # Strong references to the in-flight connection handlers (#2968).
+    # ``asyncio.start_server`` wraps the callback in a task and keeps only a
+    # weak reference to it, so a handler still awaiting its two forwarders can
+    # be garbage-collected out from under itself — which is asyncio's
+    # "Task was destroyed but it is pending!", logged at ERROR with a traceback
+    # pointing here and no indication that it is a teardown race rather than a
+    # camera fault. Holding the set also gives close_tls_proxy something to
+    # cancel, so shutdown stops depending on ffmpeg having dropped its end.
+    # The set is published in _proxy_handlers once the server exists; see the
+    # note there for why it is not an attribute on the server itself.
+    handlers: set[asyncio.Task] = set()
+
     async def _handle(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter):
+        current = asyncio.current_task()
+        if current is not None:
+            handlers.add(current)
         tls_writer = None
         try:
             tls_reader, tls_writer = await asyncio.wait_for(
@@ -282,7 +358,19 @@ async def create_tls_proxy(target_host: str, target_port: int) -> tuple[int, "as
             )
         except (ConnectionError, OSError, TimeoutError) as e:
             logger.debug("TLS proxy connection to %s:%s failed: %s", target_host, target_port, e)
+        except asyncio.CancelledError:
+            # close_tls_proxy cancelling us at shutdown, which is the only thing
+            # that cancels this task. Swallowing a cancellation is normally
+            # wrong because it hides the request from whoever made it; here we
+            # *are* whoever made it, the cleanup it exists to trigger is in the
+            # finally below, and nothing awaits this task's result. Asyncio's
+            # own done-callback for a connection handler treats a cancelled task
+            # differently from a completed one, so ending in the ordinary way
+            # keeps the teardown on one path across Python versions.
+            pass
         finally:
+            if current is not None:
+                handlers.discard(current)
             for w in (client_writer, tls_writer):
                 if w and not w.is_closing():
                     try:
@@ -292,8 +380,36 @@ async def create_tls_proxy(target_host: str, target_port: int) -> tuple[int, "as
 
     server = await asyncio.start_server(_handle, "127.0.0.1", 0)
     _local_port[0] = server.sockets[0].getsockname()[1]
+    _proxy_handlers[server] = handlers
     logger.debug("TLS proxy for %s:%s listening on 127.0.0.1:%s", target_host, target_port, _local_port[0])
     return _local_port[0], server
+
+
+async def close_tls_proxy(server: "asyncio.Server") -> None:
+    """Shut a :func:`create_tls_proxy` server down without leaving tasks behind.
+
+    ``server.close()`` stops the listener but leaves established connections
+    running, and ``wait_closed()`` is only as deterministic as the peer: it
+    waits for the handlers, and a handler waits for ffmpeg to drop its end of
+    the socket. By the time this is called ffmpeg has already been reaped, so
+    the connection is dead weight — cancelling it is both correct and the only
+    way to guarantee no handler outlives the server that owns it.
+
+    ``Server.close_clients()`` would do this natively, but it landed in Python
+    3.13 and Bambuddy supports 3.11, so the handler set is tracked by hand in
+    ``_proxy_handlers``.
+
+    Safe to call on any ``asyncio.Server`` from anywhere else: a server that
+    was not created here is simply absent from the registry, and this degrades
+    to the close/wait it replaces.
+    """
+    handlers: set[asyncio.Task] = _proxy_handlers.pop(server, set())
+    server.close()
+    for task in list(handlers):
+        task.cancel()
+    if handlers:
+        await asyncio.gather(*list(handlers), return_exceptions=True)
+    await server.wait_closed()
 
 
 def is_chamber_image_model(model: str | None) -> bool:
@@ -302,12 +418,6 @@ def is_chamber_image_model(model: str | None) -> bool:
     A1, A1MINI, P1P, P1S use the chamber image protocol on port 6000.
     """
     return not supports_rtsp(model)
-
-
-def build_camera_url(ip_address: str, access_code: str, model: str | None) -> str:
-    """Build the RTSPS URL for the printer camera (RTSP models only)."""
-    port = get_camera_port(model)
-    return f"rtsps://bblp:{access_code}@{ip_address}:{port}/streaming/live/1"
 
 
 def _create_chamber_auth_payload(access_code: str) -> bytes:
@@ -427,6 +537,165 @@ async def read_chamber_image_frame(
         return None
 
 
+# Preview image over the port 6000 file channel (BambuTunnelLocal).
+#
+# With LAN Only Liveview off the printer closes port 322 (ipcam.rtsp_url is
+# "disable"), so ffmpeg gets nothing. The slicers still show a picture: when no
+# live view runs, Bambu Studio and Orca ask the printer's file channel on port
+# 6000 for the in-memory JPEG at mem:/26 (Studio's
+# MediaPlayCtrl::start_device_image_flow, FileTransferObject::DownloadMemFile).
+# It needs only the LAN access code. Wire format as documented by Open Bamboo
+# Networking (research/06.04-port-6000.md): 16-byte little-endian frame header
+# (payload length, magic, sequence, 0), a login frame, a CTRL setup frame, then
+# a FILE_DOWNLOAD (cmdtype 4) request answered by frames of JSON, "\n\n" and
+# binary. The first answer frame carries a small parameter blob
+# (reply.mem_dl_param_size), not image bytes; the JPEG follows in fragments,
+# result 1 = more to come, result 0 = done with file_md5 and total.
+# Seen on hub hardware: an idle H2D answers in ~0.3 s with 1680x1080; an H2C in
+# the middle of a print refuses with result 27.
+PREVIEW_PORT = 6000
+PREVIEW_MEM_PATH = "mem:/26"
+_PREVIEW_MAGIC_LOGIN = 0x0101013F
+_PREVIEW_MAGIC_CTRL = 0x0102013F
+_PREVIEW_MTYPE_SETUP = 12291
+_PREVIEW_MTYPE_JSON = 12289
+_PREVIEW_CMD_DOWNLOAD = 4
+_PREVIEW_RESULT_OK = 0
+_PREVIEW_RESULT_CONTINUE = 1
+_PREVIEW_MAX_FRAME = 1_000_000
+_PREVIEW_MAX_IMAGE = 10_000_000
+
+
+class PreviewRefused(Exception):
+    """The printer answered the preview request with an error result."""
+
+    def __init__(self, result: object) -> None:
+        super().__init__(f"result {result}")
+        self.result = result
+
+
+def supports_preview_frame(model: str | None) -> bool:
+    """True for the models whose port 6000 file channel can serve a preview image.
+
+    These are the RTSP models; A1/P1 already use port 6000 for their camera.
+    """
+    return supports_rtsp(model)
+
+
+def _preview_frame(magic: int, sequence: int, payload: bytes) -> bytes:
+    return struct.pack("<IIII", len(payload), magic, sequence, 0) + payload
+
+
+def _preview_json(obj: dict) -> bytes:
+    return json.dumps(obj, separators=(",", ":")).encode("utf-8")
+
+
+async def _read_preview_reply(reader: asyncio.StreamReader) -> tuple[dict | None, bytes]:
+    """One answer frame: its JSON (None when the body is not JSON) and the binary after it."""
+    header = await reader.readexactly(16)
+    size = struct.unpack_from("<I", header, 0)[0]
+    if size > _PREVIEW_MAX_FRAME:
+        raise ValueError(f"preview frame too large ({size} bytes)")
+    body = await reader.readexactly(size) if size else b""
+    text, sep, binary = body.partition(b"\n\n")
+    if not sep:
+        text, binary = body, b""
+    try:
+        obj = json.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        return None, body
+    return (obj if isinstance(obj, dict) else None), binary
+
+
+async def _read_preview_image(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, access_code: str) -> bytes:
+    login = b"bblp".ljust(8, b"\x00") + access_code.encode("utf-8")[:8].ljust(8, b"\x00")
+    writer.write(_preview_frame(_PREVIEW_MAGIC_LOGIN, 1, login))
+    await writer.drain()
+    await _read_preview_reply(reader)  # 4-byte ack, not JSON
+
+    setup = {
+        "sequence": 0,
+        "mtype": _PREVIEW_MTYPE_SETUP,
+        "req": {"t_av": 1, "mtype": _PREVIEW_MTYPE_JSON, "peer_t": 3, "pid": "0000b0dd", "ver": "02.03.00.00"},
+    }
+    writer.write(_preview_frame(_PREVIEW_MAGIC_CTRL, 2, _preview_json(setup)))
+    await writer.drain()
+    reply, _ = await _read_preview_reply(reader)
+    if reply is None or reply.get("result") != _PREVIEW_RESULT_OK:
+        raise PreviewRefused(None if reply is None else reply.get("result"))
+
+    request = {
+        "mtype": _PREVIEW_MTYPE_JSON,
+        "cmdtype": _PREVIEW_CMD_DOWNLOAD,
+        "sequence": 1,
+        "req": {"path": PREVIEW_MEM_PATH, "offset": 0},
+    }
+    writer.write(_preview_frame(_PREVIEW_MAGIC_CTRL, 3, _preview_json(request)))
+    await writer.drain()
+
+    image = bytearray()
+    while True:
+        reply, binary = await _read_preview_reply(reader)
+        if reply is None:
+            raise ValueError("preview answer is not JSON")
+        result = reply.get("result")
+        detail = reply.get("reply") if isinstance(reply.get("reply"), dict) else {}
+        if result not in (_PREVIEW_RESULT_OK, _PREVIEW_RESULT_CONTINUE):
+            raise PreviewRefused(result)
+        if binary and not detail.get("mem_dl_param_size"):
+            image.extend(binary)
+            if len(image) > _PREVIEW_MAX_IMAGE:
+                raise ValueError("preview image too large")
+        if result == _PREVIEW_RESULT_OK:
+            break
+
+    total = detail.get("total")
+    if total is not None and len(image) != int(total):
+        raise ValueError(f"preview size mismatch: got {len(image)}, printer said {total}")
+    md5 = str(detail.get("file_md5") or "").lower()
+    if md5 and hashlib.md5(image).hexdigest() != md5:  # noqa: S324 - integrity check against the printer's own md5
+        raise ValueError("preview md5 mismatch")
+    return bytes(image)
+
+
+async def read_preview_frame(
+    ip_address: str,
+    access_code: str,
+    timeout: float = 10.0,
+) -> bytes | None:
+    """Fetch the printer's preview JPEG over the port 6000 file channel.
+
+    For the RTSP models when port 322 gives no frame (LAN Only Liveview off).
+    Returns JPEG bytes, or None when the printer refuses or the exchange fails.
+    """
+    writer = None
+    try:
+        async with asyncio.timeout(timeout):
+            reader, writer = await asyncio.open_connection(ip_address, PREVIEW_PORT, ssl=_create_ssl_context())
+            image = await _read_preview_image(reader, writer, access_code)
+    except PreviewRefused as e:
+        logger.warning("Camera preview: %s:%s refused the preview image (%s)", ip_address, PREVIEW_PORT, e)
+        return None
+    except TimeoutError:
+        logger.error("Camera preview: timeout after %ss from %s:%s", timeout, ip_address, PREVIEW_PORT)
+        return None
+    except (OSError, ValueError, asyncio.IncompleteReadError) as e:
+        logger.error("Camera preview: failed from %s:%s: %s", ip_address, PREVIEW_PORT, e)
+        return None
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (OSError, ssl.SSLError):
+                pass  # best-effort close
+
+    if not image.startswith(JPEG_START):
+        logger.error("Camera preview: %s sent data that is not a JPEG", ip_address)
+        return None
+    return image
+
+
 async def generate_chamber_image_stream(
     ip_address: str,
     access_code: str,
@@ -527,6 +796,38 @@ async def capture_camera_frame(
     return False
 
 
+def capture_in_flight(ip_address: str) -> bool:
+    """Return True iff a one-shot capture for this IP is running right now.
+
+    For callers that need to know whether they will JOIN someone else's
+    capture rather than perform their own — currently only the diagnose tool,
+    which reports on what it measured and so must not present a coalesced
+    frame as proof that it opened its own connection (see camera_diagnose).
+
+    Ordinary consumers should ignore this: they want "a recent frame", and
+    capture_camera_frame_bytes() already does the right thing for them.
+    """
+    task = _inflight_captures.get(ip_address)
+    return task is not None and not task.done()
+
+
+def _discard_inflight_capture(ip_address: str, task: asyncio.Task) -> None:
+    """Done-callback: drop the finished task from the in-flight registry.
+
+    Guarded on identity so a slow task that finishes after a newer capture
+    has registered can't evict its successor.
+
+    Also retrieves the exception, if any. The leader normally awaits the task
+    and would surface it, but a leader whose own caller was cancelled leaves
+    nobody to collect it — and an unretrieved task exception is logged by
+    asyncio as a warning with a traceback at an arbitrary later point.
+    """
+    if _inflight_captures.get(ip_address) is task:
+        del _inflight_captures[ip_address]
+    if not task.cancelled() and task.exception() is not None:
+        logger.debug("In-flight camera capture for %s ended in an exception", ip_address)
+
+
 async def capture_camera_frame_bytes(
     ip_address: str,
     access_code: str,
@@ -535,23 +836,150 @@ async def capture_camera_frame_bytes(
 ) -> bytes | None:
     """Capture a single frame and return as JPEG bytes (no disk write).
 
-    Uses the same protocol selection as capture_camera_frame but returns
-    bytes directly instead of writing to disk.
+    Concurrent callers for the same printer share one capture (#2705): the
+    first opens the connection, everyone arriving while it is in flight awaits
+    the same result. Every consumer here wants "a recent frame" rather than
+    "a frame captured at exactly my timestamp", so handing identical bytes to
+    simultaneous callers is correct — and it is the only way to honour the
+    firmware's one-connection limit without serialising captures behind a lock
+    (which would just turn a collision into a queue).
+
+    This coalesces; it does not cache. A call that arrives after the previous
+    capture finished always captures fresh. Two consumers of these frames —
+    plate detection and the finish-photo path — decide things about a running
+    print from them, and a stale frame there is worse than a slow one: the
+    whole of #1397 was a finish photo taken seconds late showing the bed
+    already lowered.
 
     Args:
         ip_address: Printer IP address
         access_code: Printer access code
         model: Printer model (X1, H2D, P1, A1, etc.)
-        timeout: Timeout in seconds for the capture operation
+        timeout: Timeout in seconds for the capture operation. Applies to this
+            caller's own wait, including when it joins another caller's
+            capture — the call sites disagree about the value (10s for plate
+            detection, 20s for Obico), and a follower must not silently
+            inherit the leader's deadline in either direction.
 
     Returns:
         JPEG bytes if capture was successful, None otherwise
+    """
+    # A follower whose leader fails takes a turn of its own rather than
+    # inheriting a failure it never had a chance to avoid — by then the leader
+    # has finished, so there is no socket left to compete with. Bounded at two
+    # rounds: if the capture we joined AND its replacement both failed, a third
+    # connection won't help, and this caller has already spent its patience.
+    for _ in range(2):
+        leader = _inflight_captures.get(ip_address)
+        if leader is None or leader.done():
+            break
+        try:
+            frame = await asyncio.wait_for(asyncio.shield(leader), timeout=timeout)
+        except TimeoutError:
+            # shield() keeps the capture running for whoever else is still
+            # waiting on it — giving up is this caller's decision alone.
+            logger.warning(
+                "Gave up waiting %ss on the in-flight camera capture for %s",
+                timeout,
+                ip_address,
+            )
+            return None
+        except asyncio.CancelledError:
+            # Distinguish "the capture I joined was cancelled" from "I was
+            # cancelled". Only the former is ours to recover from.
+            if not leader.cancelled():
+                raise
+            logger.info("In-flight camera capture for %s was cancelled; capturing our own", ip_address)
+            continue
+        if frame is not None:
+            logger.info(
+                "Reusing in-flight camera capture for %s: %s bytes (no second connection opened)",
+                ip_address,
+                len(frame),
+            )
+            return frame
+        logger.info("In-flight camera capture for %s failed; capturing our own", ip_address)
+    else:
+        return None
+
+    task = asyncio.create_task(_capture_camera_frame_bytes_uncoalesced(ip_address, access_code, model, timeout))
+    _inflight_captures[ip_address] = task
+    task.add_done_callback(functools.partial(_discard_inflight_capture, ip_address))
+    # No wait_for here: this caller IS the capture, and the implementation
+    # already enforces `timeout` internally where it can also kill the ffmpeg
+    # process. A second deadline on top would abandon the subprocess instead.
+    # shield() so that a cancelled leader (a client navigating away mid-
+    # snapshot is routine) doesn't take the capture down with it — the
+    # followers already waiting on it still get their frame.
+    return await asyncio.shield(task)
+
+
+async def _capture_camera_frame_bytes_uncoalesced(
+    ip_address: str,
+    access_code: str,
+    model: str | None,
+    timeout: int = 15,
+) -> bytes | None:
+    """Open a connection and capture one frame. See capture_camera_frame_bytes.
+
+    Callers want that wrapper, not this: it opens a socket unconditionally,
+    which is the collision #2705 is about.
     """
     # Chamber image models: A1/P1 - returns bytes directly
     if is_chamber_image_model(model):
         logger.info("Capturing camera frame bytes from %s using chamber image protocol (model: %s)", ip_address, model)
         return await read_chamber_image_frame(ip_address, access_code, timeout=float(timeout))
 
+    started = time.monotonic()
+    frame = await _capture_rtsp_frame_bytes(ip_address, access_code, model, timeout)
+    if frame is None and supports_preview_frame(model):
+        frame = await _capture_fallback_frame_bytes(ip_address, access_code, timeout - (time.monotonic() - started))
+    return frame
+
+
+# A printer that refused the port 6000 preview (it does while printing) is not
+# asked again for this long; frames come from the cloud camera meanwhile.
+PREVIEW_RETRY_AFTER_S = 60
+_preview_refused_until: dict[str, float] = {}
+
+
+async def _capture_fallback_frame_bytes(ip_address: str, access_code: str, budget: float) -> bytes | None:
+    """A frame for an RTSP model whose port 322 gave nothing (LAN Only Liveview off).
+
+    In order: the cloud camera stream when one is already running for the
+    printer, the port 6000 preview image (as the slicers show when no live view
+    runs), then the cloud camera, which starts a stream for later requests.
+    """
+    from backend.app.services import camera_cloud
+
+    frame = camera_cloud.running_frame(ip_address)
+    if frame:
+        logger.info("Using the cloud camera frame for %s: %s bytes", ip_address, len(frame))
+        return frame
+
+    started = time.monotonic()
+    if time.monotonic() >= _preview_refused_until.get(ip_address, 0.0):
+        logger.info("No RTSP frame from %s; trying the preview image on port %s", ip_address, PREVIEW_PORT)
+        frame = await read_preview_frame(ip_address, access_code, timeout=float(min(budget, 10)))
+        if frame:
+            _preview_refused_until.pop(ip_address, None)
+            logger.info("Successfully captured preview frame bytes: %s bytes", len(frame))
+            return frame
+        _preview_refused_until[ip_address] = time.monotonic() + PREVIEW_RETRY_AFTER_S
+
+    frame = await camera_cloud.read_cloud_frame(ip_address, timeout=max(3.0, budget - (time.monotonic() - started)))
+    if frame:
+        logger.info("Successfully captured cloud camera frame bytes: %s bytes", len(frame))
+    return frame
+
+
+async def _capture_rtsp_frame_bytes(
+    ip_address: str,
+    access_code: str,
+    model: str | None,
+    timeout: int = 15,
+) -> bytes | None:
+    """One frame from the printer's RTSPS stream (port 322) through ffmpeg."""
     # RTSP models: X1/H2/P2 - use ffmpeg piping to stdout
     # TLS proxy avoids GnuTLS compatibility issues with some printer firmwares
     port = get_camera_port(model)
@@ -560,14 +988,14 @@ async def capture_camera_frame_bytes(
 
     ffmpeg = get_ffmpeg_path()
     if not ffmpeg:
-        proxy_server.close()
-        await proxy_server.wait_closed()
+        await close_tls_proxy(proxy_server)
         logger.error("ffmpeg not found for camera frame capture")
         return None
 
     cmd = [
         ffmpeg,
         "-y",
+        *FFMPEG_RTSP_LOGLEVEL,
         "-rtsp_transport",
         "tcp",
         "-rtsp_flags",
@@ -597,19 +1025,27 @@ async def capture_camera_frame_bytes(
 
         _active_capture_pids.add(process.pid)
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+            # The printer's answers reach ffmpeg through the proxy unchanged,
+            # so a redirect is refused here as for an external camera.
+            async with asyncio.timeout(timeout):
+                state, log = await read_ffmpeg_log_until_open(process)
+                stdout, stderr = await process.communicate()
         except TimeoutError:
-            process.kill()
-            await process.wait()
             logger.error("Camera frame bytes capture timed out after %ss", timeout)
             return None
+        stderr = log + stderr
 
-        if process.returncode == 0 and stdout and len(stdout) >= 100:
+        if state == "redirected":
+            return None
+        if state == "open" and process.returncode == 0 and stdout and len(stdout) >= 100:
             logger.info("Successfully captured camera frame bytes: %s bytes", len(stdout))
             return stdout
         else:
-            stderr_text = stderr.decode() if stderr else "Unknown error"
-            logger.error("ffmpeg frame bytes capture failed (code %s): %s", process.returncode, stderr_text[:200])
+            # The summariser drops ffmpeg's banner and masks the access code
+            # the RTSP input URL carries; without it this line was 200
+            # characters of build configuration (#2968).
+            stderr_text = summarize_ffmpeg_stderr(stderr) or NO_FFMPEG_OUTPUT
+            logger.error("ffmpeg frame bytes capture failed (code %s): %s", process.returncode, stderr_text)
             return None
 
     except FileNotFoundError:
@@ -619,10 +1055,11 @@ async def capture_camera_frame_bytes(
         logger.exception("Camera frame bytes capture failed: %s", e)
         return None
     finally:
+        # Killed however the capture ends, not only on its deadline (#3292).
+        await reap_ffmpeg(process)
         if process is not None:
             _active_capture_pids.discard(process.pid)
-        proxy_server.close()
-        await proxy_server.wait_closed()
+        await close_tls_proxy(proxy_server)
 
 
 async def extract_video_last_frame(video_path: Path, output_path: Path) -> bool:
@@ -682,25 +1119,81 @@ async def extract_video_last_frame(video_path: Path, output_path: Path) -> bool:
             logger.warning(
                 "ffmpeg failed extracting last frame from %s: %s",
                 video_path,
-                stderr.decode(errors="replace")[:500],
+                summarize_ffmpeg_stderr(stderr) or NO_FFMPEG_OUTPUT,
             )
             return False
         if not output_path.exists() or output_path.stat().st_size == 0:
             logger.warning("ffmpeg produced no output for %s", video_path)
             return False
         return True
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("ffmpeg timed out extracting last frame from %s", video_path)
-        if process is not None:
-            try:
-                process.kill()
-                await process.wait()
-            except ProcessLookupError:
-                pass  # Already exited
         return False
     except OSError as e:
         logger.warning("ffmpeg subprocess error for %s: %s", video_path, e)
         return False
+    finally:
+        # Killed however this ends, not only on its deadline (#3292).
+        await reap_ffmpeg(process)
+
+
+def apply_camera_rotation(image_data: bytes, rotation: int, logger: logging.Logger) -> bytes:
+    """Apply a camera_rotation value (degrees clockwise) to a captured JPEG.
+
+    Shared by every capture path that saves a still image (notification
+    snapshots, finish photos, layer-timelapse frames) - previously only
+    wired into the notification-snapshot path, which left finish photos
+    and timelapse videos upside-down whenever camera_rotation was set.
+
+    Returns *image_data* itself (identity, not a copy) when there is nothing
+    to do or the rotate fails; callers that write to disk use that to skip a
+    pointless rewrite.
+    """
+    if not rotation:
+        return image_data
+
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        img = Image.open(BytesIO(image_data))
+        # PIL rotate is counter-clockwise, so negate for clockwise rotation
+        img = img.rotate(-rotation, expand=True)
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=90)
+        rotated = buf.getvalue()
+        # Debug, not info: layer-timelapse calls this once per layer, so a tall
+        # print would otherwise put hundreds of lines in the log for something
+        # the surrounding capture already reports at debug level.
+        logger.debug("Applied %d° camera rotation: %s → %s bytes", rotation, len(image_data), len(rotated))
+        return rotated
+    except Exception as e:
+        logger.warning("Failed to apply camera rotation: %s", e)
+        return image_data
+
+
+async def apply_camera_rotation_to_file(path: Path, rotation: int, logger: logging.Logger) -> None:
+    """Rotate a JPEG that has already been written to disk, in place.
+
+    Two finish-photo sources never hold the frame as bytes - ``ffmpeg`` writes
+    the file for them, and they return only a filename - so they can't use
+    ``apply_camera_rotation`` directly. Best-effort: any failure leaves the
+    unrotated file in place, which is what the caller had before.
+    """
+    if not rotation:
+        return
+
+    try:
+        data = await asyncio.to_thread(path.read_bytes)
+        rotated = await asyncio.to_thread(apply_camera_rotation, data, rotation, logger)
+        if rotated is data:
+            # Nothing was done (the rotate failed and returned its input) -
+            # rewriting the same bytes would only risk truncating a good file.
+            return
+        await asyncio.to_thread(path.write_bytes, rotated)
+    except Exception as e:
+        logger.warning("Failed to rotate %s in place: %s", path.name, e)
 
 
 async def capture_finish_photo(
@@ -709,6 +1202,7 @@ async def capture_finish_photo(
     access_code: str,
     model: str | None,
     archive_dir: Path,
+    rotation: int = 0,
 ) -> str | None:
     """Capture a finish photo and save it to the archive's photos folder.
 
@@ -718,6 +1212,9 @@ async def capture_finish_photo(
         access_code: Printer access code
         model: Printer model
         archive_dir: Directory of the archive (where the 3MF is stored)
+        rotation: Printer's configured camera_rotation (degrees clockwise).
+            ffmpeg writes the file directly here, so the rotation is applied
+            to it afterwards rather than to bytes in hand.
 
     Returns:
         Filename of the captured photo, or None if capture failed
@@ -742,6 +1239,7 @@ async def capture_finish_photo(
     )
 
     if success:
+        await apply_camera_rotation_to_file(output_path, rotation, logger)
         logger.info("Finish photo saved: %s", filename)
         return filename
     else:
