@@ -554,6 +554,11 @@ async def read_chamber_image_frame(
 # Seen on hub hardware: an idle H2D answers in ~0.3 s with 1680x1080; an H2C in
 # the middle of a print refuses with result 27.
 PREVIEW_PORT = 6000
+# How long the printer may take to start sending the preview image once asked for it.
+PREVIEW_FIRST_REPLY_S = 3.0
+# A printer that took the login but sent no image is not asked again for this long (it does not serve one).
+PREVIEW_SILENT_RETRY_AFTER_S = 600
+_preview_silent: set[str] = set()
 PREVIEW_MEM_PATH = "mem:/26"
 _PREVIEW_MAGIC_LOGIN = 0x0101013F
 _PREVIEW_MAGIC_CTRL = 0x0102013F
@@ -564,6 +569,10 @@ _PREVIEW_RESULT_OK = 0
 _PREVIEW_RESULT_CONTINUE = 1
 _PREVIEW_MAX_FRAME = 1_000_000
 _PREVIEW_MAX_IMAGE = 10_000_000
+
+
+class PreviewSilent(Exception):
+    """The printer took the login but sent no preview image (an H2C does this)."""
 
 
 class PreviewRefused(Exception):
@@ -634,8 +643,18 @@ async def _read_preview_image(reader: asyncio.StreamReader, writer: asyncio.Stre
     await writer.drain()
 
     image = bytearray()
+    first = True
     while True:
-        reply, binary = await _read_preview_reply(reader)
+        if first:
+            # A printer that serves the image starts within about a second; one that does not (an H2C) never
+            # answers, and waiting out the whole timeout held up every first picture by ten seconds.
+            try:
+                reply, binary = await asyncio.wait_for(_read_preview_reply(reader), PREVIEW_FIRST_REPLY_S)
+            except TimeoutError:
+                raise PreviewSilent() from None
+            first = False
+        else:
+            reply, binary = await _read_preview_reply(reader)
         if reply is None:
             raise ValueError("preview answer is not JSON")
         result = reply.get("result")
@@ -675,6 +694,16 @@ async def read_preview_frame(
             image = await _read_preview_image(reader, writer, access_code)
     except PreviewRefused as e:
         logger.warning("Camera preview: %s:%s refused the preview image (%s)", ip_address, PREVIEW_PORT, e)
+        return None
+    except PreviewSilent:
+        logger.warning(
+            "Camera preview: %s:%s took the login but sent no image within %ss; not asking again for %ss",
+            ip_address,
+            PREVIEW_PORT,
+            PREVIEW_FIRST_REPLY_S,
+            PREVIEW_SILENT_RETRY_AFTER_S,
+        )
+        _preview_silent.add(ip_address)
         return None
     except TimeoutError:
         logger.error("Camera preview: timeout after %ss from %s:%s", timeout, ip_address, PREVIEW_PORT)
@@ -943,6 +972,39 @@ PREVIEW_RETRY_AFTER_S = 60
 _preview_refused_until: dict[str, float] = {}
 
 
+async def preview_frame_if_allowed(ip_address: str, access_code: str, timeout: float = 10.0) -> bytes | None:
+    """The port 6000 preview image, unless the printer refused it within the last ``PREVIEW_RETRY_AFTER_S``."""
+    if time.monotonic() < _preview_refused_until.get(ip_address, 0.0):
+        return None
+    logger.info("No RTSP frame from %s; trying the preview image on port %s", ip_address, PREVIEW_PORT)
+    frame = await read_preview_frame(ip_address, access_code, timeout=timeout)
+    if frame:
+        _preview_refused_until.pop(ip_address, None)
+        logger.info("Successfully captured preview frame bytes: %s bytes", len(frame))
+        return frame
+    silent = ip_address in _preview_silent
+    _preview_silent.discard(ip_address)
+    _preview_refused_until[ip_address] = time.monotonic() + (
+        PREVIEW_SILENT_RETRY_AFTER_S if silent else PREVIEW_RETRY_AFTER_S
+    )
+    return None
+
+
+async def rtsp_port_open(ip_address: str, model: str | None, timeout: float = 2.0) -> bool:
+    """Whether the printer accepts a connection on its RTSP port (322); closed with LAN Only Liveview off."""
+    try:
+        async with asyncio.timeout(timeout):
+            _reader, writer = await asyncio.open_connection(ip_address, get_camera_port(model))
+    except (OSError, TimeoutError):
+        return False
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except (OSError, ssl.SSLError):
+        pass  # best-effort close
+    return True
+
+
 async def _capture_fallback_frame_bytes(ip_address: str, access_code: str, budget: float) -> bytes | None:
     """A frame for an RTSP model whose port 322 gave nothing (LAN Only Liveview off).
 
@@ -958,14 +1020,11 @@ async def _capture_fallback_frame_bytes(ip_address: str, access_code: str, budge
         return frame
 
     started = time.monotonic()
-    if time.monotonic() >= _preview_refused_until.get(ip_address, 0.0):
-        logger.info("No RTSP frame from %s; trying the preview image on port %s", ip_address, PREVIEW_PORT)
-        frame = await read_preview_frame(ip_address, access_code, timeout=float(min(budget, 10)))
-        if frame:
-            _preview_refused_until.pop(ip_address, None)
-            logger.info("Successfully captured preview frame bytes: %s bytes", len(frame))
-            return frame
-        _preview_refused_until[ip_address] = time.monotonic() + PREVIEW_RETRY_AFTER_S
+    frame = await preview_frame_if_allowed(ip_address, access_code, timeout=float(min(budget, 10)))
+    if frame:
+        # Each preview takes about two seconds; the cloud stream, once it runs, answers at once.
+        camera_cloud.start_cloud_stream(ip_address)
+        return frame
 
     frame = await camera_cloud.read_cloud_frame(ip_address, timeout=max(3.0, budget - (time.monotonic() - started)))
     if frame:

@@ -363,6 +363,7 @@ async def create_printer(
     if printer.connection_type != "bambu" and not printer.external_camera_url:
         try:
             stream = snap = None
+            camera_type = "mjpeg"
             if printer.connection_type == "klipper":
                 from backend.app.services.klipper import moonraker_files
 
@@ -373,6 +374,14 @@ async def create_printer(
                     cam = webcams[0]
                     stream = moonraker_files.absolutise_webcam_url(printer.ip_address, cam.get("stream_url"))
                     snap = moonraker_files.absolutise_webcam_url(printer.ip_address, cam.get("snapshot_url"))
+                else:
+                    # No webcam listed: some printers (the Snapmaker U1) keep
+                    # their own camera still in Moonraker's camera root instead.
+                    stream = await moonraker_files.get_monitor_snapshot_url(
+                        printer.ip_address, printer.moonraker_port or 7125
+                    )
+                    if stream:
+                        camera_type = "snapshot"
             elif printer.connection_type in ("octoprint", "prusalink"):
                 from backend.app.services.octoprint import octoprint_files
 
@@ -382,7 +391,7 @@ async def create_printer(
             if stream:
                 printer.external_camera_url = stream
                 printer.external_camera_snapshot_url = snap
-                printer.external_camera_type = "mjpeg"
+                printer.external_camera_type = camera_type
                 printer.external_camera_enabled = True
                 await db.commit()
                 await db.refresh(printer)

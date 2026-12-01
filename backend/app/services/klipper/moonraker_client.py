@@ -31,6 +31,7 @@ from backend.app.services.klipper.status_map import (
     KLIPPER_COMPLETION_STATUS,
     apply_status_objects,
 )
+from backend.app.services.klipper.toolhead_filament import ToolheadFilamentTracker
 from backend.app.services.material_slots import apply_units_to_state
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ class MoonrakerClient:
         on_print_running_observed: Callable[[dict], None] | None = None,
         on_layer_change: Callable[[int], None] | None = None,
         on_bed_temp_update: Callable[[float], None] | None = None,
+        on_filament_change: Callable[[list], None] | None = None,
     ):
         self.ip_address = ip_address
         self.port = port
@@ -106,6 +108,9 @@ class MoonrakerClient:
         self._on_print_running_observed = on_print_running_observed
         self._on_layer_change = on_layer_change
         self._on_bed_temp_update = on_bed_temp_update
+        # Per-toolhead filament (Snapmaker U1), sent to the Spoolman sync (OpenPrintHQ).
+        self._on_filament_change = on_filament_change
+        self._toolhead_filament = ToolheadFilamentTracker()
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
@@ -270,6 +275,12 @@ class MoonrakerClient:
         if self._chamber_object:
             objects[self._chamber_object] = None
         objects.update(self._materials.subscribe_objects())
+        objects.update(self._toolhead_filament.subscribe_objects())
+        if self._toolhead_filament.enabled:
+            # Which toolhead is active, so a job is charged to its spool.
+            fields = objects.get("toolhead")
+            if isinstance(fields, list) and "extruder" not in fields:
+                objects["toolhead"] = [*fields, "extruder"]
         return objects
 
     async def _resolve_chamber_object(self) -> None:
@@ -292,6 +303,10 @@ class MoonrakerClient:
             return
 
         self._materials.detect(names)
+        self._toolhead_filament.detect_objects(names)
+        self._toolhead_filament.reset()
+        if self._toolhead_filament.enabled:
+            logger.info("[%s] per-toolhead filament reported", self.serial_number)
         if self._materials.kind:
             logger.info("[%s] multi-material unit detected: %s", self.serial_number, self._materials.kind)
         if self._materials.kind == UNIT_QIDI_BOX:
@@ -379,6 +394,14 @@ class MoonrakerClient:
         raw_state = apply_status_objects(self.state, objects, self._chamber_object)
         if self._materials.update(objects):
             apply_units_to_state(self.state, self._materials.units())
+        toolhead_trays = self._toolhead_filament.update(objects)
+        if toolhead_trays is not None:
+            self.state.raw_data["toolhead_filament"] = toolhead_trays
+            if self._on_filament_change:
+                try:
+                    self._on_filament_change(toolhead_trays)
+                except Exception as exc:  # noqa: BLE001 - never break the status loop
+                    logger.warning("[%s] toolhead filament callback failed: %s", self.serial_number, exc)
         self._detect_transitions(raw_state)
         self._signal_layer_and_bed()
         self._emit_state_change()
@@ -396,6 +419,7 @@ class MoonrakerClient:
         }
 
         if raw_state == "printing" and (prev is None or prev not in ACTIVE_KLIPPER_STATES):
+            self._toolhead_filament.start_job()
             if self._on_print_start:
                 self._on_print_start(dict(data))
             if self._on_print_running_observed:
@@ -408,6 +432,8 @@ class MoonrakerClient:
             done["print_duration"] = self.state.raw_data.get("print_duration")
             done["filament_used_mm"] = self.state.raw_data.get("filament_used_mm")
             done["klipper_message"] = self.state.raw_data.get("klipper_message") or None
+            if self._toolhead_filament.enabled:
+                done["toolheads_used"] = self._toolhead_filament.job_toolheads()
             if self._on_print_complete:
                 self._on_print_complete(done)
 
