@@ -374,9 +374,9 @@ async def _preview_or_cloud(
         pending: set[asyncio.Task] = {preview, cloud}
         while pending:
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            if cloud in done and cloud.result() is not None:
-                frame, at = cloud.result()
-                return frame, at
+            got = cloud.result() if cloud in done else None
+            if got is not None:
+                return got
             if preview in done and preview.result():
                 return preview.result(), None
         return None, None
