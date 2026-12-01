@@ -238,7 +238,9 @@ async def test_read_cloud_frame_streams_for_the_printer_at_that_address(obn):
 @pytest.fixture
 def no_preview_memory():
     camera_service._preview_refused_until.clear()
-    yield
+    # Port 322 closed, as with LAN Only Liveview off; no connection is tried.
+    with patch.object(camera_service, "rtsp_port_open", AsyncMock(return_value=False)):
+        yield
     camera_service._preview_refused_until.clear()
 
 
