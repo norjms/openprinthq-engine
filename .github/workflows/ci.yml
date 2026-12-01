@@ -474,7 +474,8 @@ jobs:
         run: npm ci
 
       - name: Run tests
-        timeout-minutes: 10
+        # The suite takes 6 to 10 minutes on a hosted runner, so 10 cut it off.
+        timeout-minutes: 20
         working-directory: frontend
         run: npm run test:run
 
