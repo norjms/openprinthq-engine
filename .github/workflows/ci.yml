@@ -166,7 +166,8 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run tests (shard ${{ matrix.shard }}/4)
-        timeout-minutes: 15
+        # A shard runs 10 to 15 minutes now; 15 cut one off just after all its tests passed.
+        timeout-minutes: 30
         run: |
           cd backend
           # -v dropped: 5300+ "PASSED foo::bar" lines per worker eat 30-60s
