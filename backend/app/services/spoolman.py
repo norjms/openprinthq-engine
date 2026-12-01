@@ -8,7 +8,7 @@ import re
 import time
 import weakref
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -972,14 +972,15 @@ class SpoolmanClient:
         # color_name omitted: Spoolman has no such field on Filament (#1357);
         # the user's color_name lands in spool.extra.bambu_color_name via the
         # route after find_or_create_filament returns the new id.
+        # Only a non-standard diameter is sent; Spoolman defaults to 1.75 mm.
+        diameter_arg: dict[str, Any] = {} if same_diameter(diameter, _DEFAULT_DIAMETER) else {"diameter": diameter}
         filament = await self.create_filament(
             name=name,
             vendor_id=vendor_id,
             material=material,
             color_hex=color,
             weight=float(label_weight),
-            # Only a non-standard diameter is sent; Spoolman defaults to 1.75 mm.
-            **({} if same_diameter(diameter, _DEFAULT_DIAMETER) else {"diameter": diameter}),
+            **diameter_arg,
         )
         filament_id = filament.get("id")
         if not filament_id:
