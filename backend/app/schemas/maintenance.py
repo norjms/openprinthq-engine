@@ -4,6 +4,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
+
 
 # Maintenance Type schemas
 class MaintenanceTypeBase(BaseModel):
@@ -20,7 +22,8 @@ class MaintenanceTypeCreate(MaintenanceTypeBase):
     pass
 
 
-class MaintenanceTypeUpdate(BaseModel):
+class MaintenanceTypeUpdate(IgnoresNullForRequiredColumns):
+    __orm_table__ = "maintenance_types"
     name: str | None = None
     description: str | None = None
     default_interval_hours: float | None = Field(default=None, ge=1.0)
@@ -46,11 +49,8 @@ class PrinterMaintenanceBase(BaseModel):
     enabled: bool = True
 
 
-class PrinterMaintenanceCreate(PrinterMaintenanceBase):
-    pass
-
-
-class PrinterMaintenanceUpdate(BaseModel):
+class PrinterMaintenanceUpdate(IgnoresNullForRequiredColumns):
+    __orm_table__ = "printer_maintenance"
     custom_interval_hours: float | None = None
     custom_interval_type: str | None = Field(default=None, pattern="^(hours|days)$")
     enabled: bool | None = None
@@ -75,10 +75,6 @@ class PrinterMaintenanceResponse(BaseModel):
 # Maintenance History schemas
 class MaintenanceHistoryBase(BaseModel):
     notes: str | None = None
-
-
-class MaintenanceHistoryCreate(MaintenanceHistoryBase):
-    pass
 
 
 class MaintenanceHistoryResponse(MaintenanceHistoryBase):
@@ -127,16 +123,36 @@ class PrinterMaintenanceOverview(BaseModel):
     printer_name: str
     printer_model: str | None  # For model-specific documentation links
     total_print_hours: float
+    # "printer" when the hours are the printer's own count (Moonraker job
+    # history, Bambu per-hotend print time), "hub" when the hub counted them.
+    print_hours_source: str = "hub"
+    print_hours_reported_by: str | None = None  # moonraker | bambu_hotends
+    print_hours_reported_at: datetime | None = None
     maintenance_items: list[MaintenanceStatus]
     due_count: int
     warning_count: int
 
 
+# Generous: the endpoint took notes of any length before the maintenance log,
+# and automations (Home Assistant) post whole reports; this only bounds a row.
+MAINTENANCE_NOTES_MAX_LENGTH = 10000
+
+
 class PerformMaintenanceRequest(BaseModel):
     """Request to mark maintenance as performed."""
 
-    notes: str | None = None
+    # The optional comment logged with the reset.
+    notes: str | None = Field(default=None, max_length=MAINTENANCE_NOTES_MAX_LENGTH)
     performed_by: str | None = Field(default=None, max_length=100)  # defaults to the signed-in user
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def _trim_notes(cls, value: object) -> object:
+        """Trimmed before the length check, so surrounding whitespace never
+        counts against the limit; blank is no comment."""
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
 
 # Free-form maintenance log: work that has no schedule.
@@ -176,7 +192,7 @@ class MaintenanceLogCreate(BaseModel):
         return v
 
 
-class MaintenanceLogEntry(BaseModel):
+class MaintenanceWorkLogEntry(BaseModel):
     """One row of a printer's maintenance history, scheduled or free-form."""
 
     id: int
@@ -190,3 +206,26 @@ class MaintenanceLogEntry(BaseModel):
     performed_by: str | None = None
     performed_at: datetime
     hours_at_maintenance: float = 0.0
+
+
+class MaintenanceLogEntryResponse(BaseModel):
+    """One reset in a printer's maintenance log."""
+
+    id: int
+    printer_id: int | None  # None once the printer is deleted
+    printer_name: str
+    maintenance_type_id: int | None  # None once the custom task is deleted
+    maintenance_type_name: str
+    hours_at_maintenance: float
+    notes: str | None
+    performed_by_id: int | None
+    performed_by_username: str | None  # None when authentication was off
+    performed_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class MaintenanceLogPage(BaseModel):
+    items: list[MaintenanceLogEntryResponse]
+    total: int

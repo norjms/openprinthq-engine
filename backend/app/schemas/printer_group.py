@@ -4,6 +4,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
+
 
 class PrinterGroupCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
@@ -21,7 +23,9 @@ class PrinterGroupCreate(BaseModel):
         return stripped
 
 
-class PrinterGroupUpdate(BaseModel):
+class PrinterGroupUpdate(IgnoresNullForRequiredColumns):
+    __orm_table__ = "printer_groups"
+
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=255)
     color: str | None = Field(default=None, max_length=20)

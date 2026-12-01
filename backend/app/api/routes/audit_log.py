@@ -41,7 +41,7 @@ async def audit_log(
     since: datetime | None = None,
     before_id: int | None = None,
     limit: int = Query(100, ge=1, le=1000),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePermissionIfAuthEnabled(Permission.SETTINGS_READ),
 ):
     """Newest first. Page with ``before_id`` (the last id of the previous page)."""

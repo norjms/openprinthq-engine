@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.services.location_service import normalize_location_name
 from backend.app.utils.location_codes import is_location_code, normalize_location_code
 
@@ -41,10 +42,11 @@ class LocationCreate(BaseModel):
         return _validate_code(v)
 
 
-class LocationUpdate(BaseModel):
+class LocationUpdate(IgnoresNullForRequiredColumns):
     """Partial update. Only fields present in the request body are applied, so
     ``{"parent_id": null}`` clears the parent while omitting it leaves it."""
 
+    __orm_table__ = "locations"
     name: str | None = Field(default=None, min_length=1, max_length=255)
     identifier: str | None = Field(default=None, max_length=100)
     kind: LocationKind | None = None

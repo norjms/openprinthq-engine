@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -128,8 +127,12 @@ async def _charge_internal(
         return None
 
     grams = round(length_to_grams(length_mm, density_for(spool.material)), 2)
-    spool.weight_used = float(spool.weight_used or 0) + grams
-    spool.last_used = datetime.now(timezone.utc)
+    # Added in SQL, as a Bambu print's usage is (usage_tracker._charge_spool),
+    # so a weight set by hand or on the scale meanwhile is not overwritten.
+    from backend.app.services.usage_tracker import _charge_spool
+
+    if not await _charge_spool(db, spool, grams):
+        return None
     label = float(spool.label_weight or 0)
     cost = round(grams / 1000.0 * spool.cost_per_kg, 4) if spool.cost_per_kg is not None else None
     db.add(

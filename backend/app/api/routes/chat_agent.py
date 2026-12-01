@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.api.routes._url_safety import assert_safe_lan_service_url
 from backend.app.core.auth import RequirePermissionIfAuthEnabled, is_auth_enabled
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
@@ -111,7 +112,7 @@ async def _config_out(db: AsyncSession) -> ChatAgentConfigOut:
 @router.get("/config", response_model=ChatAgentConfigOut)
 async def get_chat_agent_config(
     _=RequirePermissionIfAuthEnabled(Permission.SETTINGS_READ),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Chat agent settings. Token values are never returned, only whether each is set."""
     return await _config_out(db)
@@ -121,9 +122,16 @@ async def get_chat_agent_config(
 async def update_chat_agent_config(
     body: ChatAgentConfigUpdate,
     _=RequirePermissionIfAuthEnabled(Permission.SETTINGS_UPDATE),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Save chat agent settings and restart the Slack / Discord connections to match."""
+    # The language model may run on this host or the LAN (Ollama and the like),
+    # so it gets the LAN-service SSRF guard, as Spoolman and Home Assistant do.
+    if body.llm_base_url and body.llm_base_url.strip():
+        try:
+            assert_safe_lan_service_url(body.llm_base_url.strip(), label="Language model URL")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     await save_config(db, body.model_dump(exclude_unset=True))
     await chat_agent_manager.apply(await load_config(db))
     return await _config_out(db)
@@ -157,7 +165,7 @@ def _link_out(link: ChatIdentityLink, usernames: dict[int, str]) -> ChatLinkOut:
 async def list_chat_links(
     all_users: bool = Query(False, alias="all"),
     user: User | None = RequirePermissionIfAuthEnabled(),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Chat accounts linked to your engine account; ``all=true`` lists everyone's (users:read)."""
     me, _admin = await _caller(user, db)
@@ -179,7 +187,7 @@ async def list_chat_links(
 async def delete_chat_link(
     link_id: int,
     user: User | None = RequirePermissionIfAuthEnabled(),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Unlink a chat account. Your own, or anyone's with users:update."""
     me, admin = await _caller(user, db)
@@ -195,7 +203,7 @@ async def delete_chat_link(
 async def create_chat_link_code(
     body: LinkCodeRequest,
     user: User | None = RequirePermissionIfAuthEnabled(),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """A single-use code (10 minutes) to send to the bot: ``link <code>``."""
     me, admin = await _caller(user, db)

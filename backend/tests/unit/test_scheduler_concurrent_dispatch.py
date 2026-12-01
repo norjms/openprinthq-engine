@@ -53,7 +53,6 @@ from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
 from backend.app.services.print_scheduler import PrintScheduler
-from backend.tests._testdb import make_test_engine
 
 UPLOAD_SECONDS = 0.15
 
@@ -62,36 +61,34 @@ UPLOAD_SECONDS = 0.15
 _BATCH_DEADLINE_SECONDS = 5.0
 
 
-def _farm_engine(tmp_path):
-    """The database for one concurrency test.
+def _test_engine(tmp_path):
+    """An engine that gives every session its own connection.
 
-    The scheduler's pool workers each open their own session and commit while
-    the others are mid-transaction. On in-memory SQLite every session shares the
-    one connection the pool holds, so one worker's commit or rollback lands in
-    another's transaction and the test fails at random ("Could not refresh
-    instance", items left pending, or "cannot commit transaction - SQL
-    statements in progress"). A file database with a connection per session
-    gives each worker its own transaction, as production has. On PostgreSQL
-    (TEST_DATABASE_URL) make_test_engine already does that.
+    ``sqlite+aiosqlite:///:memory:`` is the obvious choice here and it is wrong:
+    SQLAlchemy backs an in-memory SQLite with a ``StaticPool`` -- one DBAPI
+    connection handed to every session, with nothing keeping them apart. That was
+    harmless while ``check_queue`` awaited its uploads inline, because only one
+    session was ever live. Under the pool model (#2602) the uploads run as
+    concurrent tasks with a session each, so their transactions interleave on that
+    single connection: a sibling session's ``close()`` rolls back another's
+    flushed-but-uncommitted UPDATE -- rows read back ``pending`` although the log
+    says ``Status set to 'printing'`` -- and a ``commit()`` landing while another
+    session still holds a cursor raises "cannot commit transaction - SQL
+    statements in progress". It failed on CI and passed locally purely on core
+    count and interpreter version.
 
-    The SQLite file takes the app's own connect listener rather than a copy of
-    it, so it is opened exactly as the running system opens one: WAL instead of
-    a whole-file DELETE journal, ``synchronous = NORMAL`` and a 15 s busy
-    timeout. Default SQLite settings would make a dispatch's preamble cost more
-    than the upload it precedes, so fewer uploads would overlap.
+    A file gets ``AsyncAdaptedQueuePool`` and a connection per session, which is
+    what the app runs with in production (``_resolve_pool_kwargs`` in
+    ``backend/app/core/database.py``: pool_size 20, max_overflow 200).
+
+    It also takes the app's own connect listener rather than a copy of it, so the
+    file is opened exactly as the running system opens one: WAL instead of a
+    whole-file DELETE journal, ``synchronous = NORMAL`` instead of an fsync per
+    commit, and a 15 s busy timeout. Default SQLite settings would make a
+    dispatch's preamble cost more than the upload it precedes, which is the
+    difference between six uploads overlapping and four.
     """
-    from backend.tests._testdb import POSTGRES
-
-    if POSTGRES:
-        return make_test_engine(echo=False)
-    from sqlalchemy.pool import NullPool
-
-    engine = create_async_engine(
-        f"sqlite+aiosqlite:///{tmp_path / 'farm.db'}",
-        echo=False,
-        poolclass=NullPool,
-        connect_args={"timeout": 30},
-    )
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}", echo=False)
     event.listen(engine.sync_engine, "connect", _set_sqlite_pragmas)
     return engine
 
@@ -99,7 +96,7 @@ def _farm_engine(tmp_path):
 @pytest.fixture
 async def farm(tmp_path):
     """Build a farm of N printers, each with one pending queue item."""
-    engine = _farm_engine(tmp_path)
+    engine = _test_engine(tmp_path)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -650,7 +647,7 @@ class TestSharedLibraryRow:
 
         Nothing here mutates the library row, so all four must upload at once.
         """
-        engine = _farm_engine(tmp_path)
+        engine = _test_engine(tmp_path)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         session_maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -672,7 +669,7 @@ class TestSharedLibraryRow:
         Each of these deletes the library row and unlinks the 3MF when done.
         Exactly one may go per pass; the rest stay pending for a later one.
         """
-        engine = _farm_engine(tmp_path)
+        engine = _test_engine(tmp_path)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         session_maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -704,7 +701,7 @@ async def test_library_print_without_a_parseable_print_time_does_not_crash(tmp_p
     dispatch. Two printers here: if the first one's dispatch blows up, the second
     must still go out.
     """
-    engine = _farm_engine(tmp_path)
+    engine = _test_engine(tmp_path)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -715,14 +712,16 @@ async def test_library_print_without_a_parseable_print_time_does_not_crash(tmp_p
         async with session_maker() as db:
             db.add(Settings(key="queue_max_concurrent_uploads", value="2"))
             for n in range(2):
-                # A sliced .gcode.3mf with no print time in it (a raw .gcode never reaches a Bambu
-                # printer: the trunk's guard rejects it before dispatch).
+                # OPHQ: a .gcode.3mf the parser can't read, not a plain .gcode.
+                # The fork refuses raw .gcode on Bambu printers before upload
+                # (#1401, test_scheduler_bambu_raw_gcode_guard.py), so a plain
+                # .gcode never reaches the print-time code this test covers.
                 src = base_dir / "library" / f"job-{n}.gcode.3mf"
                 src.write_bytes(b"G28\n")
                 lib = LibraryFile(
                     filename=f"job-{n}.gcode.3mf",
                     file_path=str(src),
-                    file_type="gcode.3mf",
+                    file_type="3mf",
                     file_size=src.stat().st_size,
                 )
                 db.add(lib)

@@ -1,0 +1,119 @@
+"""Tests for the Add printer connection check (OpenPrintHQ, 2026-11-30).
+
+The case behind it: a Snapmaker U1 runs Klipper (Moonraker on 7125 and behind
+nginx on 80) but was saved as a Snapmaker 2.0 on :8080, a closed port, and never
+connected. The probe must say the chosen transport doesn't answer and suggest
+Klipper on 7125.
+"""
+
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+
+from backend.app.services import printer_probe
+
+U1_INFO = {"result": {"klippy_connected": True, "klippy_state": "ready", "moonraker_version": "v0.9"}}
+
+
+def _port(request: httpx.Request) -> int:
+    # httpx reports None for a scheme's default port.
+    return request.url.port or 80
+
+
+def _u1_handler(request: httpx.Request) -> httpx.Response:
+    port = _port(request)
+    path = request.url.path
+    if port == 8080:
+        raise httpx.ConnectError("refused", request=request)
+    if path == "/server/info" and port in (7125, 80):
+        return httpx.Response(200, json=U1_INFO)
+    if path == "/api/version" and port == 80:
+        # Moonraker's OctoPrint-compat answer must not read as OctoPrint.
+        return httpx.Response(200, json={"server": "1.1.1", "api": "0.1", "text": "OctoPrint (Moonraker v0.9)"})
+    return httpx.Response(404, json={"error": {"code": 404, "message": "Not Found"}})
+
+
+def _refuse_all(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("refused", request=request)
+
+
+async def _probe(handler, *args, tcp_open=False):
+    real = httpx.AsyncClient
+
+    def client(**kw):
+        kw.pop("follow_redirects", None)
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    with (
+        patch.object(printer_probe.httpx, "AsyncClient", side_effect=client),
+        patch.object(printer_probe, "_tcp_open", AsyncMock(return_value=tcp_open)),
+    ):
+        return await printer_probe.probe_printer(*args)
+
+
+@pytest.mark.asyncio
+async def test_u1_saved_as_snapmaker_suggests_klipper_7125():
+    r = await _probe(_u1_handler, "192.168.1.58", "snapmaker", 8080)
+    assert r["ok"] is False
+    assert r["suggestions"] == [{"connection_type": "klipper", "port": 7125, "label": "Klipper (Moonraker)"}]
+
+
+@pytest.mark.asyncio
+async def test_u1_as_klipper_is_ok():
+    r = await _probe(_u1_handler, "192.168.1.58", "klipper", 7125)
+    assert r["ok"] is True
+    assert r["suggestions"] == []
+
+
+@pytest.mark.asyncio
+async def test_moonraker_behind_nginx_on_80_is_ok():
+    r = await _probe(_u1_handler, "192.168.1.58", "klipper", 80)
+    assert r["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_nothing_answers_gives_no_suggestions():
+    r = await _probe(_refuse_all, "192.168.1.250", "klipper", 7125)
+    assert r == {
+        "ok": False,
+        "connection_type": "klipper",
+        "port": 7125,
+        "label": "Klipper (Moonraker)",
+        "suggestions": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_snapmaker_2_api_is_recognised():
+    def handler(request):
+        if _port(request) == 8080 and request.url.path == "/api/v1/status":
+            return httpx.Response(401, json={"msg": "Unauthorized"})
+        raise httpx.ConnectError("refused", request=request)
+
+    r = await _probe(handler, "192.168.1.70", "snapmaker", 8080)
+    assert r["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_prusalink_digest_and_octoprint_403_are_told_apart():
+    def prusa(request):
+        if _port(request) == 80 and request.url.path == "/api/version":
+            return httpx.Response(401, headers={"WWW-Authenticate": 'Digest realm="Printer API"'}, text="")
+        raise httpx.ConnectError("refused", request=request)
+
+    r = await _probe(prusa, "192.168.1.37", "octoprint", 80)
+    assert r["ok"] is False
+    assert [s["connection_type"] for s in r["suggestions"]] == ["prusalink"]
+
+
+@pytest.mark.asyncio
+async def test_tcp_transports_use_a_port_check():
+    r = await _probe(_refuse_all, "192.168.1.80", "flashforge", 8899, tcp_open=True)
+    assert r["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_unknown_transport_is_not_probed():
+    r = await _probe(_u1_handler, "192.168.1.58", "bambu", None)
+    assert r["ok"] is False and r["suggestions"] == []

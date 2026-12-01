@@ -517,7 +517,7 @@ class TestLocations:
         spool = await spool_factory()
         captured = {}
 
-        def _fake_render(template, data_list, monochrome=False):
+        def _fake_render(template, data_list, monochrome=False, **_kwargs):
             captured["data"] = data_list
             return b"%PDF-1.4 fake"
 
