@@ -14,11 +14,13 @@ fork), shipped in the image under ``OPHQ_OBN_HOME``:
   and mints the camera URL for one printer.
 - ``tutk_probe --dump -`` opens that URL through OBN's ``libBambuSource`` and
   streams the H.264 samples to stdout.
-- ffmpeg decodes only the key frames into JPEGs, which this module keeps as the
-  printer's latest frame.
+- ffmpeg decodes the video into JPEGs, at most ``CLOUD_FPS`` a second (key
+  frames only when that is 0), which this module keeps as the printer's latest
+  frame. The live view streams them as MJPEG (``next_cloud_frame``).
 
 A stream starts on the first frame request and stops after ``IDLE_STOP_S``
-without one, so the Cameras page keeps it warm while someone looks at it. The
+without one, so the Cameras page keeps it warm while someone looks at it, and
+for five minutes after, so going back to it does not wait for a new stream. The
 token and the minted URL never reach a log or argv: the token goes to the
 plugin in a 0600 file that is deleted straight after the mint, and the URL goes
 to ``tutk_probe`` on stdin.
@@ -44,7 +46,16 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data")) / "obn-camera"
 MINT_TIMEOUT_S = 45
 FIRST_FRAME_TIMEOUT_S = 30
 FRAME_MAX_AGE_S = 20
-IDLE_STOP_S = 90
+# Five minutes: a new stream takes several seconds (the URL mint, then the TUTK session), so stepping away from the
+# Cameras page and back finds the stream still running. A running stream costs one ffmpeg decode at CLOUD_FPS.
+IDLE_STOP_S = 300
+# Pictures a second decoded from the cloud video. Key frames alone came about one a second, which is what made
+# the live view look like a slide show; 10 is smooth and costs little on an x86 hub. 0 keeps key frames only,
+# for a small arm64 board.
+try:
+    CLOUD_FPS = max(0, min(30, int(os.environ.get("OPHQ_CLOUD_CAMERA_FPS", "10"))))
+except ValueError:
+    CLOUD_FPS = 10
 FAIL_COOLDOWN_S = 60
 _MAX_JPEG = 8_000_000
 
@@ -117,10 +128,10 @@ async def mint_camera_url(serial: str, token: str, region: str, timeout: float =
             "--country",
             _country(region),
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
         )
         try:
-            out, _err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            out = await asyncio.wait_for(_read_until_url(proc, url_file), timeout=timeout)
         except TimeoutError:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
@@ -142,6 +153,40 @@ async def mint_camera_url(serial: str, token: str, region: str, timeout: float =
         shutil.rmtree(work, ignore_errors=True)
 
 
+_reapers: set[asyncio.Task] = set()
+
+
+async def _read_until_url(proc: asyncio.subprocess.Process, url_file: Path) -> bytes:
+    """plugin_runner's output up to its event that the URL file is written, or to its exit.
+
+    The runner keeps its agent up for a while after that before it exits; the URL is ready, so the camera starts at
+    once and the runner is reaped in the background.
+    """
+    assert proc.stdout is not None
+    out = bytearray()
+    while True:
+        line = await proc.stdout.readline()
+        if not line:
+            break
+        out.extend(line)
+        if b'"camera_url_out"' in line and url_file.exists() and url_file.stat().st_size > 0:
+            task = asyncio.create_task(_reap(proc))
+            _reapers.add(task)
+            task.add_done_callback(_reapers.discard)
+            return bytes(out)
+    await proc.wait()
+    return bytes(out)
+
+
+async def _reap(proc: asyncio.subprocess.Process, timeout: float = 10.0) -> None:
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+
+
 def _summarise_runner_events(stdout: bytes) -> str:
     """The plugin_runner events worth logging: event names and return codes, never URLs or bodies."""
     keep = []
@@ -152,11 +197,57 @@ def _summarise_runner_events(stdout: bytes) -> str:
             continue
         if not isinstance(ev, dict):
             continue
-        name = ev.get("event") or ev.get("type")
-        if name in ("connect_server", "add_subscribe", "get_camera_url", "get_camera_url_no_callback", "fatal"):
-            detail = {k: ev[k] for k in ("rc", "server_ready", "callback", "wait_info", "attempts") if k in ev}
+        # plugin_runner names each event under "_kind".
+        name = ev.get("_kind") or ev.get("event") or ev.get("type")
+        if name in (
+            "connect_server",
+            "add_subscribe",
+            "cert_wait",
+            "get_camera_url",
+            "get_camera_url_no_callback",
+            "fatal",
+        ):
+            keys = ("rc", "server_ready", "callback", "wait_info", "attempts", "cert_installed", "ms")
+            detail = {k: ev[k] for k in keys if k in ev}
             keep.append(f"{name} {detail}" if detail else str(name))
     return "; ".join(keep[-6:]) or "no events"
+
+
+def ffmpeg_decode_args(fps: int) -> list[str]:
+    """ffmpeg's arguments after its name: raw H.264 on stdin to JPEGs on stdout.
+
+    With ``fps`` 0, key frames only (about one a second). Otherwise every frame is decoded and at most ``fps``
+    are kept, timed by when they arrive: the raw stream carries no timestamps of its own, and ffmpeg's default
+    of 25 a second would make the rate drift with the camera's real one. A small probe lets the first picture
+    out within a second instead of after 5 MB of video.
+    """
+    head = ["-hide_banner", "-loglevel", "error"]
+    out = ["-q:v", "5", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]
+    if fps <= 0:
+        return [*head, "-skip_frame", "nokey", "-f", "h264", "-i", "pipe:0", "-an", "-fps_mode", "passthrough", *out]
+    return [
+        *head,
+        "-fflags",
+        "nobuffer",
+        "-flags",
+        "low_delay",
+        "-probesize",
+        "500000",
+        "-analyzeduration",
+        "500000",
+        "-use_wallclock_as_timestamps",
+        "1",
+        "-f",
+        "h264",
+        "-i",
+        "pipe:0",
+        "-an",
+        "-vf",
+        f"fps={fps}",
+        "-fps_mode",
+        "passthrough",
+        *out,
+    ]
 
 
 def split_jpegs(buffer: bytearray) -> list[bytes]:
@@ -179,7 +270,7 @@ def split_jpegs(buffer: bytearray) -> list[bytes]:
 
 
 class CloudCameraStream:
-    """One printer's cloud video, decoded to its latest key-frame JPEG."""
+    """One printer's cloud video, decoded to its latest JPEG."""
 
     def __init__(self, serial: str) -> None:
         self.serial = serial
@@ -197,6 +288,14 @@ class CloudCameraStream:
     @property
     def running(self) -> bool:
         return self._reader is not None and not self._reader.done()
+
+    @property
+    def starting(self) -> bool:
+        return self._starter is not None and not self._starter.done()
+
+    @property
+    def cooling_down(self) -> bool:
+        return time.monotonic() < self._failed_until
 
     def fresh_frame(self) -> bytes | None:
         if self.latest and time.monotonic() - self.latest_at <= FRAME_MAX_AGE_S:
@@ -220,6 +319,22 @@ class CloudCameraStream:
         except TimeoutError:
             return None
         return self.fresh_frame()
+
+    async def next_frame(self, after: float, timeout: float) -> tuple[bytes, float] | None:
+        """The first frame newer than ``after`` (a ``latest_at``), or None when none comes within ``timeout``
+        or the stream is neither running nor starting. Keeps the stream from stopping as idle."""
+        self.last_used = time.monotonic()
+        if not (self.running or self.starting):
+            return None
+        try:
+            async with asyncio.timeout(timeout):
+                while not (self.latest and self.latest_at > after):
+                    self._new_frame.clear()
+                    await self._new_frame.wait()
+        except TimeoutError:
+            return None
+        self.last_used = time.monotonic()
+        return self.latest, self.latest_at
 
     async def _wait_for_frame(self) -> None:
         while not self.fresh_frame():
@@ -257,25 +372,7 @@ class CloudCameraStream:
                 )
                 self._ffmpeg = await asyncio.create_subprocess_exec(
                     "ffmpeg",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-skip_frame",
-                    "nokey",
-                    "-f",
-                    "h264",
-                    "-i",
-                    "pipe:0",
-                    "-an",
-                    "-fps_mode",
-                    "passthrough",
-                    "-q:v",
-                    "5",
-                    "-f",
-                    "image2pipe",
-                    "-c:v",
-                    "mjpeg",
-                    "pipe:1",
+                    *ffmpeg_decode_args(CLOUD_FPS),
                     stdin=read_fd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
@@ -411,6 +508,49 @@ async def read_cloud_frame(ip_address: str, timeout: float = 15.0) -> bytes | No
             await stream.stop()
         stream = _streams[ip_address] = CloudCameraStream(serial)
     return await stream.get_frame(creds[0], creds[1], timeout)
+
+
+# The background start of each printer's stream, by IP address, while it runs.
+_kicks: dict[str, asyncio.Task] = {}
+
+
+def start_cloud_stream(ip_address: str) -> None:
+    """Start the printer's cloud stream in the background, without waiting for it.
+
+    Called once a picture came another way (the port 6000 preview, about two seconds each), so the next ones
+    come from the running stream at once. Does nothing when the bundle is missing, the stream already runs or
+    starts, or it failed a moment ago; ``read_cloud_frame`` checks the Bambu sign-in.
+    """
+    if not cloud_camera_installed():
+        return
+    stream = _streams.get(ip_address)
+    if stream is not None and (stream.running or stream.starting or stream.cooling_down):
+        stream.last_used = time.monotonic()
+        return
+    kick = _kicks.get(ip_address)
+    if kick is not None and not kick.done():
+        return
+    task = asyncio.create_task(read_cloud_frame(ip_address, timeout=0.01))
+    _kicks[ip_address] = task
+    task.add_done_callback(lambda t, ip=ip_address: _kicks.pop(ip, None) if _kicks.get(ip) is t else None)
+
+
+def cloud_stream_pending(ip_address: str) -> bool:
+    """True while the printer's cloud stream is being set up or runs, so a frame may still come from it."""
+    stream = _streams.get(ip_address)
+    if stream is not None and (stream.running or stream.starting):
+        return True
+    kick = _kicks.get(ip_address)
+    return kick is not None and not kick.done()
+
+
+async def next_cloud_frame(ip_address: str, after: float, timeout: float) -> tuple[bytes, float] | None:
+    """The printer's next cloud frame newer than ``after``, with its time, or None when no stream runs or
+    starts for it or nothing comes within ``timeout``."""
+    stream = _streams.get(ip_address)
+    if stream is None:
+        return None
+    return await stream.next_frame(after, timeout)
 
 
 async def stop_all() -> None:

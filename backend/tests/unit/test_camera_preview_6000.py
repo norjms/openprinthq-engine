@@ -128,6 +128,25 @@ async def test_preview_frame_refused_while_printing_returns_none(plain_tcp):
         assert await _fetch(fake) is None
 
 
+async def test_preview_that_never_starts_sending_gives_up_quickly_and_is_left_alone_for_a_while(plain_tcp):
+    # An H2C takes the login and the setup but never answers the download request.
+    camera_service._preview_refused_until.clear()
+    camera_service._preview_silent.clear()
+    async with _FakePrinter([]) as fake:
+        with (
+            patch.object(camera_service, "PREVIEW_FIRST_REPLY_S", 0.2),
+            patch.object(camera_service, "PREVIEW_PORT", fake.port),
+        ):
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            assert await camera_service.preview_frame_if_allowed("127.0.0.1", "12345678", timeout=5) is None
+            assert loop.time() - started < 2
+    left = camera_service._preview_refused_until["127.0.0.1"] - loop.time()
+    assert left > camera_service.PREVIEW_RETRY_AFTER_S  # the long back-off, not the one after a refusal
+    assert "127.0.0.1" not in camera_service._preview_silent
+    camera_service._preview_refused_until.clear()
+
+
 async def test_preview_frame_md5_mismatch_returns_none(plain_tcp):
     async with _FakePrinter(_download_frames(JPEG, md5="0" * 32)) as fake:
         assert await _fetch(fake) is None

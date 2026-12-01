@@ -37,7 +37,10 @@ if {sleep}:
     import time; time.sleep({sleep})
 if {write_url}:
     open(opt["--camera-url-out"], "w").write({url!r} + "\n")
-print(json.dumps({{"event": "get_camera_url", "rc": 0, "callback": {write_url}}}))
+    print(json.dumps({{"_kind": "camera_url_out", "path": opt["--camera-url-out"], "ok": True}}), flush=True)
+print(json.dumps({{"event": "get_camera_url", "rc": 0, "callback": {write_url}}}), flush=True)
+if {after}:
+    import time; time.sleep({after})
 """
 
 PROBE = r"""#!{python}
@@ -85,10 +88,10 @@ def obn(tmp_path, monkeypatch):
     _script(bindir / "ffmpeg", FFMPEG.format(python=sys.executable))
     camera_cloud._streams.clear()
 
-    def setup(write_url=True, sleep=0, frames=(JPEG_A, JPEG_B), linger=5):
+    def setup(write_url=True, sleep=0, frames=(JPEG_A, JPEG_B), linger=5, after=0):
         _script(
             home / "bin" / "plugin_runner",
-            RUNNER.format(python=sys.executable, log=str(log), sleep=sleep, write_url=write_url, url=URL),
+            RUNNER.format(python=sys.executable, log=str(log), sleep=sleep, write_url=write_url, url=URL, after=after),
         )
         _script(
             home / "bin" / "tutk_probe",
@@ -143,6 +146,30 @@ async def test_mint_without_a_url_returns_none(obn):
 async def test_mint_timeout_returns_none(obn):
     obn(sleep=5)
     assert await camera_cloud.mint_camera_url("SERIAL1", "tok", "global", timeout=1) is None
+
+
+async def test_mint_returns_once_the_url_is_written_without_waiting_for_the_runner_to_exit(obn):
+    # The real runner keeps its agent up for a few seconds after writing the URL.
+    obn(after=4)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    assert await camera_cloud.mint_camera_url("SERIAL1", "tok", "global", timeout=10) == URL
+    assert loop.time() - started < 3
+    for task in list(camera_cloud._reapers):
+        task.cancel()
+    await asyncio.gather(*camera_cloud._reapers, return_exceptions=True)
+
+
+def test_runner_events_are_summarised_by_their_kind_without_paths():
+    out = (
+        b'{"_kind": "connect_server", "rc": 0, "server_ready": true}\n'
+        b'{"_kind": "cert_wait", "ms": 341, "cert_installed": true}\n'
+        b'{"_kind": "camera_url_out", "path": "/secret/url", "ok": true}\n'
+        b"not json\n"
+    )
+    summary = camera_cloud._summarise_runner_events(out)
+    assert summary == "connect_server {'rc': 0, 'server_ready': True}; cert_wait {'cert_installed': True, 'ms': 341}"
+    assert "/secret" not in summary
 
 
 async def test_stream_hands_the_url_on_stdin_and_returns_the_latest_frame(obn):
@@ -263,3 +290,196 @@ async def test_chamber_models_never_reach_the_cloud_camera(no_preview_memory):
     ):
         assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.24", "code", "P1S", 15) is None
     cloud.assert_not_awaited()
+
+
+def test_decoder_keeps_key_frames_only_at_zero_fps():
+    args = camera_cloud.ffmpeg_decode_args(0)
+    assert args[args.index("-skip_frame") + 1] == "nokey"
+    assert "-vf" not in args
+
+
+def test_decoder_decodes_every_frame_up_to_the_rate_by_arrival_time():
+    args = camera_cloud.ffmpeg_decode_args(10)
+    assert "-skip_frame" not in args
+    assert args[args.index("-vf") + 1] == "fps=10"
+    assert args[args.index("-use_wallclock_as_timestamps") + 1] == "1"
+    # The input options come before the input.
+    assert args.index("-use_wallclock_as_timestamps") < args.index("-i")
+    assert args[-1] == "pipe:1"
+
+
+async def test_next_frame_waits_for_a_newer_frame(obn):
+    obn(frames=(JPEG_A, JPEG_B), linger=5)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        assert await stream.get_frame("tok", "global", timeout=10) in (JPEG_A, JPEG_B)
+        await asyncio.sleep(0.3)
+        frame, at = await stream.next_frame(0.0, timeout=1)
+        assert frame == JPEG_B
+        # Nothing newer arrives: the probe has sent its two frames.
+        assert await stream.next_frame(at, timeout=0.3) is None
+    finally:
+        await stream.stop()
+
+
+async def test_next_frame_without_a_stream_returns_at_once():
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    assert await stream.next_frame(0.0, timeout=5) is None
+    assert await camera_cloud.next_cloud_frame("192.0.2.30", 0.0, timeout=5) is None
+
+
+async def test_start_cloud_stream_starts_one_in_the_background(obn):
+    obn()
+    with (
+        patch.object(camera_cloud, "_cloud_credentials", AsyncMock(return_value=("tok", "global"))),
+        patch.object(camera_cloud, "_serial_for_ip", AsyncMock(return_value="SERIAL1")),
+    ):
+        try:
+            camera_cloud.start_cloud_stream("192.0.2.31")
+            got = await camera_cloud.next_cloud_frame("192.0.2.31", 0.0, timeout=0.01)
+            assert got is None  # not created yet: the start does not wait
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if camera_cloud.running_frame("192.0.2.31"):
+                    break
+            assert camera_cloud.running_frame("192.0.2.31") in (JPEG_A, JPEG_B)
+            with patch.object(camera_cloud, "read_cloud_frame", AsyncMock()) as again:
+                camera_cloud.start_cloud_stream("192.0.2.31")
+                await asyncio.sleep(0)
+                again.assert_not_called()  # already running
+        finally:
+            await camera_cloud.stop_all()
+
+
+async def test_start_cloud_stream_without_the_bundle_does_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(camera_cloud, "OBN_HOME", tmp_path / "missing")
+    with patch.object(camera_cloud, "read_cloud_frame", AsyncMock()) as read:
+        camera_cloud.start_cloud_stream("192.0.2.32")
+        await asyncio.sleep(0)
+    read.assert_not_called()
+
+
+async def test_a_working_preview_also_starts_the_cloud_stream(no_preview_memory):
+    with (
+        patch.object(camera_service, "_capture_rtsp_frame_bytes", AsyncMock(return_value=None)),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=JPEG_A)),
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "start_cloud_stream") as start,
+    ):
+        assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.33", "code", "H2D", 15) == JPEG_A
+    start.assert_called_once_with("192.0.2.33")
+
+
+async def _parts(gen, n):
+    out = []
+    async for part in gen:
+        out.append(part)
+        if len(out) == n:
+            break
+    await gen.aclose()
+    return out
+
+
+async def test_no_rtsp_stream_shows_previews_until_the_cloud_sends_then_the_cloud_frames(no_preview_memory):
+    from backend.app.api.routes import camera as camera_routes
+
+    loop = asyncio.get_running_loop()
+    cloud_from = loop.time() + 0.15  # the cloud's first frame comes after the first preview, before the second
+
+    async def next_cloud(_ip, after, timeout):
+        if after == 0.0:
+            wait = cloud_from - loop.time()
+            if wait > timeout:
+                await asyncio.sleep(timeout)
+                return None
+            await asyncio.sleep(max(wait, 0))
+            return JPEG_B, 1.0
+        return (JPEG_A, after + 1.0) if after < 3.0 else None
+
+    async def slow_preview(*_args, **_kw):
+        await asyncio.sleep(0.1)
+        return JPEG_A
+
+    with (
+        patch.object(camera_cloud, "start_cloud_stream") as start,
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "cloud_stream_pending", return_value=True),
+        patch.object(camera_cloud, "next_cloud_frame", side_effect=next_cloud),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(side_effect=slow_preview)) as preview,
+    ):
+        parts = await _parts(
+            camera_routes.generate_no_rtsp_mjpeg_stream("192.0.2.34", "code", "H2D", fps=30, printer_id=None), 3
+        )
+    assert [p.endswith(f + b"\r\n") for p, f in zip(parts, (JPEG_A, JPEG_B, JPEG_A), strict=True)] == [True] * 3
+    assert all(p.startswith(b"--frame\r\nContent-Type: image/jpeg\r\n") for p in parts)
+    assert preview.await_count == 2  # back to back until the cloud sent; none after
+    start.assert_called()
+
+
+async def test_no_rtsp_stream_shows_the_clouds_first_frame_when_the_preview_never_comes(no_preview_memory):
+    from backend.app.api.routes import camera as camera_routes
+
+    async def next_cloud(_ip, after, _timeout):
+        await asyncio.sleep(0.05)
+        return JPEG_B, after + 1.0
+
+    async def silent_preview(*_args, **_kw):
+        await asyncio.sleep(30)
+
+    with (
+        patch.object(camera_cloud, "start_cloud_stream"),
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "cloud_stream_pending", return_value=True),
+        patch.object(camera_cloud, "next_cloud_frame", side_effect=next_cloud),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(side_effect=silent_preview)),
+    ):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        parts = await _parts(
+            camera_routes.generate_no_rtsp_mjpeg_stream("192.0.2.36", "code", "H2C", fps=30, printer_id=None), 1
+        )
+        assert loop.time() - started < 1
+    assert parts[0].endswith(JPEG_B + b"\r\n")
+
+
+async def test_cloud_stream_pending_follows_that_printers_own_start():
+    gate = asyncio.Event()
+
+    async def slow_read(_ip, timeout):
+        await gate.wait()
+
+    camera_cloud._streams.clear()
+    with (
+        patch.object(camera_cloud, "cloud_camera_installed", return_value=True),
+        patch.object(camera_cloud, "read_cloud_frame", side_effect=slow_read) as read,
+    ):
+        camera_cloud.start_cloud_stream("192.0.2.37")
+        camera_cloud.start_cloud_stream("192.0.2.37")
+        await asyncio.sleep(0)
+        assert read.call_count == 1  # one start at a time per printer
+        assert camera_cloud.cloud_stream_pending("192.0.2.37")
+        assert not camera_cloud.cloud_stream_pending("192.0.2.38")
+        gate.set()
+        await asyncio.sleep(0.01)
+        assert not camera_cloud.cloud_stream_pending("192.0.2.37")
+
+
+async def test_no_rtsp_stream_keeps_to_previews_without_the_cloud(no_preview_memory):
+    from backend.app.api.routes import camera as camera_routes
+
+    with (
+        patch.object(camera_cloud, "start_cloud_stream"),
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "next_cloud_frame", AsyncMock(return_value=None)),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(side_effect=[JPEG_A, JPEG_B])),
+    ):
+        parts = await _parts(
+            camera_routes.generate_no_rtsp_mjpeg_stream("192.0.2.35", "code", "H2D", fps=30, printer_id=None), 2
+        )
+    assert parts[0].endswith(JPEG_A + b"\r\n") and parts[1].endswith(JPEG_B + b"\r\n")
+
+
+async def test_rtsp_port_open_is_false_for_a_closed_port():
+    assert await camera_service.rtsp_port_open("127.0.0.1", "H2D", timeout=1) in (False, True)
+    with patch.object(camera_service, "get_camera_port", return_value=1):
+        assert await camera_service.rtsp_port_open("127.0.0.1", "H2D", timeout=1) is False
