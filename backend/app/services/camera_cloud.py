@@ -304,7 +304,9 @@ class CloudCameraStream:
 
     async def get_frame(self, token: str, region: str, timeout: float) -> bytes | None:
         self.last_used = time.monotonic()
-        frame = self.fresh_frame()
+        # Only a running stream's frame: one left by a stream that ended is a still of the past, and serving it
+        # kept a dead stream from being started again until it aged out.
+        frame = self.fresh_frame() if self.running else None
         if frame:
             return frame
         if not self.running:
@@ -408,6 +410,10 @@ class CloudCameraStream:
                     break
         finally:
             await self._stop_processes()
+            # The stream is over: its last frame no longer stands for the camera, and waiters must wait for the
+            # next stream's first frame rather than take it.
+            self.latest = None
+            self.latest_at = 0.0
             if not got_any:
                 self._failed_until = time.monotonic() + FAIL_COOLDOWN_S
                 logger.warning(
