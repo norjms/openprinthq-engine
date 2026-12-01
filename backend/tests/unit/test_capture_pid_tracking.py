@@ -52,6 +52,8 @@ class TestCapturePidRegistration:
         with (
             patch("backend.app.services.camera.is_chamber_image_model", return_value=False),
             patch("backend.app.services.camera.get_camera_port", return_value=322),
+            patch("backend.app.services.camera.rtsp_port_open", AsyncMock(return_value=True)),
+            patch("backend.app.services.camera._capture_fallback_frame_bytes", AsyncMock(return_value=None)),
             patch("backend.app.services.camera.create_tls_proxy", return_value=(12345, fake_proxy_server)),
             patch("backend.app.services.camera.get_ffmpeg_path", return_value="/usr/bin/ffmpeg"),
             patch("asyncio.create_subprocess_exec", return_value=fake_process),
@@ -84,6 +86,8 @@ class TestCapturePidRegistration:
         with (
             patch("backend.app.services.camera.is_chamber_image_model", return_value=False),
             patch("backend.app.services.camera.get_camera_port", return_value=322),
+            patch("backend.app.services.camera.rtsp_port_open", AsyncMock(return_value=True)),
+            patch("backend.app.services.camera._capture_fallback_frame_bytes", AsyncMock(return_value=None)),
             patch("backend.app.services.camera.create_tls_proxy", return_value=(12345, fake_proxy_server)),
             patch("backend.app.services.camera.get_ffmpeg_path", return_value="/usr/bin/ffmpeg"),
             patch("asyncio.create_subprocess_exec", return_value=fake_process),
@@ -119,6 +123,8 @@ class TestCapturePidRegistration:
         with (
             patch("backend.app.services.camera.is_chamber_image_model", return_value=False),
             patch("backend.app.services.camera.get_camera_port", return_value=322),
+            patch("backend.app.services.camera.rtsp_port_open", AsyncMock(return_value=True)),
+            patch("backend.app.services.camera._capture_fallback_frame_bytes", AsyncMock(return_value=None)),
             patch("backend.app.services.camera.create_tls_proxy", return_value=(12345, fake_proxy_server)),
             patch("backend.app.services.camera.get_ffmpeg_path", return_value="/usr/bin/ffmpeg"),
             patch("asyncio.create_subprocess_exec", return_value=fake_process),
@@ -149,6 +155,8 @@ class TestCapturePidRegistration:
         with (
             patch("backend.app.services.camera.is_chamber_image_model", return_value=False),
             patch("backend.app.services.camera.get_camera_port", return_value=322),
+            patch("backend.app.services.camera.rtsp_port_open", AsyncMock(return_value=True)),
+            patch("backend.app.services.camera._capture_fallback_frame_bytes", AsyncMock(return_value=None)),
             patch("backend.app.services.camera.create_tls_proxy", return_value=(12345, fake_proxy_server)),
             patch("backend.app.services.camera.get_ffmpeg_path", return_value="/usr/bin/ffmpeg"),
             patch("asyncio.create_subprocess_exec", side_effect=FileNotFoundError("ffmpeg")),
