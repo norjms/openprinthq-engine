@@ -265,7 +265,17 @@ async def test_an_old_saved_url_is_minted_again(obn, monkeypatch):
         await stream.stop()
 
 
-async def test_a_saved_url_without_frames_is_dropped_without_a_cooldown(obn, monkeypatch):
+async def _until(check, what: str) -> None:
+    for _ in range(200):
+        if check():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(what)
+
+
+async def test_a_saved_url_without_frames_is_dropped_and_minted_again_at_once(obn, monkeypatch):
+    """A saved URL that gives nothing is dropped with no cooldown, and a new one is minted straight away while
+    someone is waiting, without a second request."""
     obn(frames=(), linger=5)
     monkeypatch.setattr(camera_cloud, "REUSED_URL_FIRST_FRAME_S", 0.5)
     stream = camera_cloud.CloudCameraStream("SERIAL1")
@@ -275,16 +285,15 @@ async def test_a_saved_url_without_frames_is_dropped_without_a_cooldown(obn, mon
         with patch.object(camera_cloud, "mint_camera_url", mint):
             assert await stream.get_frame("tok", "global", timeout=0.2) is None
             mint.assert_not_awaited()
-            await _until_stopped(stream)
-            assert stream._url is None and not stream.cooling_down
-            assert await stream.get_frame("tok", "global", timeout=0.5) is None
-            mint.assert_awaited_once()
+            await _until(lambda: mint.await_count == 1, "no mint after the saved URL gave nothing")
+            assert stream._url is None
     finally:
         await stream.stop()
 
 
 async def test_a_stream_without_a_first_frame_is_given_up(obn, monkeypatch):
-    """A new URL that gives no frame gets one more mint at once; a second miss in a row gets the cooldown."""
+    """A new URL that gives no frame gets one more mint at once, with no second request; a second miss in a row
+    gets the cooldown and no further mint."""
     obn(frames=(), linger=30)
     monkeypatch.setattr(camera_cloud, "FIRST_FRAME_TIMEOUT_S", 0.5)
     stream = camera_cloud.CloudCameraStream("SERIAL1")
@@ -292,12 +301,63 @@ async def test_a_stream_without_a_first_frame_is_given_up(obn, monkeypatch):
     try:
         with patch.object(camera_cloud, "mint_camera_url", mint):
             assert await stream.get_frame("tok", "global", timeout=0.2) is None
-            await _until_stopped(stream)
-            assert stream._url is None and not stream.cooling_down
+            await _until(lambda: mint.await_count == 2, "no second mint after the first URL gave nothing")
+            await _until(lambda: stream.cooling_down, "no cooldown after the second miss")
+            assert not stream.running and not stream.starting
+            await asyncio.sleep(0.3)
+            assert mint.await_count == 2
+    finally:
+        await stream.stop()
+
+
+async def test_a_stream_nobody_waits_for_is_not_started_again(obn, monkeypatch):
+    obn(frames=(), linger=30)
+    monkeypatch.setattr(camera_cloud, "FIRST_FRAME_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(camera_cloud, "RESTART_IF_USED_S", 0)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    mint = AsyncMock(side_effect=camera_cloud.mint_camera_url)
+    try:
+        with patch.object(camera_cloud, "mint_camera_url", mint):
             assert await stream.get_frame("tok", "global", timeout=0.2) is None
             await _until_stopped(stream)
-            assert stream.cooling_down
-            assert mint.await_count == 2
+            await asyncio.sleep(0.3)
+            assert mint.await_count == 1 and not stream.starting
+            assert stream._url is None and not stream.cooling_down
+    finally:
+        await stream.stop()
+
+
+async def test_a_stopped_stream_is_not_started_again(obn, monkeypatch):
+    obn(frames=(), linger=30)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    mint = AsyncMock(side_effect=camera_cloud.mint_camera_url)
+    with patch.object(camera_cloud, "mint_camera_url", mint):
+        assert await stream.get_frame("tok", "global", timeout=0.5) is None
+        assert stream.running
+        await stream.stop()
+        await asyncio.sleep(0.3)
+        assert mint.await_count == 1 and not stream.running and not stream.starting
+
+
+async def test_a_streaming_url_stays_fresh_for_the_next_engine(obn, monkeypatch):
+    """A URL that still gives frames has its saved time moved up, so a long session does not age it out."""
+    obn(frames=(JPEG_A, JPEG_B), linger=5)
+    monkeypatch.setattr(camera_cloud, "URL_REFRESH_S", 0)
+    camera_cloud._save_url("SERIAL1", URL)
+    path = camera_cloud._saved_urls_path()
+    saved = json.loads(path.read_text())
+    saved["SERIAL1"]["minted"] = time.time() - camera_cloud.URL_REUSE_S + 30
+    path.write_text(json.dumps(saved))
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    assert stream._url == URL
+    try:
+        with patch.object(camera_cloud, "mint_camera_url", AsyncMock(return_value=None)) as mint:
+            assert await stream.get_frame("tok", "global", timeout=5) in (JPEG_A, JPEG_B)
+            mint.assert_not_awaited()
+        _, age = camera_cloud._load_saved_url("SERIAL1")
+        assert age < 5
+        assert time.monotonic() - stream._url_at < 5
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     finally:
         await stream.stop()
 
@@ -654,9 +714,9 @@ async def test_a_saved_url_without_frames_is_forgotten_on_disk(obn, monkeypatch)
     stream = camera_cloud.CloudCameraStream("SERIAL1")
     assert stream._url == URL
     try:
-        with patch.object(camera_cloud, "mint_camera_url", AsyncMock(return_value=None)):
+        with patch.object(camera_cloud, "mint_camera_url", AsyncMock(return_value=None)) as mint:
             assert await stream.get_frame("tok", "global", timeout=0.2) is None
-            await _until_stopped(stream)
+            await _until(lambda: mint.await_count == 1, "no mint after the saved URL gave nothing")
         assert camera_cloud._load_saved_url("SERIAL1") is None
         assert camera_cloud._load_saved_url("SERIAL2") is not None
     finally:

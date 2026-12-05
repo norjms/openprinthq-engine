@@ -47,9 +47,17 @@ MINT_TIMEOUT_S = 45
 # A stream whose first frame has not come by then is given up, so a probe that hangs cannot hold the printer's
 # stream (and every live view waiting on it) for good. On hub02 a new URL's first frame came in 2 to 5 s.
 FIRST_FRAME_TIMEOUT_S = 12
-# A minted camera URL is used again for this long when the stream stops and starts again: a mint takes 1 to 5 s,
-# the TUTK connect with a saved URL about 1.5 s. On hub02 a URL still worked 15 minutes after its mint.
+# A camera URL is used again for this long after it last gave a frame, when the stream stops and starts again: a
+# mint takes 1 to 5 s, the TUTK connect with a saved URL about 1.5 s. On hub02 a URL still worked 15 minutes after its
+# mint, and a URL carries no expiry of its own.
 URL_REUSE_S = 600
+# While a stream gives frames, its URL's saved time moves up this often, so a URL that is still streaming when the
+# engine stops counts as fresh for the next engine instead of aging out during a long session.
+URL_REFRESH_S = 60
+# A stream that gave no first frame is started again at once (a new mint) while someone asked for a frame within this
+# many seconds, instead of waiting for the next request. After an installer update the H2C's first new URL gave
+# nothing and the next one worked, but the next one only came with the next viewer, about a minute later.
+RESTART_IF_USED_S = 30
 # A saved URL that gives no frame this fast is dropped and the next start mints a new one.
 REUSED_URL_FIRST_FRAME_S = 10
 FRAME_MAX_AGE_S = 20
@@ -96,8 +104,9 @@ def _saved_urls_path() -> Path:
 
 
 def _load_saved_url(serial: str) -> tuple[str, float] | None:
-    """The camera URL minted for ``serial`` by an earlier engine and its age in seconds, while it is younger than
-    ``URL_REUSE_S``. After an engine restart this saves the 1 to 5 s mint before the first cloud frame."""
+    """The camera URL an earlier engine used for ``serial`` and the seconds since it last gave a frame (the saved
+    ``minted`` time, which moves up while the URL streams), while that is under ``URL_REUSE_S``. After an engine
+    restart this saves the 1 to 5 s mint before the first cloud frame."""
     try:
         entry = json.loads(_saved_urls_path().read_text()).get(serial)
         url, minted = entry["url"], float(entry["minted"])
@@ -342,6 +351,9 @@ class CloudCameraStream:
         self._failed_until = 0.0
         self._url: str | None = None
         self._url_at = 0.0
+        # The account token and region of the last start, for a start that follows a stream without frames.
+        self._token: str | None = None
+        self._region = "global"
         saved = _load_saved_url(serial)
         if saved is not None:
             self._url, self._url_at = saved[0], time.monotonic() - saved[1]
@@ -411,6 +423,7 @@ class CloudCameraStream:
         async with self._lock:
             if self.running:
                 return
+            self._token, self._region = token, region
             reused = self._url is not None and time.monotonic() - self._url_at < URL_REUSE_S
             if reused:
                 url = self._url
@@ -465,6 +478,8 @@ class CloudCameraStream:
         started = time.monotonic()
         first_wait = REUSED_URL_FIRST_FRAME_S if reused_url else FIRST_FRAME_TIMEOUT_S
         got_any = False
+        cancelled = False
+        retry_now = False
         buffer = bytearray()
         try:
             while True:
@@ -486,9 +501,15 @@ class CloudCameraStream:
                     got_any = True
                     self._retry_ready = True
                     self._new_frame.set()
+                if got_any and self._url and self.latest_at - self._url_at >= URL_REFRESH_S:
+                    self._url_at = self.latest_at
+                    _save_url(self.serial, self._url)
                 if time.monotonic() - self.last_used > IDLE_STOP_S:
                     logger.info("Cloud camera: stopping the idle stream for %s", self.serial)
                     break
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
             await self._stop_processes()
             # The stream is over: its last frame no longer stands for the camera, and waiters must wait for the
@@ -501,16 +522,18 @@ class CloudCameraStream:
                 # Most likely the saved URL expired: drop it, and the next start mints a new one without the
                 # cooldown a failed mint gets.
                 self._url = None
+                retry_now = True
                 logger.info(
-                    "Cloud camera: the saved camera URL for %s gave no frame within %.0fs; the next start mints a new one",
+                    "Cloud camera: the saved camera URL for %s gave no frame within %.0fs; minting a new one",
                     self.serial,
                     time.monotonic() - started,
                 )
             elif not got_any and self._retry_ready:
                 self._url = None
                 self._retry_ready = False
+                retry_now = True
                 logger.info(
-                    "Cloud camera: the new camera URL for %s gave no frame within %.0fs; the next start mints another",
+                    "Cloud camera: the new camera URL for %s gave no frame within %.0fs; minting another",
                     self.serial,
                     time.monotonic() - started,
                 )
@@ -522,6 +545,15 @@ class CloudCameraStream:
                     self.serial,
                     time.monotonic() - started,
                 )
+            # Start again at once rather than on the next request, unless the stream was stopped or nobody is
+            # waiting for it any more. A start in progress is the next start, so this happens once per miss.
+            if (
+                retry_now
+                and not cancelled
+                and self._token is not None
+                and time.monotonic() - self.last_used < RESTART_IF_USED_S
+            ):
+                self._starter = asyncio.create_task(self._start(self._token, self._region))
 
     async def _stop_processes(self) -> None:
         for proc in (self._probe, self._ffmpeg):
