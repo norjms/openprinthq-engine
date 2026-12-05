@@ -13180,6 +13180,14 @@ async def lifespan(app: FastAPI):
         await shutdown_all_broadcasters()
     except Exception as e:
         logging.warning("Failed to shut down camera broadcasters: %s", e)
+    # Ends each cloud camera probe with a TERM, so it closes its TUTK session. A probe killed with the container
+    # left that session open on the printer, and the next engine's first stream got no frame for 30 s.
+    try:
+        from backend.app.services import camera_cloud
+
+        await camera_cloud.stop_all()
+    except Exception as e:
+        logging.warning("Failed to stop the cloud camera streams: %s", e)
     stop_expected_prints_cleanup()
     stop_auth_cleanup()
     if _plate_estimates_task is not None and not _plate_estimates_task.done():
