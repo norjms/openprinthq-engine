@@ -79,11 +79,13 @@ def build_trays(task_config: dict, detect: dict, sensors: dict[int, bool]) -> li
     """AMS-shaped trays, one per toolhead, from the merged objects."""
     types = task_config.get("filament_type")
     count = len(types) if isinstance(types, list) else 0
-    info = detect.get("info") if isinstance(detect.get("info"), list) else []
+    raw_info = detect.get("info")
+    info: list = raw_info if isinstance(raw_info, list) else []
     count = max(count, len(info))
     trays: list[dict] = []
     for index in range(count):
-        card = _at(info, index) if isinstance(_at(info, index), dict) else {}
+        entry = _at(info, index)
+        card: dict = entry if isinstance(entry, dict) else {}
         tag = card_uid_hex(card.get("CARD_UID"))
         material = _text(card.get("MAIN_TYPE")) if tag else ""
         material = material or _text(_at(task_config.get("filament_type"), index))
