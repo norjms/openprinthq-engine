@@ -91,6 +91,55 @@ def _paths() -> dict[str, Path]:
     }
 
 
+def _saved_urls_path() -> Path:
+    return DATA_DIR / "camera-urls.json"
+
+
+def _load_saved_url(serial: str) -> tuple[str, float] | None:
+    """The camera URL minted for ``serial`` by an earlier engine and its age in seconds, while it is younger than
+    ``URL_REUSE_S``. After an engine restart this saves the 1 to 5 s mint before the first cloud frame."""
+    try:
+        entry = json.loads(_saved_urls_path().read_text()).get(serial)
+        url, minted = entry["url"], float(entry["minted"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    age = time.time() - minted
+    if not isinstance(url, str) or not url or not 0 <= age < URL_REUSE_S:
+        return None
+    return url, age
+
+
+def _save_url(serial: str, url: str | None) -> None:
+    """Keep (or with None, forget) the printer's camera URL for the next engine. The URL opens the camera, so the
+    file is readable by the engine's user only."""
+    path = _saved_urls_path()
+    try:
+        try:
+            saved = json.loads(path.read_text())
+            if not isinstance(saved, dict):
+                saved = {}
+        except (OSError, ValueError):
+            saved = {}
+        if url is None:
+            if saved.pop(serial, None) is None:
+                return
+        else:
+            saved[serial] = {"url": url, "minted": time.time()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".camera-urls-")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(saved, f)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+    except OSError as e:
+        logger.debug("Cloud camera: could not save the camera URL for %s: %s", serial, e)
+
+
 def cloud_camera_installed() -> bool:
     """True when the OBN camera bundle is in the image."""
     return all(p.exists() for p in _paths().values()) and shutil.which("ffmpeg") is not None
@@ -293,6 +342,9 @@ class CloudCameraStream:
         self._failed_until = 0.0
         self._url: str | None = None
         self._url_at = 0.0
+        saved = _load_saved_url(serial)
+        if saved is not None:
+            self._url, self._url_at = saved[0], time.monotonic() - saved[1]
         # Set when a new URL gave no frame: the next start mints again at once, and only a second miss in a row
         # gets the cooldown. A first miss is most often a TUTK session the printer still held from a probe that died.
         self._retry_ready = True
@@ -368,6 +420,7 @@ class CloudCameraStream:
                     self._failed_until = time.monotonic() + FAIL_COOLDOWN_S
                     return
                 self._url, self._url_at = url, time.monotonic()
+                _save_url(self.serial, url)
             assert url is not None
             paths = _paths()
             read_fd, write_fd = os.pipe()
@@ -442,6 +495,8 @@ class CloudCameraStream:
             # next stream's first frame rather than take it.
             self.latest = None
             self.latest_at = 0.0
+            if not got_any:
+                _save_url(self.serial, None)
             if not got_any and reused_url:
                 # Most likely the saved URL expired: drop it, and the next start mints a new one without the
                 # cooldown a failed mint gets.
