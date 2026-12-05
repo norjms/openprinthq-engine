@@ -9,6 +9,7 @@ URL on stdin, frame parsing, idle and failure handling) without a printer.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import sys
@@ -612,3 +613,61 @@ async def test_rtsp_port_open_is_false_for_a_closed_port():
     assert await camera_service.rtsp_port_open("127.0.0.1", "H2D", timeout=1) in (False, True)
     with patch.object(camera_service, "get_camera_port", return_value=1):
         assert await camera_service.rtsp_port_open("127.0.0.1", "H2D", timeout=1) is False
+
+
+async def test_a_new_engine_uses_the_url_the_last_one_minted(obn):
+    """After an engine restart the saved camera URL is used without a mint, which saves 1 to 5 s."""
+    log, _ = obn(frames=(JPEG_A,), linger=0)
+    first = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        assert await first.get_frame("tok", "global", timeout=5) == JPEG_A
+    finally:
+        await first.stop()
+    saved = camera_cloud._saved_urls_path()
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+    (log / "probe_url").unlink()
+    second = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        with patch.object(camera_cloud, "mint_camera_url", AsyncMock(return_value=None)) as mint:
+            assert await second.get_frame("tok", "global", timeout=5) == JPEG_A
+            mint.assert_not_awaited()
+        assert (log / "probe_url").read_text() == URL
+    finally:
+        await second.stop()
+
+
+async def test_a_saved_url_older_than_the_reuse_limit_is_not_used(obn):
+    obn()
+    camera_cloud._saved_urls_path().parent.mkdir(parents=True, exist_ok=True)
+    camera_cloud._saved_urls_path().write_text(
+        json.dumps({"SERIAL1": {"url": URL, "minted": time.time() - camera_cloud.URL_REUSE_S - 1}})
+    )
+    assert camera_cloud.CloudCameraStream("SERIAL1")._url is None
+    assert camera_cloud._load_saved_url("SERIAL2") is None
+
+
+async def test_a_saved_url_without_frames_is_forgotten_on_disk(obn, monkeypatch):
+    obn(frames=(), linger=5)
+    monkeypatch.setattr(camera_cloud, "REUSED_URL_FIRST_FRAME_S", 0.5)
+    camera_cloud._save_url("SERIAL1", URL)
+    camera_cloud._save_url("SERIAL2", URL)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    assert stream._url == URL
+    try:
+        with patch.object(camera_cloud, "mint_camera_url", AsyncMock(return_value=None)):
+            assert await stream.get_frame("tok", "global", timeout=0.2) is None
+            await _until_stopped(stream)
+        assert camera_cloud._load_saved_url("SERIAL1") is None
+        assert camera_cloud._load_saved_url("SERIAL2") is not None
+    finally:
+        await stream.stop()
+
+
+def test_a_broken_saved_url_file_is_ignored(obn):
+    obn()
+    path = camera_cloud._saved_urls_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json")
+    assert camera_cloud._load_saved_url("SERIAL1") is None
+    camera_cloud._save_url("SERIAL1", URL)
+    assert camera_cloud._load_saved_url("SERIAL1")[0] == URL
