@@ -13077,6 +13077,9 @@ async def lifespan(app: FastAPI):
 
     # Start camera stream orphan cleanup
     start_camera_cleanup()
+    from backend.app.services import camera_cloud as _camera_cloud
+
+    _camera_cloud.open_streams()
 
     # Start the backstop for MQTT sessions paho has stopped recovering (#2732)
     start_connection_watchdog()
