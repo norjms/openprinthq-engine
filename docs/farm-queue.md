@@ -178,8 +178,8 @@ table. Existing rows get `printer_id` from their schedule.
 ## Hooks for plate-aware clients
 
 The engine holds a job whose sliced plate differs from a printer's `installed_plate`, and says why. A client
-that can reslice (Artisan Hub) uses two hooks to turn that hold into a print, and keeps every decision on its
-side:
+that can reslice (the OpenPrintHQ hub) uses two hooks to turn that hold into a print, and keeps every decision on
+its side:
 
 - `GET /api/v1/queue/{id}/preflight` returns `job_plate` (the plate the file was sliced for) and
   `filament_types`, and each printer row carries `has_plate` and `plate_mismatch`. A printer whose only reason

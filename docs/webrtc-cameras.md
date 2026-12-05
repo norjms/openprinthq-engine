@@ -116,5 +116,5 @@ the engine carries.
 ## Not covered
 
 - The streaming overlay (`/overlay/{id}`) keeps MJPEG.
-- Artisan Hub and the phone app show snapshots, which come from the engine's snapshot endpoint and
+- The OpenPrintHQ hub and the phone app show snapshots, which come from the engine's snapshot endpoint and
   are unaffected.
