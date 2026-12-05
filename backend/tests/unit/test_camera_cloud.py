@@ -192,6 +192,7 @@ async def test_stream_hands_the_url_on_stdin_and_returns_the_latest_frame(obn):
 async def test_stream_without_frames_backs_off(obn):
     obn(frames=(), linger=0)
     stream = camera_cloud.CloudCameraStream("SERIAL1")
+    stream._retry_ready = False  # the quick retry is spent, so this miss gets the cooldown
     try:
         assert await stream.get_frame("tok", "global", timeout=3) is None
         await asyncio.sleep(0.5)
@@ -282,14 +283,47 @@ async def test_a_saved_url_without_frames_is_dropped_without_a_cooldown(obn, mon
 
 
 async def test_a_stream_without_a_first_frame_is_given_up(obn, monkeypatch):
+    """A new URL that gives no frame gets one more mint at once; a second miss in a row gets the cooldown."""
     obn(frames=(), linger=30)
     monkeypatch.setattr(camera_cloud, "FIRST_FRAME_TIMEOUT_S", 0.5)
     stream = camera_cloud.CloudCameraStream("SERIAL1")
+    mint = AsyncMock(side_effect=camera_cloud.mint_camera_url)
     try:
-        assert await stream.get_frame("tok", "global", timeout=0.2) is None
-        await _until_stopped(stream)
-        assert stream.cooling_down
+        with patch.object(camera_cloud, "mint_camera_url", mint):
+            assert await stream.get_frame("tok", "global", timeout=0.2) is None
+            await _until_stopped(stream)
+            assert stream._url is None and not stream.cooling_down
+            assert await stream.get_frame("tok", "global", timeout=0.2) is None
+            await _until_stopped(stream)
+            assert stream.cooling_down
+            assert mint.await_count == 2
     finally:
+        await stream.stop()
+
+
+async def test_a_frame_rearms_the_quick_retry(obn, monkeypatch):
+    obn(frames=(JPEG_A,), linger=0)
+    monkeypatch.setattr(camera_cloud, "URL_REUSE_S", 0)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    stream._retry_ready = False
+    try:
+        assert await stream.get_frame("tok", "global", timeout=5) == JPEG_A
+        assert stream._retry_ready
+    finally:
+        await stream.stop()
+
+
+async def test_stop_all_ends_every_stream(obn):
+    obn(frames=(JPEG_A,), linger=30)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    camera_cloud._streams["192.0.2.10"] = stream
+    try:
+        assert await stream.get_frame("tok", "global", timeout=5) == JPEG_A
+        assert stream.running
+        await camera_cloud.stop_all()
+        assert not stream.running and camera_cloud._streams == {}
+    finally:
+        camera_cloud._streams.pop("192.0.2.10", None)
         await stream.stop()
 
 
