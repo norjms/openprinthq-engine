@@ -166,7 +166,8 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run tests (shard ${{ matrix.shard }}/4)
-        timeout-minutes: 15
+        # A shard runs 10 to 15 minutes now; 15 cut one off just after all its tests passed.
+        timeout-minutes: 30
         run: |
           cd backend
           # -v dropped: 5300+ "PASSED foo::bar" lines per worker eat 30-60s
@@ -474,7 +475,8 @@ jobs:
         run: npm ci
 
       - name: Run tests
-        timeout-minutes: 10
+        # The suite takes 6 to 10 minutes on a hosted runner, so 10 cut it off.
+        timeout-minutes: 20
         working-directory: frontend
         run: npm run test:run
 

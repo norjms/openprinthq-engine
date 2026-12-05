@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 
@@ -425,7 +426,7 @@ class MoonrakerClient:
             if self._on_print_running_observed:
                 self._on_print_running_observed(dict(data))
         elif raw_state in KLIPPER_COMPLETION_STATUS and prev in ACTIVE_KLIPPER_STATES:
-            done = dict(data)
+            done: dict[str, Any] = dict(data)
             done["status"] = KLIPPER_COMPLETION_STATUS[raw_state]
             done["last_layer_num"] = self.state.layer_num
             done["last_progress"] = self.state.progress

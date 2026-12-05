@@ -4,8 +4,9 @@ import logging
 import math
 import re
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -466,7 +467,7 @@ class PrinterManager:
         self._on_finish_photo_moment: Callable[[int, dict], None] | None = None
         self._on_status_change: Callable[[int, PrinterState], None] | None = None
         self._on_ams_change: Callable[[int, list], None] | None = None
-        self._on_toolhead_filament_change: Callable[[int, list], None] | None = None
+        self._on_toolhead_filament_change: Callable[[int, list], Coroutine[Any, Any, None]] | None = None
         self._on_fts_inlet_change: Callable[[int, int, str], None] | None = None
         self._on_layer_change: Callable[[int, int], None] | None = None
         self._on_print_progress: Callable[[int, int], None] | None = None
@@ -744,7 +745,7 @@ class PrinterManager:
         """Set callback for AMS data change events."""
         self._on_ams_change = callback
 
-    def set_toolhead_filament_change_callback(self, callback: Callable[[int, list], None]):
+    def set_toolhead_filament_change_callback(self, callback: Callable[[int, list], Coroutine[Any, Any, None]]):
         """Set callback for a Klipper printer's per-toolhead filament changes (OpenPrintHQ)."""
         self._on_toolhead_filament_change = callback
 
