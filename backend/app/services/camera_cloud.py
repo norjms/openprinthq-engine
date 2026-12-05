@@ -44,7 +44,14 @@ OBN_HOME = Path(os.environ.get("OPHQ_OBN_HOME", "/opt/obn"))
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data")) / "obn-camera"
 
 MINT_TIMEOUT_S = 45
+# A stream whose first frame has not come by then is given up, so a probe that hangs cannot hold the printer's
+# stream (and every live view waiting on it) for good.
 FIRST_FRAME_TIMEOUT_S = 30
+# A minted camera URL is used again for this long when the stream stops and starts again: a mint takes 1 to 5 s,
+# the TUTK connect with a saved URL about 1.5 s. On hub02 a URL still worked 15 minutes after its mint.
+URL_REUSE_S = 600
+# A saved URL that gives no frame this fast is dropped and the next start mints a new one.
+REUSED_URL_FIRST_FRAME_S = 10
 FRAME_MAX_AGE_S = 20
 # Five minutes: a new stream takes several seconds (the URL mint, then the TUTK session), so stepping away from the
 # Cameras page and back finds the stream still running. A running stream costs one ffmpeg decode at CLOUD_FPS.
@@ -284,6 +291,8 @@ class CloudCameraStream:
         self._reader: asyncio.Task | None = None
         self._starter: asyncio.Task | None = None
         self._failed_until = 0.0
+        self._url: str | None = None
+        self._url_at = 0.0
 
     @property
     def running(self) -> bool:
@@ -304,7 +313,9 @@ class CloudCameraStream:
 
     async def get_frame(self, token: str, region: str, timeout: float) -> bytes | None:
         self.last_used = time.monotonic()
-        frame = self.fresh_frame()
+        # Only a running stream's frame: one left by a stream that ended is a still of the past, and serving it
+        # kept a dead stream from being started again until it aged out.
+        frame = self.fresh_frame() if self.running else None
         if frame:
             return frame
         if not self.running:
@@ -345,10 +356,16 @@ class CloudCameraStream:
         async with self._lock:
             if self.running:
                 return
-            url = await mint_camera_url(self.serial, token, region)
-            if not url:
-                self._failed_until = time.monotonic() + FAIL_COOLDOWN_S
-                return
+            reused = self._url is not None and time.monotonic() - self._url_at < URL_REUSE_S
+            if reused:
+                url = self._url
+            else:
+                url = await mint_camera_url(self.serial, token, region)
+                if not url:
+                    self._failed_until = time.monotonic() + FAIL_COOLDOWN_S
+                    return
+                self._url, self._url_at = url, time.monotonic()
+            assert url is not None
             paths = _paths()
             read_fd, write_fd = os.pipe()
             try:
@@ -384,17 +401,26 @@ class CloudCameraStream:
             self._probe.stdin.write(url.encode() + b"\n")
             await self._probe.stdin.drain()
             self._probe.stdin.close()
-            self._reader = asyncio.create_task(self._read_frames())
-            logger.info("Cloud camera: stream started for %s", self.serial)
+            self._reader = asyncio.create_task(self._read_frames(reused))
+            logger.info("Cloud camera: stream started for %s%s", self.serial, " (saved URL)" if reused else "")
 
-    async def _read_frames(self) -> None:
+    async def _read_frames(self, reused_url: bool = False) -> None:
         assert self._ffmpeg is not None and self._ffmpeg.stdout is not None
         started = time.monotonic()
+        first_wait = REUSED_URL_FIRST_FRAME_S if reused_url else FIRST_FRAME_TIMEOUT_S
         got_any = False
         buffer = bytearray()
         try:
             while True:
-                chunk = await self._ffmpeg.stdout.read(65536)
+                if got_any:
+                    chunk = await self._ffmpeg.stdout.read(65536)
+                else:
+                    try:
+                        chunk = await asyncio.wait_for(
+                            self._ffmpeg.stdout.read(65536), timeout=max(0.0, first_wait - (time.monotonic() - started))
+                        )
+                    except TimeoutError:
+                        break
                 if not chunk:
                     break
                 buffer.extend(chunk)
@@ -408,7 +434,21 @@ class CloudCameraStream:
                     break
         finally:
             await self._stop_processes()
-            if not got_any:
+            # The stream is over: its last frame no longer stands for the camera, and waiters must wait for the
+            # next stream's first frame rather than take it.
+            self.latest = None
+            self.latest_at = 0.0
+            if not got_any and reused_url:
+                # Most likely the saved URL expired: drop it, and the next start mints a new one without the
+                # cooldown a failed mint gets.
+                self._url = None
+                logger.info(
+                    "Cloud camera: the saved camera URL for %s gave no frame within %.0fs; the next start mints a new one",
+                    self.serial,
+                    time.monotonic() - started,
+                )
+            elif not got_any:
+                self._url = None
                 self._failed_until = time.monotonic() + FAIL_COOLDOWN_S
                 logger.warning(
                     "Cloud camera: the stream for %s ended after %.0fs without a frame",

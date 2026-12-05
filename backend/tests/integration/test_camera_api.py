@@ -853,3 +853,31 @@ class TestCameraStreamPoolHygiene:
         for name, param in inspect.signature(getattr(camera, route)).parameters.items():
             dependency = getattr(param.default, "dependency", None)
             assert dependency is not camera.get_db, f"{route} holds a get_db session via {name!r} (RC-C10)"
+
+
+class TestCameraWithoutOwnCamera:
+    """A printer that is not a Bambu printer and has no external camera has no camera."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_snapshot_says_no_camera_without_trying_the_bambu_capture(
+        self, async_client: AsyncClient, printer_factory
+    ):
+        printer = await printer_factory(connection_type="prusalink", model="MK4S")
+
+        with patch("backend.app.api.routes.camera.capture_camera_frame", new_callable=AsyncMock) as capture:
+            response = await async_client.get(f"/api/v1/printers/{printer.id}/camera/snapshot")
+
+        assert response.status_code == 404
+        assert response.json()["detail"] == "This printer has no camera."
+        capture.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_stream_says_no_camera(self, async_client: AsyncClient, printer_factory):
+        printer = await printer_factory(connection_type="klipper", model="Voron")
+
+        response = await async_client.get(f"/api/v1/printers/{printer.id}/camera/stream")
+
+        assert response.status_code == 404
+        assert response.json()["detail"] == "This printer has no camera."

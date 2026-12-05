@@ -170,6 +170,7 @@ async def test_rtsp_failure_falls_back_to_preview_for_h2_models():
     rtsp = AsyncMock(return_value=None)
     preview = AsyncMock(return_value=JPEG)
     with (
+        patch.object(camera_service, "rtsp_port_open", AsyncMock(return_value=True)),
         patch.object(camera_service, "_capture_rtsp_frame_bytes", rtsp),
         patch.object(camera_service, "read_preview_frame", preview),
     ):
@@ -184,6 +185,7 @@ async def test_rtsp_frame_wins_without_touching_port_6000():
     rtsp = AsyncMock(return_value=JPEG)
     preview = AsyncMock(return_value=b"other")
     with (
+        patch.object(camera_service, "rtsp_port_open", AsyncMock(return_value=True)),
         patch.object(camera_service, "_capture_rtsp_frame_bytes", rtsp),
         patch.object(camera_service, "read_preview_frame", preview),
     ):

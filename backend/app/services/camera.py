@@ -960,7 +960,14 @@ async def _capture_camera_frame_bytes_uncoalesced(
         return await read_chamber_image_frame(ip_address, access_code, timeout=float(timeout))
 
     started = time.monotonic()
-    frame = await _capture_rtsp_frame_bytes(ip_address, access_code, model, timeout)
+    frame = None
+    # With LAN Only Liveview off the printer closes port 322, and a capture
+    # through it only starts ffmpeg to log a failure on every snapshot. The
+    # live view makes the same check before it picks its source.
+    if not supports_preview_frame(model) or await rtsp_port_open(ip_address, model, timeout=min(2.0, float(timeout))):
+        frame = await _capture_rtsp_frame_bytes(ip_address, access_code, model, timeout)
+    else:
+        logger.debug("RTSP port closed on %s (LAN Only Liveview off); skipping the RTSP capture", ip_address)
     if frame is None and supports_preview_frame(model):
         frame = await _capture_fallback_frame_bytes(ip_address, access_code, timeout - (time.monotonic() - started))
     return frame
