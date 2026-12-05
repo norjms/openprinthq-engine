@@ -661,6 +661,8 @@ async def next_cloud_frame(ip_address: str, after: float, timeout: float) -> tup
 
 
 async def stop_all() -> None:
-    for stream in list(_streams.values()):
-        await stream.stop()
+    """Stop every printer's stream at once: each probe takes up to 5 s to exit after its TERM, and one after
+    another they outlasted the time the installer gives the engine to stop."""
+    streams = list(_streams.values())
     _streams.clear()
+    await asyncio.gather(*(stream.stop() for stream in streams), return_exceptions=True)
