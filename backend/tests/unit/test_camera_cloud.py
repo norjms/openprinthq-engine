@@ -671,3 +671,21 @@ def test_a_broken_saved_url_file_is_ignored(obn):
     assert camera_cloud._load_saved_url("SERIAL1") is None
     camera_cloud._save_url("SERIAL1", URL)
     assert camera_cloud._load_saved_url("SERIAL1")[0] == URL
+
+
+async def test_stop_all_stops_the_streams_at_once(monkeypatch):
+    """Each probe may take 5 s to exit; one after another they outlasted the installer's stop timeout."""
+    stopped: list[str] = []
+
+    async def slow_stop(self):
+        await asyncio.sleep(0.5)
+        stopped.append(self.serial)
+
+    monkeypatch.setattr(camera_cloud.CloudCameraStream, "stop", slow_stop)
+    for n in range(4):
+        camera_cloud._streams[f"192.0.2.{n}"] = camera_cloud.CloudCameraStream(f"SERIAL{n}")
+    started = time.monotonic()
+    await camera_cloud.stop_all()
+    assert time.monotonic() - started < 1.5
+    assert sorted(stopped) == [f"SERIAL{n}" for n in range(4)]
+    assert camera_cloud._streams == {}
