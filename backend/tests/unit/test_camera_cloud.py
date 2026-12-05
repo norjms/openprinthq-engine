@@ -12,6 +12,7 @@ import asyncio
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -202,6 +203,96 @@ async def test_stream_without_frames_backs_off(obn):
         await stream.stop()
 
 
+async def test_a_stream_that_ended_is_started_again_at_once(obn, monkeypatch):
+    """The last frame of a stream that ended is not served as fresh, so the next request starts a new stream
+    instead of waiting for that frame to age out."""
+    obn(frames=(JPEG_A,), linger=0)
+    monkeypatch.setattr(camera_cloud, "URL_REUSE_S", 0)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        assert await stream.get_frame("tok", "global", timeout=5) == JPEG_A
+        for _ in range(50):
+            if not stream.running:
+                break
+            await asyncio.sleep(0.1)
+        assert not stream.running
+        assert stream.fresh_frame() is None
+        with patch.object(camera_cloud, "mint_camera_url", AsyncMock(return_value=None)) as mint:
+            assert await stream.get_frame("tok", "global", timeout=1) is None
+            mint.assert_awaited_once()
+    finally:
+        await stream.stop()
+
+
+async def _until_stopped(stream) -> None:
+    for _ in range(100):
+        if not stream.running:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the stream did not end")
+
+
+async def test_a_restart_uses_the_saved_camera_url_without_a_mint(obn):
+    log, _ = obn(frames=(JPEG_A,), linger=0)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    mint = AsyncMock(side_effect=camera_cloud.mint_camera_url)
+    try:
+        with patch.object(camera_cloud, "mint_camera_url", mint):
+            assert await stream.get_frame("tok", "global", timeout=5) == JPEG_A
+            await _until_stopped(stream)
+            (log / "probe_url").unlink()
+            assert await stream.get_frame("tok", "global", timeout=5) == JPEG_A
+        assert mint.await_count == 1
+        assert (log / "probe_url").read_text() == URL
+    finally:
+        await stream.stop()
+
+
+async def test_an_old_saved_url_is_minted_again(obn, monkeypatch):
+    obn(frames=(JPEG_A,), linger=0)
+    monkeypatch.setattr(camera_cloud, "URL_REUSE_S", 0)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    mint = AsyncMock(side_effect=camera_cloud.mint_camera_url)
+    try:
+        with patch.object(camera_cloud, "mint_camera_url", mint):
+            assert await stream.get_frame("tok", "global", timeout=5) == JPEG_A
+            await _until_stopped(stream)
+            assert await stream.get_frame("tok", "global", timeout=5) == JPEG_A
+        assert mint.await_count == 2
+    finally:
+        await stream.stop()
+
+
+async def test_a_saved_url_without_frames_is_dropped_without_a_cooldown(obn, monkeypatch):
+    obn(frames=(), linger=5)
+    monkeypatch.setattr(camera_cloud, "REUSED_URL_FIRST_FRAME_S", 0.5)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    stream._url, stream._url_at = URL, time.monotonic()
+    mint = AsyncMock(return_value=None)
+    try:
+        with patch.object(camera_cloud, "mint_camera_url", mint):
+            assert await stream.get_frame("tok", "global", timeout=0.2) is None
+            mint.assert_not_awaited()
+            await _until_stopped(stream)
+            assert stream._url is None and not stream.cooling_down
+            assert await stream.get_frame("tok", "global", timeout=0.5) is None
+            mint.assert_awaited_once()
+    finally:
+        await stream.stop()
+
+
+async def test_a_stream_without_a_first_frame_is_given_up(obn, monkeypatch):
+    obn(frames=(), linger=30)
+    monkeypatch.setattr(camera_cloud, "FIRST_FRAME_TIMEOUT_S", 0.5)
+    stream = camera_cloud.CloudCameraStream("SERIAL1")
+    try:
+        assert await stream.get_frame("tok", "global", timeout=0.2) is None
+        await _until_stopped(stream)
+        assert stream.cooling_down
+    finally:
+        await stream.stop()
+
+
 async def test_read_cloud_frame_needs_a_bambu_sign_in(obn):
     obn()
     with (
@@ -238,7 +329,9 @@ async def test_read_cloud_frame_streams_for_the_printer_at_that_address(obn):
 @pytest.fixture
 def no_preview_memory():
     camera_service._preview_refused_until.clear()
-    yield
+    # Port 322 closed, as with LAN Only Liveview off; no connection is tried.
+    with patch.object(camera_service, "rtsp_port_open", AsyncMock(return_value=False)):
+        yield
     camera_service._preview_refused_until.clear()
 
 
@@ -383,21 +476,23 @@ async def _parts(gen, n):
 async def test_no_rtsp_stream_shows_previews_until_the_cloud_sends_then_the_cloud_frames(no_preview_memory):
     from backend.app.api.routes import camera as camera_routes
 
-    loop = asyncio.get_running_loop()
-    cloud_from = loop.time() + 0.15  # the cloud's first frame comes after the first preview, before the second
+    # Ordered by calls, not by the clock: the cloud's first frame comes only once the second preview has
+    # started, and that preview never finishes, so the parts are preview, cloud, cloud.
+    previews = 0
 
-    async def next_cloud(_ip, after, timeout):
+    async def next_cloud(_ip, after, _timeout):
         if after == 0.0:
-            wait = cloud_from - loop.time()
-            if wait > timeout:
-                await asyncio.sleep(timeout)
-                return None
-            await asyncio.sleep(max(wait, 0))
+            while previews < 2:
+                await asyncio.sleep(0.01)
             return JPEG_B, 1.0
         return (JPEG_A, after + 1.0) if after < 3.0 else None
 
     async def slow_preview(*_args, **_kw):
-        await asyncio.sleep(0.1)
+        nonlocal previews
+        previews += 1
+        if previews > 1:
+            await asyncio.sleep(30)
+        await asyncio.sleep(0.05)
         return JPEG_A
 
     with (
