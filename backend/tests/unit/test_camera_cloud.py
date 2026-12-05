@@ -105,6 +105,12 @@ def obn(tmp_path, monkeypatch):
     camera_cloud._streams.clear()
 
 
+@pytest.fixture(autouse=True)
+def _streams_open(monkeypatch):
+    """``stop_all`` closes the module to new streams; each test starts with it open again."""
+    monkeypatch.setattr(camera_cloud, "_closed", False)
+
+
 def test_split_jpegs_takes_complete_frames_and_keeps_the_rest():
     buf = bytearray(b"junk" + JPEG_A + JPEG_B + JPEG_A[:10])
     assert camera_cloud.split_jpegs(buf) == [JPEG_A, JPEG_B]
@@ -749,3 +755,26 @@ async def test_stop_all_stops_the_streams_at_once(monkeypatch):
     assert time.monotonic() - started < 1.5
     assert sorted(stopped) == [f"SERIAL{n}" for n in range(4)]
     assert camera_cloud._streams == {}
+
+
+async def test_no_stream_starts_after_stop_all(obn):
+    """A viewer's request cancelled by the shutdown fell back to the cloud camera and started a probe after the
+    others were stopped; the container's end killed it and left its session open on the printer."""
+    obn()
+    creds = AsyncMock(return_value=("tok", "global"))
+    with (
+        patch.object(camera_cloud, "_cloud_credentials", creds),
+        patch.object(camera_cloud, "_serial_for_ip", AsyncMock(return_value="SERIAL1")),
+    ):
+        await camera_cloud.stop_all()
+        assert await camera_cloud.read_cloud_frame("192.0.2.9", timeout=1) is None
+        camera_cloud.start_cloud_stream("192.0.2.9")
+        await asyncio.sleep(0.05)
+        assert camera_cloud._streams == {} and camera_cloud._kicks == {}
+        creds.assert_not_awaited()
+
+        camera_cloud.open_streams()
+        try:
+            assert await camera_cloud.read_cloud_frame("192.0.2.9", timeout=10) in (JPEG_A, JPEG_B)
+        finally:
+            await camera_cloud.stop_all()

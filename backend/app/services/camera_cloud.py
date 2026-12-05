@@ -550,6 +550,7 @@ class CloudCameraStream:
             if (
                 retry_now
                 and not cancelled
+                and not _closed
                 and self._token is not None
                 and time.monotonic() - self.last_used < RESTART_IF_USED_S
             ):
@@ -579,6 +580,18 @@ class CloudCameraStream:
 
 
 _streams: dict[str, CloudCameraStream] = {}
+
+# True from the start of the engine's shutdown: no stream may start after ``stop_all``. A viewer's request that
+# the shutdown cancelled fell back to the cloud camera and started a new probe after the others were stopped;
+# the container's end then killed it, which left its session open on the printer, and the next engine's
+# first H2C stream got no frame for about two minutes.
+_closed = False
+
+
+def open_streams() -> None:
+    """Let streams start again, when the engine starts."""
+    global _closed
+    _closed = False
 
 
 async def _cloud_credentials() -> tuple[str, str] | None:
@@ -630,9 +643,9 @@ async def read_cloud_frame(ip_address: str, timeout: float = 15.0) -> bytes | No
     """One JPEG from the printer's cloud camera, starting its stream when needed.
 
     Returns None when the bundle is missing, nobody is signed in to a Bambu
-    account, the printer is unknown, or no frame arrives within ``timeout``.
+    account, the printer is unknown, no frame arrives within ``timeout``, or the engine is shutting down.
     """
-    if not cloud_camera_installed():
+    if _closed or not cloud_camera_installed():
         return None
     creds = await _cloud_credentials()
     if creds is None:
@@ -660,7 +673,7 @@ def start_cloud_stream(ip_address: str) -> None:
     come from the running stream at once. Does nothing when the bundle is missing, the stream already runs or
     starts, or it failed a moment ago; ``read_cloud_frame`` checks the Bambu sign-in.
     """
-    if not cloud_camera_installed():
+    if _closed or not cloud_camera_installed():
         return
     stream = _streams.get(ip_address)
     if stream is not None and (stream.running or stream.starting or stream.cooling_down):
@@ -694,7 +707,9 @@ async def next_cloud_frame(ip_address: str, after: float, timeout: float) -> tup
 
 async def stop_all() -> None:
     """Stop every printer's stream at once: each probe takes up to 5 s to exit after its TERM, and one after
-    another they outlasted the time the installer gives the engine to stop."""
+    another they outlasted the time the installer gives the engine to stop. No stream starts after it."""
+    global _closed
+    _closed = True
     streams = list(_streams.values())
     _streams.clear()
     await asyncio.gather(*(stream.stop() for stream in streams), return_exceptions=True)
