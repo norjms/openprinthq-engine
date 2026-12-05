@@ -45,8 +45,8 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data")) / "obn-camera"
 
 MINT_TIMEOUT_S = 45
 # A stream whose first frame has not come by then is given up, so a probe that hangs cannot hold the printer's
-# stream (and every live view waiting on it) for good.
-FIRST_FRAME_TIMEOUT_S = 30
+# stream (and every live view waiting on it) for good. On hub02 a new URL's first frame came in 2 to 5 s.
+FIRST_FRAME_TIMEOUT_S = 12
 # A minted camera URL is used again for this long when the stream stops and starts again: a mint takes 1 to 5 s,
 # the TUTK connect with a saved URL about 1.5 s. On hub02 a URL still worked 15 minutes after its mint.
 URL_REUSE_S = 600
@@ -293,6 +293,9 @@ class CloudCameraStream:
         self._failed_until = 0.0
         self._url: str | None = None
         self._url_at = 0.0
+        # Set when a new URL gave no frame: the next start mints again at once, and only a second miss in a row
+        # gets the cooldown. A first miss is most often a TUTK session the printer still held from a probe that died.
+        self._retry_ready = True
 
     @property
     def running(self) -> bool:
@@ -428,6 +431,7 @@ class CloudCameraStream:
                     self.latest = frame
                     self.latest_at = time.monotonic()
                     got_any = True
+                    self._retry_ready = True
                     self._new_frame.set()
                 if time.monotonic() - self.last_used > IDLE_STOP_S:
                     logger.info("Cloud camera: stopping the idle stream for %s", self.serial)
@@ -444,6 +448,14 @@ class CloudCameraStream:
                 self._url = None
                 logger.info(
                     "Cloud camera: the saved camera URL for %s gave no frame within %.0fs; the next start mints a new one",
+                    self.serial,
+                    time.monotonic() - started,
+                )
+            elif not got_any and self._retry_ready:
+                self._url = None
+                self._retry_ready = False
+                logger.info(
+                    "Cloud camera: the new camera URL for %s gave no frame within %.0fs; the next start mints another",
                     self.serial,
                     time.monotonic() - started,
                 )
