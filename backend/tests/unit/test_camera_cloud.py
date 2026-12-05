@@ -476,21 +476,23 @@ async def _parts(gen, n):
 async def test_no_rtsp_stream_shows_previews_until_the_cloud_sends_then_the_cloud_frames(no_preview_memory):
     from backend.app.api.routes import camera as camera_routes
 
-    loop = asyncio.get_running_loop()
-    cloud_from = loop.time() + 0.15  # the cloud's first frame comes after the first preview, before the second
+    # Ordered by calls, not by the clock: the cloud's first frame comes only once the second preview has
+    # started, and that preview never finishes, so the parts are preview, cloud, cloud.
+    previews = 0
 
-    async def next_cloud(_ip, after, timeout):
+    async def next_cloud(_ip, after, _timeout):
         if after == 0.0:
-            wait = cloud_from - loop.time()
-            if wait > timeout:
-                await asyncio.sleep(timeout)
-                return None
-            await asyncio.sleep(max(wait, 0))
+            while previews < 2:
+                await asyncio.sleep(0.01)
             return JPEG_B, 1.0
         return (JPEG_A, after + 1.0) if after < 3.0 else None
 
     async def slow_preview(*_args, **_kw):
-        await asyncio.sleep(0.1)
+        nonlocal previews
+        previews += 1
+        if previews > 1:
+            await asyncio.sleep(30)
+        await asyncio.sleep(0.05)
         return JPEG_A
 
     with (
