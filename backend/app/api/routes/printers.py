@@ -365,23 +365,17 @@ async def create_printer(
             stream = snap = None
             camera_type = "mjpeg"
             if printer.connection_type == "klipper":
-                from backend.app.services.klipper import moonraker_files
+                # A stream that really answers as MJPEG first, then the
+                # snapshot URL, then the printer's own camera/monitor.jpg still
+                # (stock Snapmaker U1). The listed stream URL may be a WebRTC
+                # player page, which is never saved as an MJPEG camera.
+                from backend.app.services.klipper.webcam_detect import detect_camera
 
-                webcams = await moonraker_files.get_webcams(
+                choice = await detect_camera(
                     printer.ip_address, printer.moonraker_port or 7125, api_key=printer.moonraker_api_key
                 )
-                if webcams:
-                    cam = webcams[0]
-                    stream = moonraker_files.absolutise_webcam_url(printer.ip_address, cam.get("stream_url"))
-                    snap = moonraker_files.absolutise_webcam_url(printer.ip_address, cam.get("snapshot_url"))
-                else:
-                    # No webcam listed: some printers (the Snapmaker U1) keep
-                    # their own camera still in Moonraker's camera root instead.
-                    stream = await moonraker_files.get_monitor_snapshot_url(
-                        printer.ip_address, printer.moonraker_port or 7125
-                    )
-                    if stream:
-                        camera_type = "snapshot"
+                if choice:
+                    stream, snap, camera_type = choice.url, choice.snapshot_url, choice.camera_type
             elif printer.connection_type in ("octoprint", "prusalink"):
                 from backend.app.services.octoprint import octoprint_files
 
