@@ -1120,7 +1120,6 @@ async def generate_mjpeg_stream(
         MJPEG frame data with HTTP multipart boundaries
     """
     frame_interval = 1.0 / max(fps, 1)
-    last_frame_time = 0.0
 
     def _publish(frame: bytes) -> bytes:
         """Hand the raw frame to on_frame, then format it for the wire."""
@@ -1166,11 +1165,10 @@ async def generate_mjpeg_stream(
 
     if camera_type == "mjpeg":
         # Proxy MJPEG stream directly, reconnecting after routine drops.
+        pace = _FramePacer(frame_interval)
         async with contextlib.aclosing(_reconnecting(lambda: _stream_mjpeg(url), "MJPEG")) as frames:
             async for frame in frames:
-                current_time = asyncio.get_event_loop().time()
-                if current_time - last_frame_time >= frame_interval:
-                    last_frame_time = current_time
+                if pace.take(asyncio.get_event_loop().time()):
                     yield _publish(frame)
 
     elif camera_type == "rtsp":
@@ -1202,6 +1200,31 @@ async def generate_mjpeg_stream(
             except (aiohttp.ClientError, OSError) as e:
                 logger.warning("Snapshot poll failed: %s", e)
                 await asyncio.sleep(frame_interval)
+
+
+class _FramePacer:
+    """Passes frames from a faster source at the asked rate.
+
+    Each pass is due one interval after the last one was due, not after the
+    frame that happened to pass, so jitter in when frames arrive no longer
+    costs frames: an 18 fps camera asked for 10 fps gave 7.7 fps when every
+    frame had to be a full interval after the last one sent (a frame 2 ms
+    early was dropped and the next was 55 ms late). After a gap longer than
+    an interval the schedule restarts, so no burst makes up for lost time.
+    """
+
+    def __init__(self, interval: float) -> None:
+        self.interval = interval
+        self.due: float | None = None
+
+    def take(self, now: float) -> bool:
+        if self.due is None or now - self.due > self.interval:
+            self.due = now + self.interval
+            return True
+        if now >= self.due:
+            self.due += self.interval
+            return True
+        return False
 
 
 def _format_mjpeg_frame(frame: bytes) -> bytes:

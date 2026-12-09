@@ -945,6 +945,13 @@ class PrinterManager:
                 on_filament_change=on_toolhead_filament_change,
             )
             client.connect(loop=self._loop or asyncio.get_event_loop())
+            # A printer on the camera/monitor.jpg still (stock U1 firmware)
+            # moves to a live stream once the printer serves one, as after a
+            # firmware update. Only that fallback is touched.
+            if (printer.external_camera_url or "").endswith("/server/files/camera/monitor.jpg"):
+                from backend.app.services.klipper.webcam_detect import upgrade_monitor_fallback
+
+                self._schedule_async(upgrade_monitor_fallback(printer_id))
         elif transport == TRANSPORT_OCTOPRINT:
             # OctoPrint / PrusaLink (REST). moonraker_port/moonraker_api_key are
             # reused as the generic external host port + API key.
