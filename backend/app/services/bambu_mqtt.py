@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
 
+from backend.app.services import bambu_signed_control
 from backend.app.services.hms_actions import HMSAction, get_actions_for_error_code
 from backend.app.services.hms_errors import alert_level_from_print_error, describe_fault
 from backend.app.utils.ams_drying import ACTIVE_DRY_STATUSES, DRY_COUNTDOWN_STALL_SECONDS
@@ -8200,6 +8201,16 @@ class BambuMQTTClient:
 
         self._sequence_id += 1
         command = {"print": {"command": "gcode_line", "param": gcode, "sequence_id": str(self._sequence_id)}}
+        # When the printer is cloud-paired and NOT in Developer Mode, its firmware
+        # verifies every control command and drops an unsigned one with HMS
+        # 0500050000010007. Sign it through OBN instead; Developer-Mode printers
+        # (and any printer without the OBN signing bundle) fall through to the
+        # direct publish below.
+        if self.state.developer_mode is False and bambu_signed_control.send_signed(
+            self.serial_number, self.ip_address, self.access_code, command, qos=1
+        ):
+            logger.debug("[%s] Sent signed G-code: %s...", self.serial_number, gcode[:50])
+            return True
         # Use QoS 1 for reliable delivery (at least once)
         self._client.publish(self.topic_publish, json.dumps(command), qos=1)
         logger.debug("[%s] Sent G-code: %s...", self.serial_number, gcode[:50])
