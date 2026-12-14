@@ -25,6 +25,7 @@ PRINTER_MODEL_MAP = {
     "Bambu Lab X2D": "X2D",
     "Bambu Lab A2L": "A2L",
     "Bambu Lab H3C": "H3C",
+    "Bambu Lab P3C": "P3C",
 }
 
 # Map from printer_model_id (internal codes in slice_info.config) to short names
@@ -66,6 +67,9 @@ PRINTER_MODEL_ID_MAP = {
     # nozzles in Studio's profile, so not in DUAL_NOZZLE_MODELS or
     # NOZZLE_RACK_MODELS: the H2C's rack ids and left/right split don't fit it.
     "N10": "H3C",
+    # P3 series. The P3C announces N11 over SSDP; its AMS unit reports as id 33
+    # with seven slots (models.spoolman_slot_assignment).
+    "N11": "P3C",
 }
 
 
