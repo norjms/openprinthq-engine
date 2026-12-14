@@ -77,7 +77,8 @@ async def _rows(conn) -> list[tuple]:
 async def _assert_final_checks(conn) -> None:
     await _insert(conn, 32, 8, 14)  # AMS 3H slot 9
     await _insert(conn, 255, 5, 15)  # an H3C external input (250)
-    for ams_id, tray_id in ((0, 4), (128, 5), (8, 0), (32, 9), (40, 0), (255, 9)):
+    await _insert(conn, 33, 6, 16)  # the P3C's unit, slot 7
+    for ams_id, tray_id in ((0, 4), (128, 5), (8, 0), (32, 9), (33, 9), (34, 0), (40, 0), (255, 9)):
         with pytest.raises(IntegrityError):
             async with conn.begin_nested():
                 await _insert(conn, ams_id, tray_id, 99)
@@ -165,7 +166,7 @@ def test_the_model_admits_what_the_migration_does():
     assert (
         checks["ck_tray_id_range"]
         == TRAY_ID_CHECK
-        == ("tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 255) AND tray_id <= 8))")
+        == ("tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 33, 255) AND tray_id <= 8))")
     )
 
 
@@ -188,8 +189,43 @@ def test_the_request_schema_admits_the_ams3h():
 
     assert TypeAdapter(SlotAmsId).validate_python(32) == 32
     assert TypeAdapter(SlotTrayId).validate_python(8) == 8
-    for bad_ams in (8, 31, 33):
+    assert TypeAdapter(SlotAmsId).validate_python(33) == 33
+    for bad_ams in (8, 31, 34):
         with pytest.raises(ValidationError):
             TypeAdapter(SlotAmsId).validate_python(bad_ams)
     with pytest.raises(ValidationError):
         TypeAdapter(SlotTrayId).validate_python(9)
+
+
+# The previous final form: the AMS 3H (32) but not the P3C's unit (33). Every install that ran the
+# AMS 3H migration has it, so the P3C migration must rebuild it rather than take it as final.
+TABLE_AMS3H_ONLY = _TABLE.format(
+    ams="(ams_id >= 0 AND ams_id <= 7) OR ams_id = 32 OR (ams_id >= 128 AND ams_id <= 191) OR ams_id = 255",
+    tray="tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 255) AND tray_id <= 8))",
+)
+
+
+@pytest.mark.asyncio
+async def test_an_ams3h_table_is_widened_for_the_p3c_and_keeps_its_rows():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await _table(conn, TABLE_AMS3H_ONLY)
+        await _insert(conn, 32, 6, 11)
+        await _insert(conn, 255, 4, 12)
+        with pytest.raises(IntegrityError):
+            async with conn.begin_nested():
+                await _insert(conn, 33, 0, 13)
+
+        await _migrate_widen_spoolman_slot_ams_id_range(conn)
+
+        assert await _rows(conn) == [(32, 6, 11), (255, 4, 12)]
+        await _assert_final_checks(conn)
+    await engine.dispose()
+
+
+def test_the_p3c_unit_takes_slots_4_to_8():
+    from backend.app.schemas.spoolman import check_slot_tray_id
+
+    check_slot_tray_id(33, 6)
+    with pytest.raises(ValueError):
+        check_slot_tray_id(34, 4)
