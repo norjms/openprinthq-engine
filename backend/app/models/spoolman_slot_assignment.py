@@ -5,7 +5,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
 
-AMS_ID_CHECK = "(ams_id >= 0 AND ams_id <= 7) OR ams_id = 32 OR ams_id = 33 OR (ams_id >= 128 AND ams_id <= 191) OR ams_id = 255"
+AMS_ID_CHECK = (
+    "(ams_id >= 0 AND ams_id <= 7) OR ams_id = 32 OR ams_id = 33 OR (ams_id >= 128 AND ams_id <= 191) OR ams_id = 255"
+)
 # Slots 0-3; 4-8 only on the AMS 3H (32), the P3C's seven-slot unit (33) and among an H3C's external inputs (255).
 TRAY_ID_CHECK = "tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 33, 255) AND tray_id <= 8))"
 
