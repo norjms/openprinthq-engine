@@ -367,3 +367,25 @@ class TestHasRemoteStorageToggle:
         assert has_remote_storage_toggle("BrandNewModel2027") is True
         assert has_remote_storage_toggle(None) is True
         assert has_remote_storage_toggle("") is True
+
+
+class TestP3C:
+    """The P3C announces N11 over SSDP. Its camera follows the H-series chain (RTSP, then the
+    port 6000 preview, then the cloud camera), not the A1/P1 chamber image."""
+
+    def test_p3c_model_id_map(self):
+        from backend.app.utils.printer_models import PRINTER_MODEL_ID_MAP
+
+        assert PRINTER_MODEL_ID_MAP["N11"] == "P3C"
+
+    def test_p3c_model_map(self):
+        from backend.app.utils.printer_models import PRINTER_MODEL_MAP
+
+        assert PRINTER_MODEL_MAP["Bambu Lab P3C"] == "P3C"
+
+    @pytest.mark.parametrize("model", ["P3C", "N11", "n11"])
+    def test_p3c_supports_rtsp(self, model: str):
+        from backend.app.services.camera import get_camera_port, supports_rtsp
+
+        assert supports_rtsp(model)
+        assert get_camera_port(model) == 322
