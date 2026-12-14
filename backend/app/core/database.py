@@ -1748,7 +1748,8 @@ async def _migrate_widen_spoolman_slot_ams_id_range(conn) -> None:
     ck_ams_id_range, oldest formula: (ams_id >= 0 AND ams_id <= 7) OR ams_id = 255
     #1274 added AMS-HT:  ... OR (ams_id >= 128 AND ams_id <= 191) OR ams_id = 255
     Now also the AMS 3H: ... OR ams_id = 32 OR ...
-    ck_tray_id_range:    tray_id 0-3, and 4-8 for ams_id 32 / 255 (models.spoolman_slot_assignment)
+    and the P3C's seven-slot unit: ... OR ams_id = 33 OR ...
+    ck_tray_id_range:    tray_id 0-3, and 4-8 for ams_id 32 / 33 / 255 (models.spoolman_slot_assignment)
 
     The H2C/H2D AMS-HT reports ams_id 128+. The H3C's AMS 3H is unit 32 with
     nine slots, and its per-hotend external inputs are stored as (255, 2-8).
@@ -1790,7 +1791,7 @@ async def _migrate_widen_spoolman_slot_ams_id_range(conn) -> None:
         return
     sql = row[0] or ""
     # Already in the final form (a previous start, or create_all on a fresh install).
-    if "ams_id = 32" in sql and "ams_id IN (32, 255)" in sql:
+    if "ams_id = 33" in sql and "ams_id IN (32, 33, 255)" in sql:
         return
     # Pre-migration table without any CHECK constraint at all → leave alone;
     # the app-level validation handles correctness and we don't risk a
@@ -4797,8 +4798,8 @@ async def _run_migrations(conn):
             spoolman_spool_id INTEGER NOT NULL,
             assigned_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT uq_slot_assignment UNIQUE(printer_id, ams_id, tray_id),
-            CONSTRAINT ck_ams_id_range CHECK ((ams_id >= 0 AND ams_id <= 7) OR ams_id = 32 OR (ams_id >= 128 AND ams_id <= 191) OR ams_id = 255),
-            CONSTRAINT ck_tray_id_range CHECK (tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 255) AND tray_id <= 8)))
+            CONSTRAINT ck_ams_id_range CHECK ((ams_id >= 0 AND ams_id <= 7) OR ams_id = 32 OR ams_id = 33 OR (ams_id >= 128 AND ams_id <= 191) OR ams_id = 255),
+            CONSTRAINT ck_tray_id_range CHECK (tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 33, 255) AND tray_id <= 8)))
         )
         """
         if is_sqlite()
@@ -4811,8 +4812,8 @@ async def _run_migrations(conn):
             spoolman_spool_id INTEGER NOT NULL,
             assigned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT uq_slot_assignment UNIQUE(printer_id, ams_id, tray_id),
-            CONSTRAINT ck_ams_id_range CHECK ((ams_id >= 0 AND ams_id <= 7) OR ams_id = 32 OR (ams_id >= 128 AND ams_id <= 191) OR ams_id = 255),
-            CONSTRAINT ck_tray_id_range CHECK (tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 255) AND tray_id <= 8)))
+            CONSTRAINT ck_ams_id_range CHECK ((ams_id >= 0 AND ams_id <= 7) OR ams_id = 32 OR ams_id = 33 OR (ams_id >= 128 AND ams_id <= 191) OR ams_id = 255),
+            CONSTRAINT ck_tray_id_range CHECK (tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 33, 255) AND tray_id <= 8)))
         )
         """,
     )
