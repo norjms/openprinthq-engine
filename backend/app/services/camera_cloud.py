@@ -54,10 +54,6 @@ URL_REUSE_S = 600
 # While a stream gives frames, its URL's saved time moves up this often, so a URL that is still streaming when the
 # engine stops counts as fresh for the next engine instead of aging out during a long session.
 URL_REFRESH_S = 60
-# A stream that gave no first frame is started again at once (a new mint) while someone asked for a frame within this
-# many seconds, instead of waiting for the next request. After an installer update the H2C's first new URL gave
-# nothing and the next one worked, but the next one only came with the next viewer, about a minute later.
-RESTART_IF_USED_S = 30
 # A saved URL that gives no frame this fast is dropped and the next start mints a new one.
 REUSED_URL_FIRST_FRAME_S = 10
 FRAME_MAX_AGE_S = 20
@@ -72,6 +68,14 @@ try:
 except ValueError:
     CLOUD_FPS = 10
 FAIL_COOLDOWN_S = 60
+# A stream that ends without a single frame still holds one of the printer's few cloud viewer slots for a while.
+# Starting another only fills more of them, until Bambu Handy and the slicers report "Over 4 studio/handy are using
+# remote access" (on hub02 the H3C was asked 15 times an hour). So after one such stream the cloud camera stays off
+# for that printer this long, across engine restarts; a frame from it clears that. 0 turns the block off.
+try:
+    NO_FRAME_BLOCK_S = max(0, int(os.environ.get("OPHQ_CLOUD_CAMERA_NO_FRAME_BLOCK_S", str(6 * 3600))))
+except ValueError:
+    NO_FRAME_BLOCK_S = 6 * 3600
 _MAX_JPEG = 8_000_000
 
 _JPEG_START = b"\xff\xd8"
@@ -147,6 +151,54 @@ def _save_url(serial: str, url: str | None) -> None:
             raise
     except OSError as e:
         logger.debug("Cloud camera: could not save the camera URL for %s: %s", serial, e)
+
+
+def _blocks_path() -> Path:
+    return DATA_DIR / "no-frame-blocks.json"
+
+
+def _load_blocks() -> dict[str, float]:
+    """Serial -> the wall-clock time until which its cloud camera stays off, for blocks still in force."""
+    try:
+        data = json.loads(_blocks_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    now = time.time()
+    return {str(k): float(v) for k, v in data.items() if isinstance(v, (int, float)) and v > now}
+
+
+def _save_blocks(blocks: dict[str, float]) -> None:
+    path = _blocks_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(".no-frame-blocks.tmp")
+        tmp.write_text(json.dumps(blocks, indent=1, sort_keys=True))
+        tmp.replace(path)
+    except OSError:
+        logger.exception("Cloud camera: could not save the no-frame blocks")
+
+
+def cloud_blocked_until(serial: str) -> float:
+    """The wall-clock time until which the cloud camera is off for this printer, or 0 when it is allowed."""
+    return _load_blocks().get(serial, 0.0)
+
+
+def block_cloud_camera(serial: str, seconds: float | None = None) -> None:
+    seconds = NO_FRAME_BLOCK_S if seconds is None else seconds
+    if seconds <= 0:
+        return
+    blocks = _load_blocks()
+    blocks[serial] = time.time() + seconds
+    _save_blocks(blocks)
+
+
+def unblock_cloud_camera(serial: str) -> None:
+    blocks = _load_blocks()
+    if blocks.pop(serial, None) is not None:
+        _save_blocks(blocks)
+        logger.info("Cloud camera: %s sent a frame; its cloud camera is allowed again", serial)
 
 
 def cloud_camera_installed() -> bool:
@@ -357,9 +409,7 @@ class CloudCameraStream:
         saved = _load_saved_url(serial)
         if saved is not None:
             self._url, self._url_at = saved[0], time.monotonic() - saved[1]
-        # Set when a new URL gave no frame: the next start mints again at once, and only a second miss in a row
-        # gets the cooldown. A first miss is most often a TUTK session the printer still held from a probe that died.
-        self._retry_ready = True
+        self._block_logged = 0.0
 
     @property
     def running(self) -> bool:
@@ -371,7 +421,20 @@ class CloudCameraStream:
 
     @property
     def cooling_down(self) -> bool:
-        return time.monotonic() < self._failed_until
+        return time.monotonic() < self._failed_until or self.blocked
+
+    @property
+    def blocked(self) -> bool:
+        """True while a stream that ended without a frame keeps the cloud camera off for this printer."""
+        until = cloud_blocked_until(self.serial)
+        if until and until != self._block_logged:
+            self._block_logged = until
+            logger.info(
+                "Cloud camera: off for %s until %s, after a stream ended without a frame",
+                self.serial,
+                time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(until)),
+            )
+        return bool(until)
 
     def fresh_frame(self) -> bytes | None:
         if self.latest and time.monotonic() - self.latest_at <= FRAME_MAX_AGE_S:
@@ -386,7 +449,7 @@ class CloudCameraStream:
         if frame:
             return frame
         if not self.running:
-            if time.monotonic() < self._failed_until:
+            if self.cooling_down:
                 return None
             # The start (mint + TUTK connect) can outlast this caller; it keeps
             # going so the next request finds frames.
@@ -478,8 +541,6 @@ class CloudCameraStream:
         started = time.monotonic()
         first_wait = REUSED_URL_FIRST_FRAME_S if reused_url else FIRST_FRAME_TIMEOUT_S
         got_any = False
-        cancelled = False
-        retry_now = False
         buffer = bytearray()
         try:
             while True:
@@ -496,10 +557,11 @@ class CloudCameraStream:
                     break
                 buffer.extend(chunk)
                 for frame in split_jpegs(buffer):
+                    if not got_any:
+                        unblock_cloud_camera(self.serial)
                     self.latest = frame
                     self.latest_at = time.monotonic()
                     got_any = True
-                    self._retry_ready = True
                     self._new_frame.set()
                 if got_any and self._url and self.latest_at - self._url_at >= URL_REFRESH_S:
                     self._url_at = self.latest_at
@@ -507,9 +569,6 @@ class CloudCameraStream:
                 if time.monotonic() - self.last_used > IDLE_STOP_S:
                     logger.info("Cloud camera: stopping the idle stream for %s", self.serial)
                     break
-        except asyncio.CancelledError:
-            cancelled = True
-            raise
         finally:
             await self._stop_processes()
             # The stream is over: its last frame no longer stands for the camera, and waiters must wait for the
@@ -517,44 +576,18 @@ class CloudCameraStream:
             self.latest = None
             self.latest_at = 0.0
             if not got_any:
+                # No new mint and no new session now: a stream without a frame still holds one of the printer's
+                # cloud viewer slots, so trying again only fills more of them (a saved URL that expired included).
+                self._url = None
                 _save_url(self.serial, None)
-            if not got_any and reused_url:
-                # Most likely the saved URL expired: drop it, and the next start mints a new one without the
-                # cooldown a failed mint gets.
-                self._url = None
-                retry_now = True
-                logger.info(
-                    "Cloud camera: the saved camera URL for %s gave no frame within %.0fs; minting a new one",
-                    self.serial,
-                    time.monotonic() - started,
-                )
-            elif not got_any and self._retry_ready:
-                self._url = None
-                self._retry_ready = False
-                retry_now = True
-                logger.info(
-                    "Cloud camera: the new camera URL for %s gave no frame within %.0fs; minting another",
-                    self.serial,
-                    time.monotonic() - started,
-                )
-            elif not got_any:
-                self._url = None
                 self._failed_until = time.monotonic() + FAIL_COOLDOWN_S
+                block_cloud_camera(self.serial)
                 logger.warning(
-                    "Cloud camera: the stream for %s ended after %.0fs without a frame",
+                    "Cloud camera: the stream for %s ended after %.0fs without a frame; no cloud camera for it for %.1f h",
                     self.serial,
                     time.monotonic() - started,
+                    NO_FRAME_BLOCK_S / 3600,
                 )
-            # Start again at once rather than on the next request, unless the stream was stopped or nobody is
-            # waiting for it any more. A start in progress is the next start, so this happens once per miss.
-            if (
-                retry_now
-                and not cancelled
-                and not _closed
-                and self._token is not None
-                and time.monotonic() - self.last_used < RESTART_IF_USED_S
-            ):
-                self._starter = asyncio.create_task(self._start(self._token, self._region))
 
     async def _stop_processes(self) -> None:
         for proc in (self._probe, self._ffmpeg):
