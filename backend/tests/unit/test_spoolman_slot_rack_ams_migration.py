@@ -1,7 +1,7 @@
 """spoolman_slot_assignments admits the H3C's AMS 3H: ams_id 32 with slots 0-8, externals (255, 2-8).
 
 Slots 4-8 exist only on the AMS 3H and among an H3C's external inputs, so the
-tray CHECK is ``tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 255) AND
+tray CHECK is ``tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 33, 255) AND
 tray_id <= 8))``. An upgraded SQLite table is rebuilt to it from upstream's
 CHECKs and from the plain ``tray_id <= 8`` an earlier build of this support
 wrote; a row the latter let through on another unit is dropped.
@@ -165,7 +165,7 @@ def test_the_model_admits_what_the_migration_does():
     assert (
         checks["ck_tray_id_range"]
         == TRAY_ID_CHECK
-        == ("tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 255) AND tray_id <= 8))")
+        == ("tray_id >= 0 AND (tray_id <= 3 OR (ams_id IN (32, 33, 255) AND tray_id <= 8))")
     )
 
 
@@ -187,8 +187,9 @@ def test_the_request_schema_admits_the_ams3h():
     from backend.app.schemas.spoolman import SlotAmsId, SlotTrayId
 
     assert TypeAdapter(SlotAmsId).validate_python(32) == 32
+    assert TypeAdapter(SlotAmsId).validate_python(33) == 33
     assert TypeAdapter(SlotTrayId).validate_python(8) == 8
-    for bad_ams in (8, 31, 33):
+    for bad_ams in (8, 31, 192):
         with pytest.raises(ValidationError):
             TypeAdapter(SlotAmsId).validate_python(bad_ams)
     with pytest.raises(ValidationError):
