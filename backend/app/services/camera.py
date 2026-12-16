@@ -1017,22 +1017,20 @@ async def rtsp_port_open(ip_address: str, model: str | None, timeout: float = 2.
 async def _capture_fallback_frame_bytes(ip_address: str, access_code: str, budget: float) -> bytes | None:
     """A frame for an RTSP model whose port 322 gave nothing (LAN Only Liveview off).
 
-    In order: the cloud camera stream when one is already running for the
-    printer, the port 6000 preview image (as the slicers show when no live view
-    runs), then the cloud camera, which starts a stream for later requests.
+    LAN first: the port 6000 preview image (as the slicers show when no live view runs). Only when the printer
+    gives no preview (it refuses one while printing) does the cloud camera answer: a stream already running for
+    the printer, or a new one. A working preview starts no cloud stream, so a running one idles out.
     """
     from backend.app.services import camera_cloud
-
-    frame = camera_cloud.running_frame(ip_address)
-    if frame:
-        logger.info("Using the cloud camera frame for %s: %s bytes", ip_address, len(frame))
-        return frame
 
     started = time.monotonic()
     frame = await preview_frame_if_allowed(ip_address, access_code, timeout=float(min(budget, 10)))
     if frame:
-        # Each preview takes about two seconds; the cloud stream, once it runs, answers at once.
-        camera_cloud.start_cloud_stream(ip_address)
+        return frame
+
+    frame = camera_cloud.running_frame(ip_address)
+    if frame:
+        logger.info("No LAN picture from %s; using the cloud camera frame: %s bytes", ip_address, len(frame))
         return frame
 
     frame = await camera_cloud.read_cloud_frame(ip_address, timeout=max(3.0, budget - (time.monotonic() - started)))

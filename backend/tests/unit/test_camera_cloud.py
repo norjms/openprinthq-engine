@@ -481,16 +481,28 @@ def no_preview_memory():
     camera_service._preview_refused_until.clear()
 
 
-async def test_capture_uses_a_running_cloud_stream_before_the_lan_preview(no_preview_memory):
-    preview = AsyncMock(return_value=JPEG_A)
+async def test_capture_prefers_the_lan_preview_over_a_running_cloud_stream(no_preview_memory):
     with (
         patch.object(camera_service, "_capture_rtsp_frame_bytes", AsyncMock(return_value=None)),
-        patch.object(camera_service, "read_preview_frame", preview),
-        patch.object(camera_cloud, "running_frame", return_value=JPEG_B),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=JPEG_A)),
+        patch.object(camera_cloud, "running_frame", return_value=JPEG_B) as running,
     ):
         frame = await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.21", "code", "H2C", 15)
+    assert frame == JPEG_A
+    running.assert_not_called()
+
+
+async def test_capture_uses_a_running_cloud_stream_when_the_preview_is_refused(no_preview_memory):
+    cloud = AsyncMock(return_value=JPEG_A)
+    with (
+        patch.object(camera_service, "_capture_rtsp_frame_bytes", AsyncMock(return_value=None)),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=None)),
+        patch.object(camera_cloud, "running_frame", return_value=JPEG_B),
+        patch.object(camera_cloud, "read_cloud_frame", cloud),
+    ):
+        frame = await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.31", "code", "H2C", 15)
     assert frame == JPEG_B
-    preview.assert_not_awaited()
+    cloud.assert_not_awaited()
 
 
 async def test_capture_falls_back_to_the_cloud_when_the_preview_is_refused(no_preview_memory):
@@ -598,15 +610,16 @@ async def test_start_cloud_stream_without_the_bundle_does_nothing(monkeypatch, t
     read.assert_not_called()
 
 
-async def test_a_working_preview_also_starts_the_cloud_stream(no_preview_memory):
+async def test_a_working_preview_starts_no_cloud_stream(no_preview_memory):
     with (
         patch.object(camera_service, "_capture_rtsp_frame_bytes", AsyncMock(return_value=None)),
         patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=JPEG_A)),
-        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "read_cloud_frame", AsyncMock()) as cloud,
         patch.object(camera_cloud, "start_cloud_stream") as start,
     ):
         assert await camera_service._capture_camera_frame_bytes_uncoalesced("192.0.2.33", "code", "H2D", 15) == JPEG_A
-    start.assert_called_once_with("192.0.2.33")
+    start.assert_not_called()
+    cloud.assert_not_awaited()
 
 
 async def _parts(gen, n):
@@ -619,68 +632,68 @@ async def _parts(gen, n):
     return out
 
 
-async def test_no_rtsp_stream_shows_previews_until_the_cloud_sends_then_the_cloud_frames(no_preview_memory):
+async def test_no_rtsp_stream_keeps_to_lan_previews_while_they_work(no_preview_memory):
     from backend.app.api.routes import camera as camera_routes
-
-    # Ordered by calls, not by the clock: the cloud's first frame comes only once the second preview has
-    # started, and that preview never finishes, so the parts are preview, cloud, cloud.
-    previews = 0
-
-    async def next_cloud(_ip, after, _timeout):
-        if after == 0.0:
-            while previews < 2:
-                await asyncio.sleep(0.01)
-            return JPEG_B, 1.0
-        return (JPEG_A, after + 1.0) if after < 3.0 else None
-
-    async def slow_preview(*_args, **_kw):
-        nonlocal previews
-        previews += 1
-        if previews > 1:
-            await asyncio.sleep(30)
-        await asyncio.sleep(0.05)
-        return JPEG_A
 
     with (
         patch.object(camera_cloud, "start_cloud_stream") as start,
-        patch.object(camera_cloud, "running_frame", return_value=None),
-        patch.object(camera_cloud, "cloud_stream_pending", return_value=True),
-        patch.object(camera_cloud, "next_cloud_frame", side_effect=next_cloud),
-        patch.object(camera_service, "read_preview_frame", AsyncMock(side_effect=slow_preview)) as preview,
+        patch.object(camera_cloud, "next_cloud_frame", AsyncMock(return_value=(JPEG_B, 1.0))) as cloud,
+        patch.object(camera_service, "read_preview_frame", AsyncMock(side_effect=[JPEG_A, JPEG_A, JPEG_A])),
     ):
         parts = await _parts(
             camera_routes.generate_no_rtsp_mjpeg_stream("192.0.2.34", "code", "H2D", fps=30, printer_id=None), 3
         )
-    assert [p.endswith(f + b"\r\n") for p, f in zip(parts, (JPEG_A, JPEG_B, JPEG_A), strict=True)] == [True] * 3
+    assert all(p.endswith(JPEG_A + b"\r\n") for p in parts)
     assert all(p.startswith(b"--frame\r\nContent-Type: image/jpeg\r\n") for p in parts)
-    assert preview.await_count == 2  # back to back until the cloud sent; none after
-    start.assert_called()
+    start.assert_not_called()
+    cloud.assert_not_awaited()
 
 
-async def test_no_rtsp_stream_shows_the_clouds_first_frame_when_the_preview_never_comes(no_preview_memory):
+async def test_no_rtsp_stream_uses_the_cloud_when_the_preview_is_refused_and_lan_again_after(
+    no_preview_memory, monkeypatch
+):
     from backend.app.api.routes import camera as camera_routes
 
     async def next_cloud(_ip, after, _timeout):
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.01)
         return JPEG_B, after + 1.0
 
-    async def silent_preview(*_args, **_kw):
-        await asyncio.sleep(30)
-
+    # Refused once: the next minute's pictures come from the cloud without asking the printer again.
+    preview = AsyncMock(side_effect=[None, JPEG_A])
     with (
-        patch.object(camera_cloud, "start_cloud_stream"),
-        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "start_cloud_stream") as start,
         patch.object(camera_cloud, "cloud_stream_pending", return_value=True),
         patch.object(camera_cloud, "next_cloud_frame", side_effect=next_cloud),
-        patch.object(camera_service, "read_preview_frame", AsyncMock(side_effect=silent_preview)),
+        patch.object(camera_service, "read_preview_frame", preview),
     ):
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        parts = await _parts(
-            camera_routes.generate_no_rtsp_mjpeg_stream("192.0.2.36", "code", "H2C", fps=30, printer_id=None), 1
-        )
-        assert loop.time() - started < 1
-    assert parts[0].endswith(JPEG_B + b"\r\n")
+        gen = camera_routes.generate_no_rtsp_mjpeg_stream("192.0.2.36", "code", "H2C", fps=30, printer_id=None)
+        parts = [await gen.__anext__() for _ in range(3)]
+        assert all(p.endswith(JPEG_B + b"\r\n") for p in parts)
+        assert preview.await_count == 1
+        start.assert_called()
+        # Once the refusal is no longer remembered, LAN is asked first again and wins.
+        camera_service._preview_refused_until.clear()
+        assert (await gen.__anext__()).endswith(JPEG_A + b"\r\n")
+        await gen.aclose()
+    assert preview.await_count == 2
+
+
+async def test_no_rtsp_stream_ends_once_port_322_opens(no_preview_memory, monkeypatch):
+    from backend.app.api.routes import camera as camera_routes
+
+    monkeypatch.setattr(camera_routes, "RTSP_RECHECK_S", 0.0)
+    with (
+        patch.object(camera_routes, "rtsp_port_open", AsyncMock(return_value=True)),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=JPEG_A)) as preview,
+    ):
+        parts = [
+            part
+            async for part in camera_routes.generate_no_rtsp_mjpeg_stream(
+                "192.0.2.39", "code", "H3C", fps=30, printer_id=None
+            )
+        ]
+    assert parts == []
+    preview.assert_not_awaited()
 
 
 async def test_cloud_stream_pending_follows_that_printers_own_start():
