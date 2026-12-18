@@ -1245,6 +1245,11 @@ class PrintOptions:
 @dataclass
 class PrinterState:
     connected: bool = False
+    # time.monotonic() of the latest project_file handed to the OBN signer, and
+    # of the signer reporting that the printer refused one (Developer Mode off).
+    # The print watchdog uses them to judge a signed start; see _send_control.
+    signed_project_file_at: float | None = None
+    signed_project_file_refused_at: float | None = None
     state: str = "unknown"
     current_print: str | None = None
     subtask_name: str | None = None
@@ -1785,6 +1790,9 @@ class BambuMQTTClient:
         # reason); cleared when the next start is sent. The start watchdog
         # reads it to stop waiting for a print that will not come.
         self.last_start_refusal: tuple[str, str | None] | None = None
+        # Outcome of the latest command sent through the OBN signer (Developer
+        # Mode off); see _send_control.
+        self.last_signed_result: bambu_signed_control.SignedResult | None = None
         self._is_dual_nozzle: bool = False  # Set when device.extruder.info has >= 2 entries
         self._message_log: deque[MQTTLogEntry] = deque(maxlen=100)
         self._logging_enabled: bool = False
@@ -8193,10 +8201,25 @@ class BambuMQTTClient:
         # Sign through OBN in that case; Developer-Mode printers and any without
         # the OBN bundle fall through to the direct publish, as send_gcode does.
         if self.state.developer_mode is False and bambu_signed_control.send_signed(
-            self.serial_number, self.ip_address, self.access_code, command, qos=qos
+            self.serial_number,
+            self.ip_address,
+            self.access_code,
+            command,
+            qos=qos,
+            on_result=self._on_signed_result,
         ):
+            if (command.get("print") or {}).get("command") == "project_file":
+                self.state.signed_project_file_at = time.monotonic()
             return
         self._client.publish(self.topic_publish, json.dumps(command), qos=qos)
+
+    def _on_signed_result(self, result: bambu_signed_control.SignedResult) -> None:
+        # Called on the signer's worker thread once the printer has answered (or
+        # the send failed). The print watchdog reads the refusal time to tell a
+        # start the printer refused from a stale HMS left by an earlier command.
+        self.last_signed_result = result
+        if result.command == "project_file" and result.accepted is False:
+            self.state.signed_project_file_refused_at = result.at
 
     def send_gcode(self, gcode: str) -> bool:
         """Send G-code command(s) to the printer.

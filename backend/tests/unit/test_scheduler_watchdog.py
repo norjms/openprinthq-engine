@@ -751,6 +751,86 @@ class TestWatchdogCommandRejected:
             assert item.dispatch_attempts == 0
 
 
+class TestWatchdogSignedStart:
+    """A start sent through the OBN signer (Developer Mode off).
+
+    The printer keeps HMS 0500_0500_0001_0007 latched from an earlier unsigned
+    command, and the signed project_file only reaches it ten seconds or more
+    after dispatch. That stale fault must not fail the item on the first poll;
+    the signer's own report that the printer refused this start must.
+    """
+
+    @staticmethod
+    def _status(*, refused_at: float | None = None, hms: bool = True, state: str = "IDLE"):
+        import time
+
+        from backend.app.services.bambu_mqtt import HMS_MQTT_VERIFY_FAILED
+
+        return SimpleNamespace(
+            state=state,
+            subtask_id="OLD_SUBTASK",
+            gcode_file="/old.3mf",
+            hms_errors=[SimpleNamespace(full_code=HMS_MQTT_VERIFY_FAILED)] if hms else [],
+            signed_project_file_at=time.monotonic(),
+            signed_project_file_refused_at=refused_at,
+        )
+
+    @staticmethod
+    async def _run(db_session, status):
+        with (
+            patch("backend.app.services.print_scheduler.printer_manager.get_status", MagicMock(return_value=status)),
+            patch(
+                "backend.app.services.print_scheduler.printer_manager.get_client", MagicMock(return_value=MagicMock())
+            ),
+            patch("backend.app.services.print_scheduler.async_session", db_session),
+            patch("backend.app.core.database.async_session", db_session),
+            patch(
+                "backend.app.services.notification_service.notification_service.on_queue_job_failed",
+                AsyncMock(),
+            ),
+        ):
+            await PrintScheduler._watchdog_print_start(
+                queue_item_id=1,
+                printer_id=42,
+                pre_state="IDLE",
+                pre_subtask_id="OLD_SUBTASK",
+                pre_gcode_file="/old.3mf",
+                timeout=0.2,
+                phase_b_timeout=0.2,
+                poll_interval=0.05,
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_stale_fault_does_not_fail_a_signed_start(self, db_session):
+        await self._run(db_session, self._status())
+
+        async with db_session() as db:
+            item = await db.get(PrintQueueItem, 1)
+            assert item.status == "pending", "a stale HMS is not this start's refusal"
+            assert "0500-0500-0001-0007" not in (item.error_message or "")
+
+    @pytest.mark.asyncio
+    async def test_the_signer_reporting_a_refusal_fails_the_item(self, db_session):
+        import time
+
+        status = self._status()
+        status.signed_project_file_refused_at = time.monotonic() + 0.05
+        await self._run(db_session, status)
+
+        async with db_session() as db:
+            item = await db.get(PrintQueueItem, 1)
+            assert item.status == "failed"
+            assert item.dispatch_attempts == 1
+
+    @pytest.mark.asyncio
+    async def test_a_signed_start_that_runs_is_unaffected(self, db_session):
+        await self._run(db_session, self._status(state="RUNNING"))
+
+        async with db_session() as db:
+            item = await db.get(PrintQueueItem, 1)
+            assert item.status == "printing"
+
+
 def _drying_status(state: str, subtask_id: str | None = None, *, drying: dict[int, int] | None = None, **kw):
     """``_status`` plus the ``raw_data['ams']`` shape the drying probe reads.
 

@@ -986,6 +986,32 @@ def _mqtt_commands_rejected(status) -> bool:
     return False
 
 
+def _monotonic_attr(obj, name: str) -> float | None:
+    value = getattr(obj, name, None)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _signed_start_sent_at(status, now: float, window: float = 120.0) -> float | None:
+    """When this dispatch's project_file went to the OBN signer, or None if it was published directly."""
+    sent_at = _monotonic_attr(status, "signed_project_file_at")
+    if sent_at is None or not 0 <= now - sent_at <= window:
+        return None
+    return sent_at
+
+
+def _signed_start_refused(status, since: float) -> bool:
+    """True when the OBN signer reported, after ``since``, that the printer refused a project_file.
+
+    Only a definite answer counts: the printer replying to our sequence_id with
+    an error, or the signed session never reaching it. A send with no answer
+    in its settle window is left to the normal state/subtask watch.
+    """
+    refused_at = _monotonic_attr(status, "signed_project_file_refused_at")
+    return refused_at is not None and refused_at >= since
+
+
 def _drying_ams_ids(status) -> list[int]:
     """AMS unit ids currently running a drying cycle, per firmware telemetry.
 
@@ -11726,6 +11752,16 @@ class PrintScheduler:
         # The printer answered the start with a refusal: nothing will start,
         # and the command was not lost, so no reconnect either.
         start_refusal: tuple[str, str | None] | None = None
+        # A start sent through the OBN signer (Developer Mode off) reaches the
+        # printer ten seconds or more after dispatch, and the printer keeps
+        # HMS_MQTT_VERIFY_FAILED latched from an earlier unsigned command. For
+        # such a start a fault already showing when the watch begins says
+        # nothing about it: it only counts once it has cleared and come back, or
+        # when the signer reports that the printer refused this project_file.
+        # Both are settled on the first poll.
+        watch_started = time.monotonic()
+        signed_at: float | None = None
+        stale_verify_fault: bool | None = None
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             await asyncio.sleep(poll_interval)
@@ -11762,9 +11798,18 @@ class PrintScheduler:
             # over from an earlier job must never abort a print that is visibly
             # running. An actually-refused command leaves the printer idle, so
             # this ordering costs the detection nothing.
-            if _mqtt_commands_rejected(status):
+            if stale_verify_fault is None:
+                signed_at = _signed_start_sent_at(status, watch_started)
+                stale_verify_fault = signed_at is not None and _mqtt_commands_rejected(status)
+            if signed_at is not None and _signed_start_refused(status, signed_at):
                 command_rejected = True
                 break
+            if _mqtt_commands_rejected(status):
+                if not stale_verify_fault:
+                    command_rejected = True
+                    break
+            else:
+                stale_verify_fault = False
             refusal = getattr(printer_manager.get_client(printer_id), "last_start_refusal", None)
             if isinstance(refusal, tuple):
                 start_refusal = refusal
