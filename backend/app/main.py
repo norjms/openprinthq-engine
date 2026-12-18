@@ -8721,6 +8721,10 @@ async def reconcile_stale_active_prints(printer_id: int) -> int:
             # The archive it closes, which its names and printer may not find:
             # another printer's plate of it can have started since.
             payload["_reconciled_archive_id"] = archive.id
+        else:
+            # Klipper's end has no archive pipeline to find it by name: it
+            # closes the archive it is given (_klipper_archive_ending).
+            payload["_reconciled_klipper_archive_id"] = archive.id
         if outcome != "aborted":
             # The printer's progress and layer are this job's, so a partial
             # run is charged what it printed rather than nothing.
@@ -9676,6 +9680,70 @@ async def on_print_complete(printer_id: int, data: dict):
         done_completing(printer_id)
 
 
+async def _klipper_archive_ending(db, printer_id: int, data: dict):
+    """The archive a Klipper / Moonraker print's end closes, or None.
+
+    These printers have no 3MF pipeline, but a print they run still gets an
+    archive (and a run) at its start. Their end used to log a Print Log entry
+    and leave the archive ``printing`` for ever, so every reconnect reconciled
+    it again: another log entry, and the plate-clear gate raised again after
+    the user had marked the bed clear.
+
+    A reconciled end names its archive. A live one is the printer's open run,
+    else its newest ``printing`` archive of the same file.
+    """
+    from backend.app.models.archive import PrintArchive
+    from backend.app.services.print_log import open_run_on_printer
+
+    archive = None
+    if data.get("_reconciled"):
+        archive_id = data.get("_reconciled_archive_id") or data.get("_reconciled_klipper_archive_id")
+        if archive_id:
+            archive = await db.get(PrintArchive, archive_id)
+    else:
+        run = await open_run_on_printer(db, printer_id)
+        if run is not None and run.archive_id is not None:
+            archive = await db.get(PrintArchive, run.archive_id)
+        if archive is None:
+            names = [n for n in (data.get("filename"), data.get("subtask_name")) if n]
+            if names:
+                archive = await db.scalar(
+                    select(PrintArchive)
+                    .where(
+                        PrintArchive.printer_id == printer_id,
+                        PrintArchive.status == "printing",
+                        or_(PrintArchive.filename.in_(names), PrintArchive.print_name.in_(names)),
+                    )
+                    .order_by(PrintArchive.id.desc())
+                    .limit(1)
+                )
+    if (
+        archive is None
+        or archive.printer_id != printer_id
+        or archive.status != "printing"
+        or getattr(archive, "deleted_at", None) is not None
+    ):
+        return None
+    return archive
+
+
+async def _close_klipper_queue_item(db, printer_id: int, data: dict, archive_id: int | None, status: str) -> None:
+    """Close the queue job a Klipper print's end belongs to (it stayed ``printing``)."""
+    from backend.app.models.print_queue import PrintQueueItem
+
+    query = select(PrintQueueItem).where(PrintQueueItem.printer_id == printer_id, PrintQueueItem.status == "printing")
+    if data.get("_reconciled"):
+        # A reconciled end closes only the job of the archive it names.
+        if archive_id is None:
+            return
+        query = query.where(PrintQueueItem.archive_id == archive_id)
+    item = (await db.scalars(query.order_by(PrintQueueItem.id.desc()).limit(1))).first()
+    if item is None or not await _completion_belongs_to_queue_item(db, item, data):
+        return
+    item.status = "cancelled" if status == "aborted" else status
+    item.completed_at = datetime.now(timezone.utc)
+
+
 async def _close_out_print(printer_id: int, data: dict):
     import time
 
@@ -9856,14 +9924,22 @@ async def _close_out_print(printer_id: int, data: dict):
                     data.get("filament_type"),
                     (_completed_at - _started_at).total_seconds() if (_started_at and _completed_at) else None,
                 )
+                _k_archive = await _klipper_archive_ending(_klip_session, printer_id, data)
+                _k_reconciled = bool(data.get("_reconciled"))
+                if _k_reconciled and data.get("_reconciled_completed_at"):
+                    _completed_at = data["_reconciled_completed_at"]
+                if _started_at is None and _k_archive is not None:
+                    _started_at = _k_archive.started_at
                 await write_log_entry(
                     _klip_session,
                     status=_log_status,
+                    archive_id=_k_archive.id if _k_archive is not None else None,
                     print_name=(data.get("filename") or data.get("subtask_name")),
                     printer_name=_klip_printer.name,
                     printer_id=printer_id,
                     started_at=_started_at,
                     completed_at=_completed_at,
+                    reconciled=_k_reconciled,
                     filament_used_grams=data.get("filament_used_grams"),
                     filament_type=data.get("filament_type"),
                     cost=_k_cost,
@@ -9872,8 +9948,31 @@ async def _close_out_print(printer_id: int, data: dict):
                     created_by_id=_user.get("user_id"),
                     created_by_username=_user.get("username"),
                 )
+                _k_status = "aborted" if _final_status in ("aborted", "cancelled") else _final_status
+                if _k_archive is not None:
+                    # Close the archive, so the reconnect reconcile stops
+                    # finding it ``printing`` and closing it out again.
+                    _k_archive.status = _k_status
+                    _k_archive.completed_at = _completed_at
+                    _k_archive.failure_reason = (
+                        "noStatusUpdate"
+                        if _k_reconciled and _k_status in ("aborted", "failed")
+                        else derive_failure_reason(_k_status, None)
+                    )
+                await _close_klipper_queue_item(
+                    _klip_session,
+                    printer_id,
+                    data,
+                    _k_archive.id if _k_archive is not None else None,
+                    _k_status,
+                )
                 await _klip_session.commit()
-                logger.info("[CALLBACK] Klipper print logged (live-only, no archive) for printer %s", printer_id)
+                logger.info(
+                    "[CALLBACK] Klipper print logged for printer %s (archive %s closed as %s)",
+                    printer_id,
+                    _k_archive.id if _k_archive is not None else None,
+                    _k_status,
+                )
     except Exception:
         logger.exception("[CALLBACK] Klipper print-complete logging failed for printer %s", printer_id)
         _is_klipper_print = True  # still skip the Bambu pipeline; it can't apply
