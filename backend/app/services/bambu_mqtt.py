@@ -7129,7 +7129,9 @@ class BambuMQTTClient:
             # Remember this dispatch so its echo on the topic is recognised as
             # ours rather than logged as a slicer's.
             self._own_project_file_key = self._project_file_key(command["print"])
-            self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+            # project_file (print dispatch) is firmware-verified: sign it when
+            # the printer is not in Developer Mode.
+            self._send_control(command, qos=1)
             # Record what we dispatched so /cover can pick the right plate
             # thumbnail even when the printer's gcode_file echo is just the
             # 3MF filename without a plate path (#1166). Match the same
@@ -8184,6 +8186,18 @@ class BambuMQTTClient:
 
         return True
 
+    def _send_control(self, command: dict, qos: int = 1) -> None:
+        # Firmware verifies control commands (gcode_line, project_file,
+        # ams_change_filament) when the printer is cloud-paired and not in
+        # Developer Mode, dropping an unsigned one with HMS 0500050000010007.
+        # Sign through OBN in that case; Developer-Mode printers and any without
+        # the OBN bundle fall through to the direct publish, as send_gcode does.
+        if self.state.developer_mode is False and bambu_signed_control.send_signed(
+            self.serial_number, self.ip_address, self.access_code, command, qos=qos
+        ):
+            return
+        self._client.publish(self.topic_publish, json.dumps(command), qos=qos)
+
     def send_gcode(self, gcode: str) -> bool:
         """Send G-code command(s) to the printer.
 
@@ -8201,18 +8215,9 @@ class BambuMQTTClient:
 
         self._sequence_id += 1
         command = {"print": {"command": "gcode_line", "param": gcode, "sequence_id": str(self._sequence_id)}}
-        # When the printer is cloud-paired and NOT in Developer Mode, its firmware
-        # verifies every control command and drops an unsigned one with HMS
-        # 0500050000010007. Sign it through OBN instead; Developer-Mode printers
-        # (and any printer without the OBN signing bundle) fall through to the
-        # direct publish below.
-        if self.state.developer_mode is False and bambu_signed_control.send_signed(
-            self.serial_number, self.ip_address, self.access_code, command, qos=1
-        ):
-            logger.debug("[%s] Sent signed G-code: %s...", self.serial_number, gcode[:50])
-            return True
-        # Use QoS 1 for reliable delivery (at least once)
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        # gcode_line is a firmware-verified control command: sign it when the
+        # printer is not in Developer Mode (QoS 1 for at-least-once delivery).
+        self._send_control(command, qos=1)
         logger.debug("[%s] Sent G-code: %s...", self.serial_number, gcode[:50])
         return True
 
@@ -8488,7 +8493,8 @@ class BambuMQTTClient:
             slot + 1,
             command_json,
         )
-        client.publish(self.topic_publish, command_json, qos=1)
+        # ams_change_filament is firmware-verified: sign when not in Developer Mode.
+        self._send_control(command, qos=1)
         if load:
             self.state.pending_tray_target = tray_id
             self.state.pending_tray_target_at = time.monotonic()
@@ -8580,7 +8586,8 @@ class BambuMQTTClient:
 
         command_json = json.dumps(command)
         logger.info("[%s] Publishing ams_change_filament command: %s", self.serial_number, command_json)
-        self._client.publish(self.topic_publish, command_json, qos=1)
+        # ams_change_filament is firmware-verified: sign when not in Developer Mode.
+        self._send_control(command, qos=1)
         logger.info("[%s] Loading filament from tray %s (AMS %s slot %s)", self.serial_number, tray_id, ams_id, slot_id)
 
         # Track this load request for H2D dual-nozzle disambiguation
@@ -8695,7 +8702,8 @@ class BambuMQTTClient:
 
         command_json = json.dumps(command)
         logger.info("[%s] Publishing ams_change_filament (unload) command: %s", self.serial_number, command_json)
-        self._client.publish(self.topic_publish, command_json, qos=1)
+        # ams_change_filament is firmware-verified: sign when not in Developer Mode.
+        self._send_control(command, qos=1)
         logger.info("[%s] Unloading filament (tray_now was %s)", self.serial_number, tray_now)
 
         # Clear tracked load request since we're unloading
