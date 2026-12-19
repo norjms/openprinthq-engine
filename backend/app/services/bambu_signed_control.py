@@ -81,6 +81,9 @@ bambusource_log_stderr = 1
 # Long enough for connect, the two-phase app cert install and the settle.
 _SEND_TIMEOUT_S = 45
 _RAW_SETTLE_S = 5
+# How long a caller waiting for the printer's answer to a signed command
+# should allow: a whole send (connect, app cert install, publish).
+SIGNED_REPLY_TIMEOUT_S = _SEND_TIMEOUT_S + 5
 _QUEUE_MAX = 32
 
 _workers: dict[str, _Worker] = {}
