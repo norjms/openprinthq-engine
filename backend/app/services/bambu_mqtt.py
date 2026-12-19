@@ -1836,7 +1836,10 @@ class BambuMQTTClient:
         # keyed by the sequence_id we sent, so two concurrent requests for
         # different nozzle sizes can't steal each other's response (#1748).
         # Value: {"nozzle": str, "event": asyncio.Event, "profiles": list | None}.
-        self._sequence_id: int = 0
+        # Bambu firmware rejects a signed command whose sequence_id is below
+        # 2000 with 84033545 ("need reset device pub key"); Bambu Studio uses
+        # 20000 and up. Start there so every id we hand the OBN signer passes.
+        self._sequence_id: int = 20000
         self._pending_kprofile_requests: dict[str, dict] = {}
         # The printer's calibration table, one bucket per nozzle diameter.
         #
@@ -8222,9 +8225,11 @@ class BambuMQTTClient:
         body = command.get("print")
         if self.state.developer_mode is False and isinstance(body, dict):
             signed_command = command
-            if str(body.get("sequence_id", "")) in ("", "0"):
-                # The signed reply is matched by sequence_id; "0" is what the
-                # printer uses for its own messages.
+            seq = str(body.get("sequence_id", ""))
+            if not seq.isdigit() or int(seq) < 2000:
+                # The firmware refuses a signed command whose sequence_id is
+                # below 2000 (84033545), and the signed reply is matched by
+                # sequence_id, so "0" -- the printer's own -- won't do either.
                 self._sequence_id += 1
                 signed_command = {**command, "print": {**body, "sequence_id": str(self._sequence_id)}}
             if bambu_signed_control.send_signed(
