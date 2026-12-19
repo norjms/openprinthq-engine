@@ -43,6 +43,33 @@ def test_verify_failed_reply():
     assert r.reason == "mqtt message verify failed"
 
 
+def test_a_query_answered_without_a_verify_error_counts_as_accepted():
+    # The H3C's answer to a signed extrusion_cali_get with no saved profiles.
+    out = "\n".join(
+        [
+            _ev("session_ready", got=True),
+            _ev("send_raw_rc", rc=0, iter=0),
+            _reply("extrusion_cali_get", "20003", result="fail", reason="Cann't find"),
+        ]
+    )
+    r = sc.parse_runner_output(out, "extrusion_cali_get", "20003")
+    assert r.accepted is True
+    assert r.reason == "Cann't find"
+
+
+def test_low_sequence_id_refusal_is_a_refusal():
+    out = "\n".join(
+        [
+            _ev("session_ready", got=True),
+            _ev("send_raw_rc", rc=0, iter=0),
+            _reply("extrusion_cali_get", "3", result="fail", reason="mqtt message verify failed", err_code=84033545),
+        ]
+    )
+    r = sc.parse_runner_output(out, "extrusion_cali_get", "3")
+    assert r.accepted is False
+    assert r.err_code == 84033545
+
+
 def test_session_never_connected_is_a_failure_even_with_exit_0():
     # What plugin_runner printed when printer.cer was missing.
     out = "\n".join(
