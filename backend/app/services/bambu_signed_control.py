@@ -81,6 +81,9 @@ bambusource_log_stderr = 1
 # Long enough for connect, the two-phase app cert install and the settle.
 _SEND_TIMEOUT_S = 45
 _RAW_SETTLE_S = 5
+# How long a caller waiting for the printer's answer to a signed command
+# should allow: a whole send (connect, app cert install, publish).
+SIGNED_REPLY_TIMEOUT_S = _SEND_TIMEOUT_S + 5
 _QUEUE_MAX = 32
 
 _workers: dict[str, _Worker] = {}
@@ -241,7 +244,13 @@ def _send_one(serial: str, ip: str, access_code: str, payload: str, qos: int) ->
 
     result = parse_runner_output(proc.stdout, command, seq)
     if result.accepted:
-        logger.info("[%s] signed %s seq=%s accepted by the printer", serial, command, seq)
+        logger.info(
+            "[%s] signed %s seq=%s accepted by the printer%s",
+            serial,
+            command,
+            seq,
+            f" (answer: {result.reason})" if result.reason and result.reason.upper() != "SUCCESS" else "",
+        )
     elif result.accepted is None:
         logger.warning(
             "[%s] signed %s seq=%s published, no answer from the printer (exit %s; %s)",
@@ -320,17 +329,13 @@ def parse_runner_output(stdout: str, command: str, seq: str | None) -> SignedRes
     if reply is not None:
         err = reply.get("err_code")
         err_code = err if isinstance(err, int) else None
-        result = str(reply.get("result") or "").lower()
-        ok = result == "success" and not err_code
-        return SignedResult(
-            command,
-            seq,
-            ok,
-            "reply",
-            err_code=err_code,
-            reason=None if ok else (str(reply.get("reason")) if reply.get("reason") is not None else None),
-            at=now,
-        )
+        reason = str(reply.get("reason")) if reply.get("reason") is not None else None
+        # "accepted" means the printer verified and took the command. A query's
+        # ordinary answer -- result "fail", reason "Cann't find" for an empty
+        # K-profile table -- is still a verified command; a refusal carries an
+        # err_code or a verify-failure reason.
+        refused = bool(err_code) or "verify" in (reason or "").lower()
+        return SignedResult(command, seq, not refused, "reply", err_code=err_code, reason=reason, at=now)
     if not connected:
         return SignedResult(command, seq, False, "connect", at=now)
     if send_rc is None or send_rc != 0:
