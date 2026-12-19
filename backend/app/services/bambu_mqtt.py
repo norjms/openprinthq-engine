@@ -1861,6 +1861,8 @@ class BambuMQTTClient:
         # on both an X1C and an H2D (#2718). Filled by the MQTT thread, drained
         # by await_cali_ack.
         self._pending_cali_acks: dict[str, dict | None] = {}
+        # K-profile writes sent through the OBN signer; their answer comes later.
+        self._signed_cali_seqs: set[str] = set()
         # Objects sent in skip_objects that the printer's s_obj list has not
         # shown yet: object id -> when it was sent. And the ids of each
         # command by its sequence_id, for its answer.
@@ -6689,7 +6691,7 @@ class BambuMQTTClient:
                 }
             }
             logger.debug("[%s] Sending K-profile priming request", self.serial_number)
-            self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+            self._send_control(command, qos=1)
 
     def connect(self, loop: asyncio.AbstractEventLoop | None = None):
         """Connect to the printer MQTT broker.
@@ -7163,7 +7165,7 @@ class BambuMQTTClient:
         """Stop the current print job."""
         if self._client and self.state.connected:
             command = {"print": {"command": "stop", "sequence_id": "0"}}
-            self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+            self._send_control(command, qos=1)
             logger.info("[%s] Sent stop print command", self.serial_number)
             return True
         return False
@@ -7295,7 +7297,7 @@ class BambuMQTTClient:
         }
 
         command_json = json.dumps(command)
-        self._client.publish(self.topic_publish, command_json, qos=1)
+        self._send_control(command, qos=1)
         logger.debug("[%s] Set print option: %s=%s", self.serial_number, option_name, enabled)
 
         # Set hold timer
@@ -7376,7 +7378,7 @@ class BambuMQTTClient:
         }
 
         command_json = json.dumps(command)
-        self._client.publish(self.topic_publish, command_json, qos=1)
+        self._send_control(command, qos=1)
         logger.info(
             f"[{self.serial_number}] Starting calibration: "
             f"bed_leveling={bed_leveling}, vibration={vibration}, "
@@ -7521,7 +7523,7 @@ class BambuMQTTClient:
         # Paired with the ams_filament_drying response-payload INFO log so
         # both halves of the conversation land in the bundle by default.
         wire_json = json.dumps(command)
-        self._client.publish(self.topic_publish, wire_json, qos=1)
+        self._send_control(command, qos=1)
         logger.info(
             "[%s] Sent ams_filament_drying: %s",
             self.serial_number,
@@ -7761,8 +7763,11 @@ class BambuMQTTClient:
 
             # Wait for the response (the handler matches it back to this entry)
             try:
-                self._client.publish(self.topic_publish, json.dumps(command), qos=1)
-                await asyncio.wait_for(request["event"].wait(), timeout=timeout)
+                signed = self._send_control(command, qos=1)
+                await asyncio.wait_for(
+                    request["event"].wait(),
+                    timeout=max(timeout, bambu_signed_control.SIGNED_REPLY_TIMEOUT_S) if signed else timeout,
+                )
                 profiles = request["profiles"] or []
                 logger.info(
                     f"[{self.serial_number}] Got {len(profiles)} K-profiles for nozzle={nozzle_diameter} on attempt {attempt + 1}"
@@ -7790,7 +7795,8 @@ class BambuMQTTClient:
         """
         self._pending_cali_acks[seq_id] = None
         try:
-            self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+            if self._send_control(command, qos=1):
+                self._signed_cali_seqs.add(seq_id)
         except Exception:
             self._pending_cali_acks.pop(seq_id, None)
             raise
@@ -7810,6 +7816,9 @@ class BambuMQTTClient:
         for at most a few hundred milliseconds, against the cross-thread
         event plumbing it would otherwise take.
         """
+        if seq_id in self._signed_cali_seqs:
+            self._signed_cali_seqs.discard(seq_id)
+            timeout = max(timeout, bambu_signed_control.SIGNED_REPLY_TIMEOUT_S)
         deadline = time.monotonic() + timeout
         try:
             while time.monotonic() < deadline:
@@ -8075,7 +8084,7 @@ class BambuMQTTClient:
             return False
 
         command = {"print": {"command": "pause", "sequence_id": "0"}}
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        self._send_control(command, qos=1)
         logger.info("[%s] Sent pause print command", self.serial_number)
         return True
 
@@ -8086,7 +8095,7 @@ class BambuMQTTClient:
             return False
 
         command = {"print": {"command": "resume", "sequence_id": "0"}}
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        self._send_control(command, qos=1)
         logger.info("[%s] Sent resume print command", self.serial_number)
         return True
 
@@ -8097,7 +8106,7 @@ class BambuMQTTClient:
             return False
 
         command = {"print": {"command": "clean_print_error", "sequence_id": "0"}}
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        self._send_control(command, qos=1)
         self.state.hms_errors = []
         logger.info("[%s] Sent clear HMS errors command", self.serial_number)
         return True
@@ -8180,7 +8189,7 @@ class BambuMQTTClient:
 
         self._sequence_id += 1
         command = {"print": {"sequence_id": str(self._sequence_id), "command": "skip_objects", "obj_list": obj_list}}
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        self._send_control(command, qos=1)
         logger.info("[%s] Sent skip_objects command: %s", self.serial_number, obj_list)
         sent_at = time.monotonic()
         for oid in obj_list:
@@ -8194,24 +8203,43 @@ class BambuMQTTClient:
 
         return True
 
-    def _send_control(self, command: dict, qos: int = 1) -> None:
-        # Firmware verifies control commands (gcode_line, project_file,
-        # ams_change_filament) when the printer is cloud-paired and not in
-        # Developer Mode, dropping an unsigned one with HMS 0500050000010007.
-        # Sign through OBN in that case; Developer-Mode printers and any without
-        # the OBN bundle fall through to the direct publish, as send_gcode does.
-        if self.state.developer_mode is False and bambu_signed_control.send_signed(
-            self.serial_number,
-            self.ip_address,
-            self.access_code,
-            command,
-            qos=qos,
-            on_result=self._on_signed_result,
-        ):
-            if (command.get("print") or {}).get("command") == "project_file":
-                self.state.signed_project_file_at = time.monotonic()
-            return
+    def _send_control(self, command: dict, qos: int = 1) -> bool:
+        """Publish one command, signed through OBN when the printer requires it.
+
+        A cloud-paired printer with Developer Mode off verifies every ``print``
+        command -- control and query alike -- and answers an unsigned one with
+        "mqtt message verify failed" and HMS 0500050000010007. Those go through
+        the OBN signer, the same plugin OrcaSlicer signs with. Other namespaces
+        (``pushing``, ``info``, ``system``, ``xcam``) are published directly:
+        the signer only signs ``print``, and the printers answer those unsigned.
+        Developer-Mode printers, and any without the OBN bundle, get the direct
+        publish as before.
+
+        Returns True when the command went to the signer, so a caller that waits
+        for the printer's answer can allow for the signed session (seconds, not
+        milliseconds).
+        """
+        body = command.get("print")
+        if self.state.developer_mode is False and isinstance(body, dict):
+            signed_command = command
+            if str(body.get("sequence_id", "")) in ("", "0"):
+                # The signed reply is matched by sequence_id; "0" is what the
+                # printer uses for its own messages.
+                self._sequence_id += 1
+                signed_command = {**command, "print": {**body, "sequence_id": str(self._sequence_id)}}
+            if bambu_signed_control.send_signed(
+                self.serial_number,
+                self.ip_address,
+                self.access_code,
+                signed_command,
+                qos=qos,
+                on_result=self._on_signed_result,
+            ):
+                if body.get("command") == "project_file":
+                    self.state.signed_project_file_at = time.monotonic()
+                return True
         self._client.publish(self.topic_publish, json.dumps(command), qos=qos)
+        return False
 
     def _on_signed_result(self, result: bambu_signed_control.SignedResult) -> None:
         # Called on the signer's worker thread once the printer has answered (or
@@ -8327,7 +8355,7 @@ class BambuMQTTClient:
             return False
 
         command = {"print": {"command": "print_speed", "param": str(mode), "sequence_id": "0"}}
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        self._send_control(command, qos=1)
         logger.info("[%s] Set print speed mode to %s", self.serial_number, mode)
         return True
 
@@ -8374,7 +8402,7 @@ class BambuMQTTClient:
             "print": {"command": "set_airduct", "modeId": mode_id, "sequence_id": str(self._sequence_id), "submode": -1}
         }
         # Use QoS 1 for reliable delivery
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        self._send_control(command, qos=1)
         logger.info(
             "[%s] Set airduct mode to %s (modeId=%s, seq=%s)", self.serial_number, mode, mode_id, self._sequence_id
         )
@@ -8438,7 +8466,7 @@ class BambuMQTTClient:
         command = {
             "print": {"command": "select_extruder", "extruder_index": extruder, "sequence_id": str(self._sequence_id)}
         }
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        self._send_control(command, qos=1)
         logger.info(
             "[%s] Sent select_extruder command: extruder_index=%s (0=right, 1=left)", self.serial_number, extruder
         )
@@ -8754,7 +8782,7 @@ class BambuMQTTClient:
             return False
 
         command = {"print": {"command": "ams_control", "param": action, "sequence_id": "0"}}
-        self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+        self._send_control(command, qos=1)
         logger.info("[%s] AMS control: %s", self.serial_number, action)
         return True
 
@@ -8855,7 +8883,8 @@ class BambuMQTTClient:
         command = {"print": {**print_command, "sequence_id": seq_id}}
         self._pending_rfid_acks[seq_id] = None
         try:
-            self._client.publish(self.topic_publish, json.dumps(command), qos=1)
+            if self._send_control(command, qos=1):
+                timeout = max(timeout, bambu_signed_control.SIGNED_REPLY_TIMEOUT_S)
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 ack = self._pending_rfid_acks.get(seq_id)
@@ -8973,7 +9002,7 @@ class BambuMQTTClient:
             f"[{self.serial_number}] Publishing ams_filament_setting: AMS {ams_id}, tray {tray_id}, tray_info_idx={tray_info_idx}, setting_id={setting_id}"
         )
         logger.debug("[%s] ams_filament_setting command: %s", self.serial_number, command_json)
-        self._client.publish(self.topic_publish, command_json, qos=1)
+        self._send_control(command, qos=1)
         self._last_ams_cmd_time = time.monotonic()
         return True
 
@@ -9041,7 +9070,7 @@ class BambuMQTTClient:
         command_json = json.dumps(command)
         logger.info("[%s] Resetting AMS slot: AMS %s, tray %s", self.serial_number, ams_id, tray_id)
         logger.debug("[%s] reset_ams_slot command: %s", self.serial_number, command_json)
-        self._client.publish(self.topic_publish, command_json, qos=1)
+        self._send_control(command, qos=1)
         self._last_ams_cmd_time = time.monotonic()
         return True
 
@@ -9132,7 +9161,7 @@ class BambuMQTTClient:
             f"[{self.serial_number}] Publishing extrusion_cali_sel: AMS {ams_id}, tray {tray_id}, cali_idx={cali_idx}"
         )
         logger.debug("[%s] extrusion_cali_sel command: %s", self.serial_number, command_json)
-        self._client.publish(self.topic_publish, command_json, qos=1)
+        self._send_control(command, qos=1)
         return True
 
     def extrusion_cali_set(
@@ -9210,7 +9239,7 @@ class BambuMQTTClient:
         command_json = json.dumps(command)
         logger.info("[%s] Publishing extrusion_cali_set: tray %s, k_value=%s", self.serial_number, tray_id, k_value)
         logger.debug("[%s] extrusion_cali_set command: %s", self.serial_number, command_json)
-        self._client.publish(self.topic_publish, command_json, qos=1)
+        self._send_control(command, qos=1)
         return True
 
     def execute_hms_action(self, print_error: str, action: str, job_id: str | None = None) -> bool:
@@ -9244,7 +9273,7 @@ class BambuMQTTClient:
         # Always re-push the full state after a command so the modal's underlying
         # status query reflects the new error list (or absence) on the next tick.
         def publish(payload: dict):
-            self._client.publish(self.topic_publish, json.dumps(payload), qos=1)
+            self._send_control(payload, qos=1)
             self._client.publish(
                 self.topic_publish, json.dumps({"pushing": {"command": "pushall", "sequence_id": "0"}}), qos=1
             )
