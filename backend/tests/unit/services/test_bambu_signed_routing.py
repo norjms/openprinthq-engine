@@ -52,11 +52,14 @@ def test_print_commands_are_signed_when_developer_mode_is_off(client, signer, ac
     assert not [p for p in _direct_payloads(client) if (p.get("print") or {}).get("command") == command]
 
 
-def test_a_signed_command_never_carries_sequence_id_zero(client, signer):
+def test_a_signed_command_never_carries_a_sequence_id_below_2000(client, signer):
+    # The firmware answers a signed frame with sequence_id < 2000 with 84033545.
     client.state.developer_mode = False
-    client.pause_print()
-    (sent,) = _signed_commands(signer)
-    assert sent["print"]["sequence_id"] not in ("", "0")
+    client.pause_print()  # sends sequence_id "0"
+    client._prime_kprofile_request()  # uses the client's own counter
+    client.send_gcode("M400")
+    for sent in _signed_commands(signer):
+        assert int(sent["print"]["sequence_id"]) >= 2000, sent
 
 
 def test_developer_mode_on_publishes_directly(client, signer):
