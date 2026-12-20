@@ -173,6 +173,11 @@ def _set_heater(client, heater: str, target: int, nozzle: int = 0) -> bool:
     bambu_style = "set_nozzle_temperature" if heater == "nozzle" else "set_bed_temperature"
     generic = "set_nozzle_temp" if heater == "nozzle" else "set_bed_temp"
     unsupported = getattr(client, "UNSUPPORTED_METHODS", frozenset())
+    # Only a Klipper tool changer has more than two nozzles; everything else
+    # stops at Bambu's left/right pair.
+    tool_count = getattr(client, "tool_count", 2)
+    if heater == "nozzle" and nozzle >= max(int(tool_count) if isinstance(tool_count, int) else 2, 1):
+        raise HTTPException(400, f"This printer has no nozzle {nozzle}")
     if hasattr(client, bambu_style) and bambu_style not in unsupported:
         fn = getattr(client, bambu_style)
         return fn(target, nozzle) if heater == "nozzle" else fn(target)
@@ -912,7 +917,8 @@ async def update_printer(
 
     # Reconnect if connection settings changed
     if any(
-        k in update_data for k in ["ip_address", "access_code", "is_active", "moonraker_port", "endpoint_overrides"]
+        k in update_data
+        for k in ["ip_address", "access_code", "is_active", "moonraker_port", "endpoint_overrides", "klipper_overrides"]
     ):
         printer_manager.disconnect_printer(printer_id)
         if printer.is_active:
@@ -1344,6 +1350,9 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         firmware_version=state.firmware_version,
         developer_mode=state.developer_mode if state else None,
         signed_control=control_is_signed(printer_id, state),
+        klipper_controls=(
+            state.raw_data.get("klipper_controls") if isinstance(state.raw_data.get("klipper_controls"), dict) else None
+        ),
         ams_filament_backup=state.ams_filament_backup if state else None,
         awaiting_plate_clear=printer_manager.is_awaiting_plate_clear(printer_id),
         ejecting=_is_ejecting(printer_id),
@@ -4227,7 +4236,15 @@ async def set_print_speed(
 async def set_nozzle_temperature(
     printer_id: int,
     target: int = Query(..., ge=0, le=320, description="Target nozzle temperature in Celsius; 0 turns heating off"),
-    nozzle: int = Query(0, ge=0, le=1, description="Nozzle/extruder index (0=right/default, 1=left)"),
+    nozzle: int = Query(
+        0,
+        ge=0,
+        le=15,
+        description=(
+            "Nozzle/extruder index. Bambu dual-nozzle: 0=right/default, 1=left. "
+            "Klipper: the extruder index (0=extruder, 1=extruder1, ...)"
+        ),
+    ),
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
@@ -4296,10 +4313,13 @@ async def set_chamber_temperature(
     if not printer:
         raise HTTPException(404, "Printer not found")
 
-    if not supports_chamber_heater(printer.model):
+    client = printer_manager.get_client(printer_id)
+    # A Klipper printer heats its chamber only when its config defines the
+    # chamber as a heater_generic (discovered per printer, see klipper/controls.py).
+    klipper_heater = getattr(client, "has_chamber_heater", False) is True
+    if not supports_chamber_heater(printer.model) and not klipper_heater:
         raise HTTPException(400, f"Model {printer.model or 'unknown'} does not have an active chamber heater")
 
-    client = printer_manager.get_client(printer_id)
     if not client:
         raise HTTPException(400, "Printer not connected")
 
