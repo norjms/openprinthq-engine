@@ -2343,7 +2343,11 @@ async def list_project_versions(
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     folders = (
-        (await db.execute(select(LibraryFolder).where(LibraryFolder.project_id == project_id).order_by(LibraryFolder.id)))
+        (
+            await db.execute(
+                select(LibraryFolder).where(LibraryFolder.project_id == project_id).order_by(LibraryFolder.id)
+            )
+        )
         .scalars()
         .all()
     )

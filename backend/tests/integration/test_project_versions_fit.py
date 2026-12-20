@@ -73,7 +73,9 @@ def test_fit_stages_never_orient():
 
 
 def test_left_the_bed_reads_the_slicers_reasons():
-    assert _left_the_bed("The plate has nothing to slice: it is empty, or no object on it is both printable and fully inside the print volume.")
+    assert _left_the_bed(
+        "The plate has nothing to slice: it is empty, or no object on it is both printable and fully inside the print volume."
+    )
     assert _left_the_bed("Some objects are located over the boundary of the heated bed.")
     assert not _left_the_bed("The temperature difference of the filaments used is too large.")
 
