@@ -4885,9 +4885,10 @@ async def home_axes(
     _ensure_client_supports(client, "send_gcode", "Homing")
 
     state = getattr(client, "state", None)
+    exchange_hotend = getattr(client, "exchange_hotend", None)
     if (
         state is not None
-        and hasattr(client, "exchange_hotend")
+        and callable(exchange_hotend)
         and toolhead_hotend.is_direct_rack(state)
         and toolhead_hotend.mounted_hotend(state) is None
     ):
@@ -4913,7 +4914,7 @@ async def home_axes(
                 },
             )
         hms_before = {(e.code, e.attr) for e in (getattr(state, "hms_errors", None) or [])}
-        if not client.exchange_hotend(toolhead_hotend.RACK_POS_BASE + target, toolhead_hotend.TOOLHEAD_POS):
+        if not exchange_hotend(toolhead_hotend.RACK_POS_BASE + target, toolhead_hotend.TOOLHEAD_POS):
             raise HTTPException(500, "Failed to send the hotend pickup")
         spawn_background_task(
             _home_after_hotend_pickup(printer_id, target, hms_before),
@@ -4950,7 +4951,7 @@ async def _home_after_hotend_pickup(printer_id: int, target: int, hms_before: se
         await asyncio.sleep(HOTEND_PICKUP_POLL_S)
         client = printer_manager.get_client(printer_id)
         state = getattr(client, "state", None) if client else None
-        if state is None or not getattr(state, "connected", False):
+        if client is None or state is None or not getattr(state, "connected", False):
             logger.warning("Printer %s: dropped off while picking up hotend %s; not homing", printer_id, target + 1)
             return False
         new_hms = {(e.code, e.attr) for e in (getattr(state, "hms_errors", None) or [])} - hms_before
