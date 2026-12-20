@@ -8243,7 +8243,12 @@ class BambuMQTTClient:
                 if body.get("command") == "project_file":
                     self.state.signed_project_file_at = time.monotonic()
                 return True
-        self._client.publish(self.topic_publish, json.dumps(command), qos=qos)
+        client = self._client
+        if client is None:
+            # Every caller checks for a client first; this only keeps the type
+            # checker from seeing a publish on None.
+            return False
+        client.publish(self.topic_publish, json.dumps(command), qos=qos)
         return False
 
     def _on_signed_result(self, result: bambu_signed_control.SignedResult) -> None:
