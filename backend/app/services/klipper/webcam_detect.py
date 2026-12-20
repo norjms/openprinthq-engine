@@ -137,7 +137,7 @@ async def detect_camera(
             for url in stream_candidates(stream, snap):
                 if await is_mjpeg_stream(client, url):
                     return CameraChoice(url, "mjpeg", snap if snap_ok else None)
-            if snap_ok and snapshot_choice is None:
+            if snap and snap_ok and snapshot_choice is None:
                 snapshot_choice = CameraChoice(snap, "snapshot")
     if snapshot_choice is not None:
         return snapshot_choice
