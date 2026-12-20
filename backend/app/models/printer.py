@@ -90,6 +90,10 @@ class Printer(Base):
     # Per-role endpoint overrides {role: 'host:port'} used when the printer is
     # reached via a local connector relay (vendor-agnostic multi-port routing).
     endpoint_overrides: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Klipper: the user's picks for the light / chamber sensor where the
+    # printer's config has several (or discovery is wrong). See
+    # services/klipper/controls.py. {"light": "<object>", "chamber": "<object>"}.
+    klipper_overrides: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Picked for the chamber light while the camera is in use (#1655). Only
     # counts when the app setting camera_light_mode is "selected".
     camera_light_auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

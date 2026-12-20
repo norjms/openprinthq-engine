@@ -943,6 +943,7 @@ class PrinterManager:
                 on_layer_change=on_layer_change,
                 on_bed_temp_update=on_bed_temp_update,
                 on_filament_change=on_toolhead_filament_change,
+                overrides=getattr(printer, "klipper_overrides", None),
             )
             client.connect(loop=self._loop or asyncio.get_event_loop())
             # A printer on the camera/monitor.jpg still (stock U1 firmware)

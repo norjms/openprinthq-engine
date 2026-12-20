@@ -1313,8 +1313,10 @@ class PrinterState:
     airduct_mode: int = 0
     # Print speed level (1=silent, 2=standard, 3=sport, 4=ludicrous)
     speed_level: int = 2
-    # Chamber light on/off
-    chamber_light: bool = False
+    # Chamber light on/off. None = the printer has no light the engine can
+    # switch (a Klipper printer whose config defines none, or several and none
+    # picked yet), so UIs hide the light control.
+    chamber_light: bool | None = False
     # Active extruder for dual nozzle (0=right, 1=left) - from device.extruder.info[X].hnow
     active_extruder: int = 0
     # Currently loaded tray (global ID): 254/255 = external spools, 255 = no filament on legacy printers
