@@ -25096,6 +25096,17 @@
       "title": "Priority",
       "type": "integer"
      },
+     "project_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project Id"
+     },
      "require_previous_success": {
       "title": "Require Previous Success",
       "type": "boolean"
@@ -29833,6 +29844,24 @@
     "title": "ProjectUpdate",
     "type": "object"
    },
+   "ProjectVersionCreate": {
+    "properties": {
+     "label": {
+      "anyOf": [
+       {
+        "maxLength": 120,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     }
+    },
+    "title": "ProjectVersionCreate",
+    "type": "object"
+   },
    "ProviderType-Output": {
     "description": "Supported notification provider types.",
     "enum": [
@@ -31291,6 +31320,24 @@
       },
       "title": "Filament Presets",
       "type": "array"
+     },
+     "fit_to_bed": {
+      "default": false,
+      "description": "Re-slice for another printer without changing any object's angle to the bed. The slice is first tried as laid out (the slicer centres the layout on the new bed); when an object then lies outside the print volume it is tried again with the objects arranged on X and Y only, and only when that still does not fit, with arrange also allowed to turn objects flat on the bed (about the vertical axis). Objects are never tipped, flipped or auto-oriented, so the supports a model needs stay the same. Cannot be combined with ``auto_orient``.",
+      "title": "Fit To Bed",
+      "type": "boolean"
+     },
+     "output_folder_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Library folder the sliced file goes into, instead of the source file's own folder: a project's new version, when a project is re-sliced for another printer. The caller must be able to add to it.",
+      "title": "Output Folder Id"
      },
      "plate": {
       "anyOf": [
@@ -77532,6 +77579,113 @@
      }
     ],
     "summary": "Get Project Timeline",
+    "tags": [
+     "projects"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/versions": {
+   "get": {
+    "description": "The project's versions, newest first, each with its files (the project file and the sliced plates).\n\nFiles straight in the project's top folder, or in other folders linked to it, come as one more entry named\nafter that folder, so files added before versions existed are listed too. Only files the caller may read.",
+    "operationId": "projects_list_project_versions",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "title": "Project Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Project Versions",
+    "tags": [
+     "projects"
+    ]
+   },
+   "post": {
+    "description": "Start a new version of a project: a folder for one send's files, under the project's own folder.\n\nAnswers the folder to upload into (``POST /library/files?folder_id=``). The slicer add-on makes one per\nedited project it sends; files uploaded there count toward the project like any file in its folders.",
+    "operationId": "projects_create_project_version",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "title": "Project Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/ProjectVersionCreate"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Data"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Create Project Version",
     "tags": [
      "projects"
     ]
