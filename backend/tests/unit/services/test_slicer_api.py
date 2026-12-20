@@ -336,6 +336,61 @@ class TestSliceWithProfiles:
         assert b'name="orient"' in captured["body"]
 
     @pytest.mark.asyncio
+    async def test_flat_turns_and_y_alignment_reach_the_sidecar(self):
+        """fit_to_bed's arranged stages: ``alignToYAxis`` 0 keeps arrange from turning objects onto the Y axis,
+        and ``allowRotations`` lets it turn them flat on the bed only when asked."""
+        captured: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = request.content
+            return httpx.Response(
+                status_code=200,
+                content=b"3MF",
+                headers={"x-print-time-seconds": "0", "x-filament-used-g": "0", "x-filament-used-mm": "0"},
+            )
+
+        service = SlicerApiService("http://sidecar:3000", client=_mock_client(handler))
+        await service.slice_with_profiles(
+            model_bytes=b"x",
+            model_filename="Cube.3mf",
+            printer_profile_json="{}",
+            process_profile_json="{}",
+            filament_profile_jsons=["{}"],
+            arrange=True,
+            allow_rotations=True,
+            align_to_y_axis=False,
+        )
+
+        assert b'name="allowRotations"' in captured["body"]
+        assert b'name="alignToYAxis"\r\n\r\n0' in captured["body"]
+        assert b'name="orient"' not in captured["body"]
+
+    @pytest.mark.asyncio
+    async def test_flat_turn_fields_absent_by_default(self):
+        captured: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = request.content
+            return httpx.Response(
+                status_code=200,
+                content=b"3MF",
+                headers={"x-print-time-seconds": "0", "x-filament-used-g": "0", "x-filament-used-mm": "0"},
+            )
+
+        service = SlicerApiService("http://sidecar:3000", client=_mock_client(handler))
+        await service.slice_with_profiles(
+            model_bytes=b"x",
+            model_filename="Cube.3mf",
+            printer_profile_json="{}",
+            process_profile_json="{}",
+            filament_profile_jsons=["{}"],
+            arrange=True,
+        )
+
+        assert b'name="allowRotations"' not in captured["body"]
+        assert b'name="alignToYAxis"' not in captured["body"]
+
+    @pytest.mark.asyncio
     async def test_orient_false_omits_form_field(self):
         """An off flag must be expressed by ABSENCE, never by sending
         "false". The sidecar branches on ``settings.orient !== undefined``

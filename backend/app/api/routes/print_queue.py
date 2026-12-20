@@ -644,6 +644,8 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         # Batch grouping
         "batch_id": item.batch_id,
         "batch_name": item.batch.name if item.batch else None,
+        # The project the job belongs to, for the queue's per-project view (the name comes from /projects).
+        "project_id": item.project_id,
         # SJF scheduling
         "been_jumped": item.been_jumped,
         # Auto-print G-code injection
