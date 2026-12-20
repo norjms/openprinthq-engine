@@ -104,6 +104,13 @@ class WLEDConnectionInfo(BaseModel):
     version: str | None = None
 
 
+class KlipperOverrides(BaseModel):
+    """A Klipper printer's light / chamber sensor picks (object names from its config)."""
+
+    light: str | None = Field(default=None, max_length=200)
+    chamber: str | None = Field(default=None, max_length=200)
+
+
 class PrinterBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     # "bambu" (MQTT) or "klipper" (Moonraker). Defaults to bambu so existing
@@ -272,6 +279,10 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     moonraker_port: int | None = Field(default=None, ge=1, le=65535)
     endpoint_overrides: dict | None = None
     moonraker_api_key: str | None = None
+    # Klipper only: the user's picks where a printer has several candidates
+    # (or the discovered one is wrong): {"light": "<object>", "chamber": "<object>"},
+    # "none" to say the printer has none. See services/klipper/controls.py.
+    klipper_overrides: KlipperOverrides | None = None
     # Wear cost per printing hour (#694); null or 0 turns it off.
     wear_cost_per_hour: float | None = Field(default=None, ge=0, le=100000)
     # Place in the pick order of "Any model" jobs when the order setting is "priority"
@@ -322,6 +333,7 @@ class PrinterResponse(PrinterBase):
     id: int
     is_active: bool
     has_moonraker_api_key: bool = False  # whether a key is stored (never the key itself)
+    klipper_overrides: dict | None = None  # Klipper: the user's light / chamber sensor picks
     nozzle_count: int = 1  # 1 or 2, auto-detected from MQTT
     # Whether the model is sold with both Standard and High Flow nozzles, so a
     # K-profile's flow type is a real choice rather than a meaningless field.
@@ -650,8 +662,8 @@ class PrinterStatus(BaseModel):
     airduct_mode: int = 0
     # Print speed level (1=silent, 2=standard, 3=sport, 4=ludicrous)
     speed_level: int = 2
-    # Chamber light on/off
-    chamber_light: bool = False
+    # Chamber light on/off; None = no switchable light on this printer
+    chamber_light: bool | None = False
     # Active extruder for dual nozzle (0=right, 1=left)
     active_extruder: int = 0
     # AMS mapping for dual nozzle: which AMS is connected to which nozzle
@@ -743,6 +755,10 @@ class PrinterStatus(BaseModel):
     drying_screen_only: bool = False
     # Active chamber heater (responds to M141). True only for H2C/H2D/H2DPro/H2S/X2D.
     supports_chamber_heater: bool = False
+    # Klipper only: what this printer's own config offers to the controls (its
+    # light and the other candidates, chamber sensor, extruders, levelling
+    # command, bed mesh, ...). See services/klipper/controls.py. None otherwise.
+    klipper_controls: dict | None = None
     # Linked archive for the active print (resolved via subtask_id). Frontend uses
     # this to fetch plate metadata and show the plate name when the source 3MF is
     # multi-plate (#881 follow-up).

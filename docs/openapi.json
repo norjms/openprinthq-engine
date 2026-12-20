@@ -15189,6 +15189,37 @@
     "title": "Keys",
     "type": "object"
    },
+   "KlipperOverrides": {
+    "description": "A Klipper printer's light / chamber sensor picks (object names from its config).",
+    "properties": {
+     "chamber": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chamber"
+     },
+     "light": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Light"
+     }
+    },
+    "title": "KlipperOverrides",
+    "type": "object"
+   },
    "LDAPProvisionRequest": {
     "description": "Body for POST /auth/ldap/provision. Username is re-resolved via the\nservice-account bind, so the request only carries the directory username\nthe admin picked from the search results.",
     "properties": {
@@ -27459,6 +27490,18 @@
       "title": "Is Active",
       "type": "boolean"
      },
+     "klipper_overrides": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Klipper Overrides"
+     },
      "location": {
       "anyOf": [
        {
@@ -27742,9 +27785,16 @@
       "title": "Big Fan2 Speed"
      },
      "chamber_light": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
       "default": false,
-      "title": "Chamber Light",
-      "type": "boolean"
+      "title": "Chamber Light"
      },
      "connected": {
       "title": "Connected",
@@ -27919,6 +27969,18 @@
       "default": false,
       "title": "Ipcam",
       "type": "boolean"
+     },
+     "klipper_controls": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Klipper Controls"
      },
      "last_ams_update": {
       "default": 0.0,
@@ -28545,6 +28607,16 @@
        }
       ],
       "title": "Is Active"
+     },
+     "klipper_overrides": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/KlipperOverrides"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "location": {
       "anyOf": [
@@ -75982,14 +76054,14 @@
       }
      },
      {
-      "description": "Nozzle/extruder index (0=right/default, 1=left)",
+      "description": "Nozzle/extruder index. Bambu dual-nozzle: 0=right/default, 1=left. Klipper: the extruder index (0=extruder, 1=extruder1, ...)",
       "in": "query",
       "name": "nozzle",
       "required": false,
       "schema": {
        "default": 0,
-       "description": "Nozzle/extruder index (0=right/default, 1=left)",
-       "maximum": 1,
+       "description": "Nozzle/extruder index. Bambu dual-nozzle: 0=right/default, 1=left. Klipper: the extruder index (0=extruder, 1=extruder1, ...)",
+       "maximum": 15,
        "minimum": 0,
        "title": "Nozzle",
        "type": "integer"

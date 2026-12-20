@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 
 from backend.app.services.bambu_mqtt import PrinterState
+from backend.app.services.klipper.controls import KlipperControls, discover, light_is_on
 from backend.app.services.klipper.material_units import UNIT_QIDI_BOX, MaterialObjectTracker
 from backend.app.services.klipper.profiles import KlipperProfile, get_profile
 from backend.app.services.klipper.status_map import (
@@ -80,12 +81,19 @@ class MoonrakerClient:
         on_layer_change: Callable[[int], None] | None = None,
         on_bed_temp_update: Callable[[float], None] | None = None,
         on_filament_change: Callable[[list], None] | None = None,
+        overrides: dict | None = None,
     ):
         self.ip_address = ip_address
         self.port = port
         self.api_key = api_key or None
         self.serial_number = serial_number
         self.profile: KlipperProfile = get_profile(model)
+        # The user's picks from the printer's settings (light, chamber sensor),
+        # applied over what discovery finds; see klipper/controls.py.
+        self._overrides: dict = dict(overrides or {})
+        # What this printer's own config offers (light, extruders, levelling, ...).
+        # None until the first connect has read the object list.
+        self.controls: KlipperControls | None = None
 
         self.state = PrinterState()
 
@@ -275,6 +283,12 @@ class MoonrakerClient:
         objects = dict(_SUBSCRIBE_OBJECTS)
         if self._chamber_object:
             objects[self._chamber_object] = None
+        if self.controls is not None:
+            for name in self.controls.extruders[1:]:
+                objects[name] = ["temperature", "target"]
+            light = self.controls.light
+            if light is not None and light.state_object:
+                objects[light.state_object] = None
         objects.update(self._materials.subscribe_objects())
         objects.update(self._toolhead_filament.subscribe_objects())
         if self._toolhead_filament.enabled:
@@ -313,18 +327,43 @@ class MoonrakerClient:
         if self._materials.kind == UNIT_QIDI_BOX:
             await self._load_qidi_tables()
 
-        # Prefer a real heater (has a target), then a temperature_fan, then a
-        # plain sensor. Only consider objects whose name mentions "chamber".
-        candidates = [n for n in names if "chamber" in n.lower()]
-        for prefix in ("heater_generic", "temperature_fan", "temperature_sensor"):
-            match = next((n for n in candidates if n.lower().startswith(prefix)), None)
-            if match:
-                self._chamber_object = match
-                logger.info("[%s] chamber object resolved to %r", self.serial_number, match)
-                return
-        # No chamber object on this printer — clear so we don't subscribe to a
-        # non-existent object (the profile default may not exist here).
-        self._chamber_object = None
+        # Light, chamber sensor, extruders, levelling: from this printer's own
+        # names (klipper/controls.py), never from a hardcoded one.
+        settings = await self._fetch_config_settings()
+        self.controls = discover(names, settings, self._overrides)
+        self._chamber_object = self.controls.chamber_object
+        self.state.raw_data["klipper_controls"] = self.controls.as_status()
+        # None = this printer has no light the hub can switch, so the UI hides
+        # the button; the subscription fills in on/off.
+        self.state.chamber_light = False if self.controls.light else None
+        logger.info(
+            "[%s] Klipper controls: light=%s (%s, %d candidates) chamber=%s extruders=%s level=%s",
+            self.serial_number,
+            self.controls.light.key if self.controls.light else None,
+            self.controls.light_source,
+            len(self.controls.light_candidates),
+            self._chamber_object,
+            self.controls.extruders,
+            self.controls.level_command,
+        )
+
+    async def _fetch_config_settings(self) -> dict:
+        """``configfile.settings`` (the parsed printer.cfg), or {} if unavailable."""
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                headers = {"X-Api-Key": self.api_key} if self.api_key else None
+                resp = await client.get(
+                    f"{self._http_base}/printer/objects/query",
+                    params={"configfile": "settings"},
+                    headers=headers,
+                )
+                resp.raise_for_status()
+                status = resp.json().get("result", {}).get("status", {})
+                settings = (status.get("configfile") or {}).get("settings")
+                return settings if isinstance(settings, dict) else {}
+        except Exception as exc:  # noqa: BLE001
+            logger.info("[%s] config settings not read: %s", self.serial_number, exc)
+            return {}
 
     async def _load_qidi_tables(self) -> None:
         """Fetch the QIDI Box filament/colour/vendor tables from the config root."""
@@ -392,7 +431,17 @@ class MoonrakerClient:
 
     def _apply_and_signal(self, objects: dict) -> None:
         self.state.raw_data.pop("klippy_alarm", None)
-        raw_state = apply_status_objects(self.state, objects, self._chamber_object)
+        raw_state = apply_status_objects(
+            self.state,
+            objects,
+            self._chamber_object,
+            extruders=self.controls.extruders if self.controls else None,
+        )
+        light = self.controls.light if self.controls else None
+        if light is not None and light.state_object and light.state_object in objects:
+            lit = light_is_on(objects.get(light.state_object))
+            if lit is not None:
+                self.state.chamber_light = lit
         if self._materials.update(objects):
             apply_units_to_state(self.state, self._materials.units())
         toolhead_trays = self._toolhead_filament.update(objects)
@@ -534,25 +583,63 @@ class MoonrakerClient:
         return self._send_rpc("printer.gcode.script", {"script": gcode})
 
     def set_chamber_light(self, on: bool) -> bool:
-        macro = self.profile.macros.light_on if on else self.profile.macros.light_off
-        if not macro:
+        """Switch the light discovered (or picked in settings) for this printer.
+
+        False when the printer has no light, or several and none was picked yet.
+        """
+        light = self.controls.light if self.controls else None
+        if light is None:
             return False
-        return self.send_gcode(macro)
+        return self.send_gcode(light.on_gcode if on else light.off_gcode)
 
     # -- Voron / Klipper convenience controls -------------------------------
     def home(self) -> bool:
         return self.send_gcode(self.profile.macros.home)
 
     def level(self) -> bool:
-        if not self.profile.macros.level:
+        """Run the levelling module this printer has configured, if any."""
+        if self.controls is not None:
+            command = self.controls.level_command
+        else:
+            command = self.profile.macros.level
+        if not command:
             return False
-        return self.send_gcode(self.profile.macros.level)
+        return self.send_gcode(command)
+
+    @property
+    def has_chamber_heater(self) -> bool:
+        """The chamber object in use is a heater_generic (it takes a target)."""
+        return bool(self._chamber_object and self._chamber_object.startswith("heater_generic "))
+
+    def set_chamber_temperature(self, target: int) -> bool:
+        if not self.has_chamber_heater or not self._chamber_object:
+            return False
+        heater = self._chamber_object.split(" ", 1)[1]
+        return self.send_gcode(f"SET_HEATER_TEMPERATURE HEATER={heater} TARGET={int(target)}")
+
+    @property
+    def tool_count(self) -> int:
+        """Extruders this printer's config defines (1 until discovery has run)."""
+        if self.controls and self.controls.extruders:
+            return len(self.controls.extruders)
+        return 1
+
+    def _extruder_name(self, nozzle: int) -> str | None:
+        if self.controls and self.controls.extruders:
+            names = self.controls.extruders
+            return names[nozzle] if 0 <= nozzle < len(names) else None
+        return "extruder" if nozzle == 0 else None
 
     def emergency_stop(self) -> bool:
         return self._send_rpc("printer.emergency_stop")
 
-    def set_nozzle_temp(self, temp: float) -> bool:
-        return self.send_gcode(f"M104 S{int(temp)}")
+    def set_nozzle_temp(self, temp: float, nozzle: int = 0) -> bool:
+        # By heater name, not M104: M104 heats the ACTIVE tool, which on a
+        # tool changer is not necessarily the one the card shows.
+        heater = self._extruder_name(nozzle)
+        if heater is None:
+            return False
+        return self.send_gcode(f"SET_HEATER_TEMPERATURE HEATER={heater} TARGET={int(temp)}")
 
     def set_bed_temp(self, temp: float) -> bool:
         return self.send_gcode(f"M140 S{int(temp)}")
@@ -562,9 +649,9 @@ class MoonrakerClient:
     # POST /temperature/{nozzle,bed} raised AttributeError on Klipper printers —
     # the Set/Off temp buttons on a Moonraker printer did nothing (surfaced as a
     # misleading "auth unavailable" 503 from the fail-closed auth middleware).
-    # Klipper here is single-extruder, so the nozzle index is ignored.
+    # The nozzle index is the Klipper extruder index (extruder, extruder1, ...).
     def set_nozzle_temperature(self, target: int, nozzle: int = 0) -> bool:
-        return self.set_nozzle_temp(float(target))
+        return self.set_nozzle_temp(float(target), nozzle)
 
     def set_bed_temperature(self, target: int) -> bool:
         return self.set_bed_temp(float(target))

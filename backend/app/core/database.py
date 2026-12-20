@@ -6001,6 +6001,8 @@ async def _run_migrations(conn):
         )
     # Migration: optional per-printer WLED preset configuration (#1528).
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN wled_config JSON")
+    # Migration: a Klipper printer's light / chamber sensor picks (null = discover).
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN klipper_overrides JSON")
 
     # Migration: printer-scoped groups (#1727). Defaults off, so no existing
     # group narrows anyone's printers on upgrade; the group_printers table
