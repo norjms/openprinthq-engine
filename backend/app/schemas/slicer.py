@@ -248,6 +248,14 @@ class SliceRequest(BaseModel):
         ),
     )
 
+    output_folder_id: int | None = Field(
+        default=None,
+        description=(
+            "Library folder the sliced file goes into, instead of the source file's own folder: a project's new "
+            "version, when a project is re-sliced for another printer. The caller must be able to add to it."
+        ),
+    )
+
     @field_validator("bed_type")
     @classmethod
     def check_bed_type(cls, value: str | None) -> str | None:

@@ -149,3 +149,53 @@ async def test_fit_to_bed_refuses_auto_orient(async_client: AsyncClient, slice_t
         },
     )
     assert response.status_code == 422
+
+
+def _sliced_ok(request: httpx.Request) -> httpx.Response:
+    if request.method != "POST" or not request.url.path.rstrip("/").endswith("/slice"):
+        return httpx.Response(404)
+    return httpx.Response(
+        status_code=200,
+        content=_make_3mf_with_settings(),
+        headers={"x-print-time-seconds": "10", "x-filament-used-g": "0.1", "x-filament-used-mm": "1.0"},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_a_reslice_lands_in_the_folder_asked_for(async_client: AsyncClient, slice_test_setup):  # noqa: F811
+    project = (await async_client.post("/api/v1/projects/", json={"name": "Hinge"})).json()
+    version = (await async_client.post(f"/api/v1/projects/{project['id']}/versions", json={"label": "A1 mini"})).json()
+    _install_mock_sidecar(_sliced_ok)
+
+    response = await async_client.post(
+        f"/api/v1/library/files/{slice_test_setup['src_file_id']}/slice",
+        json={
+            "printer_preset_id": slice_test_setup["printer_id"],
+            "process_preset_id": slice_test_setup["process_id"],
+            "filament_preset_id": slice_test_setup["filament_id"],
+            "output_folder_id": version["folder_id"],
+        },
+    )
+    assert response.status_code == 202, response.text
+    final = await _wait_for_job(async_client, response.json()["job_id"])
+    assert final["status"] == "completed", final
+
+    listed = (await async_client.get(f"/api/v1/projects/{project['id']}/versions")).json()["versions"]
+    assert [f["id"] for f in listed[0]["files"]] == [final["result"]["library_file_id"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_a_reslice_into_a_missing_folder_is_refused(async_client: AsyncClient, slice_test_setup):  # noqa: F811
+    _install_mock_sidecar(_sliced_ok)
+    response = await async_client.post(
+        f"/api/v1/library/files/{slice_test_setup['src_file_id']}/slice",
+        json={
+            "printer_preset_id": slice_test_setup["printer_id"],
+            "process_preset_id": slice_test_setup["process_id"],
+            "filament_preset_id": slice_test_setup["filament_id"],
+            "output_folder_id": 987654,
+        },
+    )
+    assert response.status_code == 404, response.text

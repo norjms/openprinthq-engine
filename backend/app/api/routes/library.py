@@ -5563,6 +5563,8 @@ async def slice_library_file(
     # before the background task runs.
     model_bytes = src_path.read_bytes()
     folder_id = lib_file.folder_id
+    if request.output_folder_id is not None:
+        folder_id = (await get_writable_folder(db, request.output_folder_id, actor)).id
     source_lib_file_id = lib_file.id
     # API-keyed callers get None from the auth gate (auth.py keeps that
     # behaviour to avoid a wider scope expansion). Fall back to the API
