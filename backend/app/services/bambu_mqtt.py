@@ -1387,6 +1387,13 @@ class PrinterState:
     # live rather than derived from the queued job.
     nozzle_rack_src_id: int | None = None
     nozzle_rack_tar_id: int | None = None
+    # H3C / P3C hotend rack (device.holder): `stat` is what the rack is doing
+    # (0 idle, 9 picking a hotend, 8 placing one ... Bambu Studio
+    # DevNozzleRack::RackStatus) and `job` the rack job running (0 none).
+    # None until the printer has reported them. Home waits for both to read 0
+    # after it has a hotend picked up.
+    hotend_rack_status: int | None = None
+    hotend_rack_job: int | None = None
     # Timestamp of last AMS data update (for RFID refresh detection)
     last_ams_update: float = 0.0
     # Printable objects for skip object functionality: {identify_id: object_name}
@@ -6046,6 +6053,15 @@ class BambuMQTTClient:
             device = data["device"]
             nozzle_data = device.get("nozzle", {})
 
+            # H3C / P3C hotend rack state (Bambu Studio ParseRackInfoV1_0).
+            # Pushed field by field, so an absent key keeps the last value.
+            holder = device.get("holder")
+            if isinstance(holder, dict):
+                for key, attr in (("stat", "hotend_rack_status"), ("job", "hotend_rack_job")):
+                    value = holder.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        setattr(self.state, attr, value)
+
             # H2C rack position (#2800). `tar_id` is where the carriage is
             # headed, `src_id` where it came from; mid-swap they differ, so
             # dispatch prefers tar_id and falls back to src_id. Both are
@@ -8465,6 +8481,39 @@ class BambuMQTTClient:
             }
             self._client.publish(self.topic_publish, json.dumps(command), qos=1)
         logger.info("[%s] Set chamber lights %s (seq=%s)", self.serial_number, "on" if on else "off", self._sequence_id)
+        return True
+
+    def exchange_hotend(self, from_pos: int, to_pos: int) -> bool:
+        """Move a hotend between the rack and the toolhead (H3C, P3C).
+
+        The command Bambu Studio's printer page sends for "take hotend" and
+        "place hotend" (DevNozzleRack::CtrlNozzleExchange): positions are the
+        rack's 0x10 + addr_id and 0 for the toolhead, so taking the hotend at
+        rack position N is ``from=0x10+N, to=0``. The printer checks the
+        chamber temperature itself when a hotend leaves the rack, so
+        ``temper_check`` is left at its default, as Studio does when it has not
+        asked the user first.
+
+        Returns True if the command was sent.
+        """
+        if not self._client or not self.state.connected:
+            logger.warning("[%s] Cannot exchange hotend: not connected", self.serial_number)
+            return False
+        for pos in (from_pos, to_pos):
+            if isinstance(pos, bool) or not isinstance(pos, int) or pos < 0 or pos > 0xFF:
+                logger.warning("[%s] Invalid hotend position: %r", self.serial_number, pos)
+                return False
+        self._sequence_id += 1
+        command = {
+            "print": {
+                "command": "nozzle_exchange",
+                "sequence_id": str(self._sequence_id),
+                "from": from_pos,
+                "to": to_pos,
+            }
+        }
+        self._send_control(command, qos=1)
+        logger.info("[%s] Sent nozzle_exchange from=%s to=%s", self.serial_number, from_pos, to_pos)
         return True
 
     def select_extruder(self, extruder: int) -> bool:

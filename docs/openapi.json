@@ -27925,6 +27925,17 @@
       "title": "Last Ams Update",
       "type": "number"
      },
+     "last_hotend_addr": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Hotend Addr"
+     },
      "layer_num": {
       "anyOf": [
        {
@@ -73318,7 +73329,7 @@
   },
   "/api/v1/printers/{printer_id}/home-axes": {
    "post": {
-    "description": "Run the printer's full auto-home sequence via bare `G28`.\n\nBambu printers (H2C / H2D / H2S / X1 family) home the Z axis by moving\nthe BED UP toward an endstop at the top of travel. If the toolhead is\nnot already parked out of the way, a bare `G28 Z` will crash the bed\ninto the toolhead \u2014 #1052 reported exactly that on H2C: the bed rose\nwithout stopping at a safe height because `G28 Z` skipped the\ntoolhead-park step that a full `G28` runs first.\n\nThe endpoint therefore ignores the `axes` argument and always sends a\nbare `G28`, which the firmware expands into a safe multi-step sequence\n(park toolhead \u2192 home XY \u2192 home Z). The argument is kept only for\nbackward-compat with existing clients; sending an invalid value still\nreturns 400 so typos surface instead of silently proceeding.",
+    "description": "Run the printer's full auto-home sequence via bare `G28`.\n\nBambu printers (H2C / H2D / H2S / X1 family) home the Z axis by moving\nthe BED UP toward an endstop at the top of travel. If the toolhead is\nnot already parked out of the way, a bare `G28 Z` will crash the bed\ninto the toolhead \u2014 #1052 reported exactly that on H2C: the bed rose\nwithout stopping at a safe height because `G28 Z` skipped the\ntoolhead-park step that a full `G28` runs first.\n\nThe endpoint therefore ignores the `axes` argument and always sends a\nbare `G28`, which the firmware expands into a safe multi-step sequence\n(park toolhead \u2192 home XY \u2192 home Z). The argument is kept only for\nbackward-compat with existing clients; sending an invalid value still\nreturns 400 so typos surface instead of silently proceeding.\n\nThe H3C and P3C home Z on the hotend, and their print end G-code parks it\nin the rack, so a bare `G28` on an idle one fails with HMS 0300_0003 (\"No\nTool detected on the Toolhead\"). When the toolhead is empty the endpoint\nfirst picks up a hotend \u2014 ``hotend``, else the one last seen on the\ntoolhead \u2014 with Bambu Studio's ``nozzle_exchange``, the order Bambu's own\nstart G-code uses (pick the hotend, then home Z), and sends `G28` once the\nprinter reports it mounted. With no ``hotend`` and none remembered it\nanswers 409 ``hotend_needed`` with the rack's hotends, for the caller to\nask which one.",
     "operationId": "printers_home_axes",
     "parameters": [
      {
@@ -73340,6 +73351,26 @@
        "description": "Legacy; accepted values are 'z' | 'xy' | 'all'. Always runs the printer's full auto-home sequence \u2014 see below.",
        "title": "Axes",
        "type": "string"
+      }
+     },
+     {
+      "description": "H3C / P3C: rack position (addr_id) of the hotend to pick up first when the toolhead is empty. Defaults to the hotend last seen on the toolhead.",
+      "in": "query",
+      "name": "hotend",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maximum": 15,
+         "minimum": 0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "H3C / P3C: rack position (addr_id) of the hotend to pick up first when the toolhead is empty. Defaults to the hotend last seen on the toolhead.",
+       "title": "Hotend"
       }
      }
     ],

@@ -638,6 +638,9 @@ class PrinterStatus(BaseModel):
     door_open: bool = False  # Enclosure door open (X1/P1S/P2S/H2*)
     nozzles: list[NozzleInfoResponse] = []  # Nozzle hardware info (index 0=left/primary, 1=right)
     nozzle_rack: list[NozzleRackSlot] = []  # H2C 6-nozzle tool-changer rack
+    # H3C / P3C: rack position (addr_id) of the hotend last seen on the
+    # toolhead, which Home picks up when the toolhead is empty. None = unknown.
+    last_hotend_addr: int | None = None
     print_options: PrintOptionsResponse | None = None  # AI detection and print options
     # Calibration stage tracking
     stg_cur: int = -1  # Current stage number (-1 = not calibrating)
