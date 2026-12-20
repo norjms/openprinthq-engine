@@ -8206,6 +8206,22 @@ class BambuMQTTClient:
 
         return True
 
+    def control_is_signed(self) -> bool:
+        """True when this printer's control commands reach it signed through OBN.
+
+        That is the case :meth:`_send_control` handles: Developer Mode is off, so
+        the firmware verifies every ``print`` command, and the OBN signer is
+        present with the printer's address and access code to sign them. Moves,
+        temperatures and prints then work, so a "turn on Developer Mode" warning
+        would be wrong; the status reports this so the UI can tell.
+        """
+        return (
+            self.state.developer_mode is False
+            and bool(self.ip_address)
+            and bool(self.access_code)
+            and bambu_signed_control.available()
+        )
+
     def _send_control(self, command: dict, qos: int = 1) -> bool:
         """Publish one command, signed through OBN when the printer requires it.
 

@@ -28024,6 +28024,11 @@
       "title": "Sdcard",
       "type": "boolean"
      },
+     "signed_control": {
+      "default": false,
+      "title": "Signed Control",
+      "type": "boolean"
+     },
      "speed_level": {
       "default": 2,
       "title": "Speed Level",
