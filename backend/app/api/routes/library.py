@@ -4815,12 +4815,13 @@ async def _run_slicer_with_fallback(
                     def _wrap_progress_for_plate(plate_num: int, total: int):
                         if progress_callback is None:
                             return None
+                        report = progress_callback
 
                         def _cb(snapshot: dict) -> None:
                             snapshot = dict(snapshot)
                             snapshot["multi_plate_index"] = plate_num
                             snapshot["multi_plate_count"] = total
-                            progress_callback(snapshot)
+                            report(snapshot)
 
                         return _cb
 
@@ -5019,6 +5020,8 @@ async def _run_slicer_with_fallback(
                         logger.info("Fit to bed: %s did not fit (%s); trying %s", stage, exc.detail, stages[n + 1][0])
                         continue
                     raise
+            else:  # pragma: no cover - _fit_stages always gives at least one stage, and the last one returns or raises
+                raise HTTPException(status_code=500, detail="Fit to bed tried no stage")
         else:
             result, used_embedded_settings = await _slice_once(arrange_flag, False, None)
     finally:

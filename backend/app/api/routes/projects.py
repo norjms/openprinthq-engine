@@ -2361,7 +2361,7 @@ async def list_project_versions(
     query = LibraryFile.active().where(LibraryFile.folder_id.in_(folder_ids)).order_by(LibraryFile.id)
     can_read_all = actor is None or actor.has_permission(Permission.LIBRARY_READ_ALL.value)
     files = (await db.execute(query)).scalars().all()
-    if not can_read_all:
+    if not can_read_all and actor is not None:
         files = [f for f in files if f.created_by_id is not None and f.created_by_id == actor.id]
     by_folder: dict[int, list[LibraryFile]] = {}
     for f in files:
