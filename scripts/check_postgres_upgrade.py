@@ -219,12 +219,23 @@ asyncio.run(database.init_db())
 
 
 def newest_stable_release() -> str:
+    """The newest stable release this code is built on.
+
+    Only tags merged into HEAD count: upstream's tags are fetched, and a release
+    upstream made after the one this fork last merged is newer than this code.
+    Starting from it would compare a downgrade with a fresh install and report
+    every column that release added as drift.
+    """
     tags = subprocess.run(
-        ["git", "tag", "--list", "v*", "--sort=-v:refname"], cwd=REPO, check=True, capture_output=True, text=True
+        ["git", "tag", "--list", "v*", "--merged", "HEAD", "--sort=-v:refname"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.split()
     stable = [t for t in tags if re.fullmatch(r"v\d+(\.\d+)+", t)]
     if not stable:
-        sys.exit("no release tags found; fetch them (git fetch --tags)")
+        sys.exit("no release tags merged into HEAD; fetch them (git fetch --tags) with full history")
     return stable[0]
 
 

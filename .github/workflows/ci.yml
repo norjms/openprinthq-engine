@@ -60,7 +60,7 @@ jobs:
   backend-typecheck:
     name: Backend Type Check
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
+    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner || vars.CI_ON_OWNER_PRS == 'true'
     steps:
       - uses: actions/checkout@v6
 
@@ -203,7 +203,7 @@ jobs:
     # install (see scripts/check_postgres_upgrade.py).
     name: PostgreSQL Upgrade Check
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
+    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner || vars.CI_ON_OWNER_PRS == 'true'
     needs: backend-lint
     services:
       postgres:
