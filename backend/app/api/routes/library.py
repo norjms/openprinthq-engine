@@ -4468,11 +4468,15 @@ async def _run_slicer_with_fallback(
     request: SliceRequest,
     current_user_id: int | None = None,
     job_id: int | None = None,
+    fit_report: dict | None = None,
 ):
     """Validate presets, dispatch to the right sidecar, run the slicer with
     the auto-fallback for 3MF inputs whose `--load-settings` path crashes the
     CLI. Returns ``(SliceResult, used_embedded_settings: bool)``. Raises
     ``HTTPException`` for any caller-facing error.
+
+    `fit_report`: with ``request.fit_to_bed``, a dict that gets ``stage``, how the objects were placed
+    (``as_laid_out``, ``moved`` or ``turned_flat``).
 
     `current_user_id` is needed to resolve **cloud** presets — the cloud token
     is per-user when auth is enabled. For the legacy / local-only path it can
@@ -5058,7 +5062,9 @@ async def _run_slicer_with_fallback(
                 unresolved_filament_message(unresolved, [ref.id for ref in request.filament_presets]),
             )
 
-    return result, used_embedded_settings, fit_stage
+    if fit_report is not None:
+        fit_report["stage"] = fit_stage
+    return result, used_embedded_settings
 
 
 def _canonical_printer_model(raw: str | None) -> str | None:
@@ -5155,14 +5161,19 @@ async def slice_and_persist(
 
     library_request = request.model_copy(update={"export_3mf": True})
 
-    result, used_embedded_settings, fit_stage = await _run_slicer_with_fallback(
+    # Only a fit_to_bed slice asks how the objects were placed, so other callers keep the two-value contract.
+    fit_report: dict = {}
+    fit_kwargs = {"fit_report": fit_report} if request.fit_to_bed else {}
+    result, used_embedded_settings = await _run_slicer_with_fallback(
         db,
         model_bytes=model_bytes,
         model_filename=model_filename,
         request=library_request,
         current_user_id=current_user_id,
         job_id=job_id,
+        **fit_kwargs,
     )
+    fit_stage = fit_report.get("stage")
 
     # Same reduction as the archive sink: ``model_filename`` may be built from
     # the source's embedded ``print_name``, which is free text (#2832). Managed
@@ -5314,7 +5325,7 @@ async def slice_and_persist_as_archive(
     # caller's `export_3mf` flag; here we override.
     archive_request = request.model_copy(update={"export_3mf": True})
 
-    result, used_embedded_settings, fit_stage = await _run_slicer_with_fallback(
+    result, used_embedded_settings = await _run_slicer_with_fallback(
         db,
         model_bytes=model_bytes,
         model_filename=model_filename,
