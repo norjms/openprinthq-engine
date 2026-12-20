@@ -84,6 +84,7 @@ from backend.app.services.printer_diagnostic import run_connection_diagnostic
 from backend.app.services.printer_file_cache import printer_file_cache
 from backend.app.services.printer_manager import (
     ams_units_to_dicts,
+    control_is_signed,
     display_temperatures,
     drying_screen_only,
     get_derived_status_name,
@@ -611,6 +612,10 @@ async def get_developer_mode_warnings(
     for printer in printers:
         state = statuses.get(printer.id)
         if state and state.connected and state.developer_mode is False:
+            if control_is_signed(printer.id, state):
+                # Commands are signed through OBN, so the printer accepts them
+                # without Developer Mode: nothing for the user to fix.
+                continue
             warnings.append(
                 {
                     "printer_id": printer.id,
@@ -1335,6 +1340,7 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         exhaust_fan_present=state.exhaust_fan_present,
         firmware_version=state.firmware_version,
         developer_mode=state.developer_mode if state else None,
+        signed_control=control_is_signed(printer_id, state),
         ams_filament_backup=state.ams_filament_backup if state else None,
         awaiting_plate_clear=printer_manager.is_awaiting_plate_clear(printer_id),
         ejecting=_is_ejecting(printer_id),

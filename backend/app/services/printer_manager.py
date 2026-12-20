@@ -1904,6 +1904,23 @@ def vt_trays_to_dicts(raw: object, resolve_slot_k: Callable) -> list[dict]:
     return vt_tray
 
 
+def control_is_signed(printer_id: int | None, state: PrinterState | None) -> bool:
+    """True when the printer's control commands go to it signed (Developer Mode off).
+
+    A Bambu printer with Developer Mode off refuses unsigned control commands,
+    but BambuMQTTClient signs them through OBN when the signer is installed, so
+    for such a printer "Developer Mode is off" no longer means moves,
+    temperatures and prints are ignored. Status consumers use this to drop the
+    Developer Mode warning where it no longer applies.
+    """
+    if printer_id is None or state is None or state.developer_mode is not False:
+        return False
+    client = printer_manager.get_client(printer_id)
+    if not isinstance(client, BambuMQTTClient):
+        return False
+    return client.control_is_signed()
+
+
 def printer_state_to_dict(
     state: PrinterState,
     printer_id: int | None = None,
@@ -2025,6 +2042,8 @@ def printer_state_to_dict(
         ],
         "firmware_version": state.firmware_version,
         "developer_mode": state.developer_mode,
+        # Developer Mode off but commands signed through OBN, so control works.
+        "signed_control": control_is_signed(printer_id, state),
         # Filament Track Switch. Both fields have to travel on the WebSocket, not
         # only on the REST status: the frontend shallow-merges each push over its
         # cached status, so a field that is absent here keeps whatever the last
