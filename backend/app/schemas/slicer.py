@@ -236,10 +236,28 @@ class SliceRequest(BaseModel):
         ),
     )
 
+    fit_to_bed: bool = Field(
+        default=False,
+        description=(
+            "Re-slice for another printer without changing any object's angle to the bed. The slice is first "
+            "tried as laid out (the slicer centres the layout on the new bed); when an object then lies outside "
+            "the print volume it is tried again with the objects arranged on X and Y only, and only when that "
+            "still does not fit, with arrange also allowed to turn objects flat on the bed (about the vertical "
+            "axis). Objects are never tipped, flipped or auto-oriented, so the supports a model needs stay the "
+            "same. Cannot be combined with ``auto_orient``."
+        ),
+    )
+
     @field_validator("bed_type")
     @classmethod
     def check_bed_type(cls, value: str | None) -> str | None:
         return checked_bed_type(value)
+
+    @model_validator(mode="after")
+    def fit_keeps_orientation(self) -> "SliceRequest":
+        if self.fit_to_bed and self.auto_orient:
+            raise ValueError("fit_to_bed never turns a model onto another side; leave auto_orient off with it")
+        return self
 
     @model_validator(mode="after")
     def normalise_preset_refs(self) -> "SliceRequest":

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -2215,3 +2216,173 @@ async def import_project_file(
         updated_at=project.updated_at,
         stats=stats,
     )
+
+
+# ---- Project versions (OpenPrintHQ) -------------------------------------------------------------------------
+#
+# A project's files live in a library folder linked to it, and each time a slicer sends the project in, the files
+# of that send go into a folder of their own beneath it: a version. The slicer's project file (the 3MF with the
+# models, which is what a re-slice or "Open in OrcaSlicer" needs) and the sliced plates sit together there, so an
+# edited project never replaces an earlier one and either can be printed again. Queueing is the queue's business:
+# a version only holds files.
+
+
+class ProjectVersionCreate(BaseModel):
+    label: str | None = Field(default=None, max_length=120)
+
+
+def _version_name(number: int, label: str | None) -> str:
+    stamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    name = f"v{number} · {stamp}"
+    label = (label or "").strip()
+    return f"{name} · {label}"[:255] if label else name
+
+
+async def _project_root_folder(db: AsyncSession, project: Project, actor) -> LibraryFolder:
+    """The project's own top folder, made the first time a version needs it."""
+    row = (
+        await db.execute(
+            select(LibraryFolder)
+            .where(LibraryFolder.project_id == project.id, LibraryFolder.parent_id.is_(None))
+            .order_by(LibraryFolder.id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if row is not None:
+        return row
+    row = LibraryFolder(
+        name=(project.name or f"Project {project.id}")[:255],
+        project_id=project.id,
+        created_by_id=getattr(actor, "id", None),
+        shared=actor is None or getattr(actor, "id", None) is None,
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
+@router.post("/{project_id}/versions")
+async def create_project_version(
+    project_id: int,
+    data: ProjectVersionCreate | None = None,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.LIBRARY_UPLOAD),
+    actor: User | ApiKeyActor | None = RequestActor,
+):
+    """Start a new version of a project: a folder for one send's files, under the project's own folder.
+
+    Answers the folder to upload into (``POST /library/files?folder_id=``). The slicer add-on makes one per
+    edited project it sends; files uploaded there count toward the project like any file in its folders.
+    """
+    project = (await db.execute(select(Project).where(Project.id == project_id))).scalar_one_or_none()
+    if project is None or project.is_template:
+        raise HTTPException(status_code=404, detail="Project not found")
+    root = await _project_root_folder(db, project, actor)
+    count = (
+        await db.execute(
+            select(func.count(LibraryFolder.id)).where(
+                LibraryFolder.parent_id == root.id, LibraryFolder.project_id == project.id
+            )
+        )
+    ).scalar() or 0
+    number = int(count) + 1
+    folder = LibraryFolder(
+        name=_version_name(number, data.label if data else None),
+        parent_id=root.id,
+        project_id=project.id,
+        created_by_id=getattr(actor, "id", None),
+        shared=actor is None or getattr(actor, "id", None) is None,
+    )
+    db.add(folder)
+    await db.commit()
+    await db.refresh(folder)
+    return {
+        "project_id": project.id,
+        "project_name": project.name,
+        "root_folder_id": root.id,
+        "folder_id": folder.id,
+        "version": number,
+        "name": folder.name,
+        "created_at": folder.created_at,
+    }
+
+
+def _file_summary(f: LibraryFile) -> dict:
+    meta = f.file_metadata if isinstance(f.file_metadata, dict) else {}
+    name = (f.filename or "").lower()
+    sliced = f.file_type in ("gcode", "gcode.3mf", "bgcode") or name.endswith((".gcode", ".gcode.3mf", ".bgcode"))
+    return {
+        "id": f.id,
+        "filename": f.filename,
+        "file_type": f.file_type,
+        "file_size": f.file_size,
+        "sliced": bool(sliced),
+        "is_project_file": bool(name.endswith(".3mf") and not name.endswith(".gcode.3mf")),
+        "sliced_for_model": meta.get("sliced_for_model") or meta.get("printer_model"),
+        "print_time_seconds": meta.get("print_time_seconds") or meta.get("print_time"),
+        "filament_used_g": meta.get("filament_used_g") or meta.get("filament_used_grams"),
+        "fit_to_bed": meta.get("fit_to_bed"),
+        "has_thumbnail": bool(f.thumbnail_path),
+        "created_at": f.created_at,
+    }
+
+
+@router.get("/{project_id}/versions")
+async def list_project_versions(
+    project_id: int,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_READ),
+    actor: User | ApiKeyActor | None = RequestActor,
+):
+    """The project's versions, newest first, each with its files (the project file and the sliced plates).
+
+    Files straight in the project's top folder, or in other folders linked to it, come as one more entry named
+    after that folder, so files added before versions existed are listed too. Only files the caller may read.
+    """
+    project = (await db.execute(select(Project).where(Project.id == project_id))).scalar_one_or_none()
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    folders = (
+        (await db.execute(select(LibraryFolder).where(LibraryFolder.project_id == project_id).order_by(LibraryFolder.id)))
+        .scalars()
+        .all()
+    )
+    if not folders:
+        return {"project_id": project_id, "root_folder_id": None, "versions": []}
+    index = await load_folder_index(db)
+    visible = visible_folder_ids(index, actor)
+    if visible is not None:
+        folders = [f for f in folders if f.id in visible]
+    folder_ids = [f.id for f in folders]
+    query = LibraryFile.active().where(LibraryFile.folder_id.in_(folder_ids)).order_by(LibraryFile.id)
+    can_read_all = actor is None or actor.has_permission(Permission.LIBRARY_READ_ALL.value)
+    files = (await db.execute(query)).scalars().all()
+    if not can_read_all:
+        files = [f for f in files if f.created_by_id is not None and f.created_by_id == actor.id]
+    by_folder: dict[int, list[LibraryFile]] = {}
+    for f in files:
+        by_folder.setdefault(f.folder_id, []).append(f)
+    root_ids = {f.id for f in folders if f.parent_id is None}
+    root_id = min(root_ids) if root_ids else None
+    versions = []
+    for folder in folders:
+        is_version = folder.parent_id is not None and folder.parent_id in root_ids
+        entries = by_folder.get(folder.id, [])
+        if not is_version and not entries:
+            continue
+        number = None
+        if is_version and folder.name.startswith("v"):
+            head = folder.name[1:].split(" ", 1)[0]
+            number = int(head) if head.isdigit() else None
+        versions.append(
+            {
+                "folder_id": folder.id,
+                "name": folder.name,
+                "version": number,
+                "is_version": is_version,
+                "created_at": folder.created_at,
+                "files": [_file_summary(f) for f in entries],
+            }
+        )
+    versions.sort(key=lambda v: (v["is_version"], v["created_at"] or datetime.min, v["folder_id"]), reverse=True)
+    return {"project_id": project_id, "root_folder_id": root_id, "versions": versions}

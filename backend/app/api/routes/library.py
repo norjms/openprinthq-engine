@@ -4433,6 +4433,33 @@ def _slicer_rejection_message(error_text: str) -> str | None:
     return reason
 
 
+_OFF_BED_RE = re.compile(
+    r"print volume|printable area|outside|boundary|nothing to slice|no object|unprintable area|does not fit|"
+    r"Arrange ran without rotations",
+    re.IGNORECASE,
+)
+
+
+def _left_the_bed(detail: object) -> bool:
+    """Whether a slicer rejection says an object is outside the target's print volume (fit_to_bed retries)."""
+    return bool(_OFF_BED_RE.search(str(detail or "")))
+
+
+def _fit_stages(arrange_forced: bool) -> list[tuple[str, bool, bool, bool | None]]:
+    """fit_to_bed's attempts in order: (name, arrange, allow flat turns, align to the Y axis).
+
+    ``as_laid_out`` is skipped when arrange is forced anyway (a cross-nozzle-class re-slice, #1493). Arrange's
+    Y-axis turn is off in both arranged stages, so a model is only turned when nothing else fits, and then only
+    about the vertical axis.
+    """
+    stages: list[tuple[str, bool, bool, bool | None]] = []
+    if not arrange_forced:
+        stages.append(("as_laid_out", False, False, None))
+    stages.append(("moved", True, False, False))
+    stages.append(("turned_flat", True, True, False))
+    return stages
+
+
 async def _run_slicer_with_fallback(
     db: AsyncSession,
     *,
@@ -4739,119 +4766,210 @@ async def _run_slicer_with_fallback(
     # user-requested arrange over all plates (#2548) hits it identically.
     # Orient doesn't — it rotates objects where they stand and never moves
     # one between plates — so it isn't part of this condition.
-    use_arrange_slice_all = arrange_flag and request.plate == 0 and request.export_3mf
+    async def _slice_once(arrange_flag: bool, allow_rotations: bool, align_to_y_axis: bool | None):
+        """One run of the slicer with these layout flags: the paths below, unchanged but for the flags."""
+        used_embedded_settings = False
+        use_arrange_slice_all = arrange_flag and request.plate == 0 and request.export_3mf
 
-    try:
         try:
-            if use_arrange_slice_all:
-                from backend.app.services.slicer_3mf_convert import (
-                    count_plates_in_3mf,
-                    merge_plate_3mfs,
-                )
-
-                plate_count = count_plates_in_3mf(primary_bytes)
-                if plate_count == 0:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            "Couldn't read plate count from the source 3MF for cross-class "
-                            "slice-all. The source may be malformed or missing "
-                            "Metadata/model_settings.config."
-                        ),
+            try:
+                if use_arrange_slice_all:
+                    from backend.app.services.slicer_3mf_convert import (
+                        count_plates_in_3mf,
+                        merge_plate_3mfs,
                     )
-                logger.info(
-                    "Arrange slice-all: looping over %d plates with --arrange per plate, then merging "
-                    "(embedded_settings=%s)",
-                    plate_count,
-                    embedded_mode,
-                )
-                from backend.app.services.slicer_api import SliceResult
 
-                per_plate_results: list[tuple[int, SliceResult]] = []
-
-                # Forward the same progress request_id + callback to each
-                # per-plate sub-call so the toast keeps showing the
-                # sidecar's stage messages ("Generating G-code 45%…").
-                # The sub-calls run sequentially, so the poller for plate
-                # N is cancelled before plate N+1's poller starts — no
-                # cross-talk between plate streams. Wrap the callback to
-                # surface "(plate N/M)" alongside the slicer's stage
-                # message so the user sees progress through the whole
-                # multi-plate loop, not just one plate at a time.
-                def _wrap_progress_for_plate(plate_num: int, total: int):
-                    if progress_callback is None:
-                        return None
-
-                    def _cb(snapshot: dict) -> None:
-                        snapshot = dict(snapshot)
-                        snapshot["multi_plate_index"] = plate_num
-                        snapshot["multi_plate_count"] = total
-                        progress_callback(snapshot)
-
-                    return _cb
-
-                for plate_num in range(1, plate_count + 1):
-                    plate_cb = _wrap_progress_for_plate(plate_num, plate_count)
-                    # "Slice as designed" has to take the loop too, not skip
-                    # it: the project-wide collapse is caused by --arrange,
-                    # and which config drives the slice has no bearing on
-                    # that. Same call, minus --load-settings.
-                    if embedded_mode:
-                        per_plate = await service.slice_without_profiles(
-                            model_bytes=primary_bytes,
-                            model_filename=model_filename,
-                            plate=plate_num,
-                            export_3mf=True,
-                            arrange=True,
-                            orient=orient_flag,
-                            request_id=progress_request_id,
-                            on_progress=plate_cb,
+                    plate_count = count_plates_in_3mf(primary_bytes)
+                    if plate_count == 0:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                "Couldn't read plate count from the source 3MF for cross-class "
+                                "slice-all. The source may be malformed or missing "
+                                "Metadata/model_settings.config."
+                            ),
                         )
-                    else:
-                        per_plate = await service.slice_with_profiles(
-                            model_bytes=primary_bytes,
-                            model_filename=model_filename,
-                            printer_profile_json=presets["printer"],
-                            process_profile_json=presets["process"],
-                            filament_profile_jsons=filament_jsons,
-                            plate=plate_num,
-                            export_3mf=True,
-                            arrange=True,
-                            orient=orient_flag,
-                            request_id=progress_request_id,
-                            on_progress=plate_cb,
-                        )
-                    per_plate_results.append((plate_num, per_plate))
+                    logger.info(
+                        "Arrange slice-all: looping over %d plates with --arrange per plate, then merging "
+                        "(embedded_settings=%s)",
+                        plate_count,
+                        embedded_mode,
+                    )
+                    from backend.app.services.slicer_api import SliceResult
 
-                # Merge the N single-plate 3MFs into one multi-plate 3MF.
-                # ``primary_bytes`` is the source 3MF: it carries the
-                # original per-plate previews the slicer's --arrange
-                # pass doesn't regenerate, so the merger can fall back
-                # to those for each plate's cover image.
-                merged_bytes = merge_plate_3mfs(
-                    [(n, r.content) for n, r in per_plate_results],
-                    source_3mf_bytes=primary_bytes,
+                    per_plate_results: list[tuple[int, SliceResult]] = []
+
+                    # Forward the same progress request_id + callback to each
+                    # per-plate sub-call so the toast keeps showing the
+                    # sidecar's stage messages ("Generating G-code 45%…").
+                    # The sub-calls run sequentially, so the poller for plate
+                    # N is cancelled before plate N+1's poller starts — no
+                    # cross-talk between plate streams. Wrap the callback to
+                    # surface "(plate N/M)" alongside the slicer's stage
+                    # message so the user sees progress through the whole
+                    # multi-plate loop, not just one plate at a time.
+                    def _wrap_progress_for_plate(plate_num: int, total: int):
+                        if progress_callback is None:
+                            return None
+
+                        def _cb(snapshot: dict) -> None:
+                            snapshot = dict(snapshot)
+                            snapshot["multi_plate_index"] = plate_num
+                            snapshot["multi_plate_count"] = total
+                            progress_callback(snapshot)
+
+                        return _cb
+
+                    for plate_num in range(1, plate_count + 1):
+                        plate_cb = _wrap_progress_for_plate(plate_num, plate_count)
+                        # "Slice as designed" has to take the loop too, not skip
+                        # it: the project-wide collapse is caused by --arrange,
+                        # and which config drives the slice has no bearing on
+                        # that. Same call, minus --load-settings.
+                        if embedded_mode:
+                            per_plate = await service.slice_without_profiles(
+                                model_bytes=primary_bytes,
+                                model_filename=model_filename,
+                                plate=plate_num,
+                                export_3mf=True,
+                                arrange=True,
+                                orient=orient_flag,
+                                allow_rotations=allow_rotations,
+                                align_to_y_axis=align_to_y_axis,
+                                request_id=progress_request_id,
+                                on_progress=plate_cb,
+                            )
+                        else:
+                            per_plate = await service.slice_with_profiles(
+                                model_bytes=primary_bytes,
+                                model_filename=model_filename,
+                                printer_profile_json=presets["printer"],
+                                process_profile_json=presets["process"],
+                                filament_profile_jsons=filament_jsons,
+                                plate=plate_num,
+                                export_3mf=True,
+                                arrange=True,
+                                orient=orient_flag,
+                                allow_rotations=allow_rotations,
+                                align_to_y_axis=align_to_y_axis,
+                                request_id=progress_request_id,
+                                on_progress=plate_cb,
+                            )
+                        per_plate_results.append((plate_num, per_plate))
+
+                    # Merge the N single-plate 3MFs into one multi-plate 3MF.
+                    # ``primary_bytes`` is the source 3MF: it carries the
+                    # original per-plate previews the slicer's --arrange
+                    # pass doesn't regenerate, so the merger can fall back
+                    # to those for each plate's cover image.
+                    merged_bytes = merge_plate_3mfs(
+                        [(n, r.content) for n, r in per_plate_results],
+                        source_3mf_bytes=primary_bytes,
+                    )
+                    # Synthetic SliceResult: totals are the sum of each
+                    # plate's so the archive card shows the project's print
+                    # time and filament use, not just plate 1's.
+                    result = SliceResult(
+                        content=merged_bytes,
+                        print_time_seconds=sum(r.print_time_seconds for _, r in per_plate_results),
+                        filament_used_g=sum(r.filament_used_g for _, r in per_plate_results),
+                        filament_used_mm=sum(r.filament_used_mm for _, r in per_plate_results),
+                    )
+                    # Report the path honestly: the loop can run either way, and
+                    # the UI reads this flag to tell the user whose settings won.
+                    used_embedded_settings = embedded_mode
+                elif embedded_mode:
+                    # No --load-settings: feed the CLI the file's own
+                    # project_settings.config untouched so the designer's tweaks
+                    # (walls, infill, etc.) drive the slice. primary_bytes is
+                    # already sentinel-sanitised above, the same bytes the
+                    # crash-fallback uses. The resolved presets go unused here.
+                    # Arrange / orient still apply: they are CLI actions on the
+                    # geometry, not settings the embedded config could carry.
+                    result = await service.slice_without_profiles(
+                        model_bytes=primary_bytes,
+                        model_filename=model_filename,
+                        plate=request.plate,
+                        export_3mf=request.export_3mf,
+                        arrange=arrange_flag,
+                        orient=orient_flag,
+                        allow_rotations=allow_rotations,
+                        align_to_y_axis=align_to_y_axis,
+                        request_id=progress_request_id,
+                        on_progress=progress_callback,
+                    )
+                    used_embedded_settings = True
+                else:
+                    result = await service.slice_with_profiles(
+                        model_bytes=primary_bytes,
+                        model_filename=model_filename,
+                        printer_profile_json=presets["printer"],
+                        process_profile_json=presets["process"],
+                        filament_profile_jsons=filament_jsons,
+                        plate=request.plate,
+                        export_3mf=request.export_3mf,
+                        arrange=arrange_flag,
+                        orient=orient_flag,
+                        allow_rotations=allow_rotations,
+                        align_to_y_axis=align_to_y_axis,
+                        request_id=progress_request_id,
+                        on_progress=progress_callback,
+                    )
+            except SlicerApiServerError as exc:
+                rejection = _slicer_rejection_message(str(exc))
+                if rejection:
+                    # The slicer ran and rejected the job for a content reason —
+                    # the chosen printer/process/filament *were* applied. Falling
+                    # back to embedded settings would silently re-slice for the
+                    # source 3MF's original printer and hide the real problem
+                    # (e.g. re-slicing an H2D model for an X1C: the object is off
+                    # the smaller bed). Surface the slicer's reason instead.
+                    raise HTTPException(status_code=400, detail=rejection) from exc
+                if not is_3mf or embedded_mode:
+                    # embedded_mode already sliced with the file's own settings —
+                    # there is nothing to fall back TO, so surface the server
+                    # error (the outer handler turns it into a 502) instead of
+                    # re-running the same embedded slice.
+                    raise
+                if use_arrange_slice_all:
+                    # The fallback is a single ``--slice 0`` call, and with
+                    # arrange on that collapses every plate onto one bed — the
+                    # exact outcome the per-plate loop above exists to avoid.
+                    # Retrying would hand back a one-plate result for a job the
+                    # user asked to slice as N, which reads as a Bambuddy bug
+                    # rather than a slicer failure. Surface the error instead.
+                    raise
+                if not source_model or source_model != target_model:
+                    # The embedded settings are for the printer the file was
+                    # sliced for. On any other target -- or when either side is
+                    # unknown -- the fallback hands back G-code for the wrong
+                    # printer as a completed slice (#3535). Surface the error.
+                    logger.warning(
+                        "Slicer CLI failed on the --load-settings path for %s (%s); no fallback to embedded "
+                        "settings, which are for %s, not %s",
+                        model_filename,
+                        exc,
+                        source_model or "an unknown printer",
+                        target_model or "an unknown printer",
+                    )
+                    raise
+                logger.warning(
+                    "Slicer CLI failed on the --load-settings path for %s (%s); retrying with embedded settings",
+                    model_filename,
+                    exc,
                 )
-                # Synthetic SliceResult: totals are the sum of each
-                # plate's so the archive card shows the project's print
-                # time and filament use, not just plate 1's.
-                result = SliceResult(
-                    content=merged_bytes,
-                    print_time_seconds=sum(r.print_time_seconds for _, r in per_plate_results),
-                    filament_used_g=sum(r.filament_used_g for _, r in per_plate_results),
-                    filament_used_mm=sum(r.filament_used_mm for _, r in per_plate_results),
-                )
-                # Report the path honestly: the loop can run either way, and
-                # the UI reads this flag to tell the user whose settings won.
-                used_embedded_settings = embedded_mode
-            elif embedded_mode:
-                # No --load-settings: feed the CLI the file's own
-                # project_settings.config untouched so the designer's tweaks
-                # (walls, infill, etc.) drive the slice. primary_bytes is
-                # already sentinel-sanitised above, the same bytes the
-                # crash-fallback uses. The resolved presets go unused here.
-                # Arrange / orient still apply: they are CLI actions on the
-                # geometry, not settings the embedded config could carry.
+                # Forward the same request_id + callback so the toast's live
+                # progress keeps updating across the fallback retry instead
+                # of going blank for the rest of the slice. Use the sanitised
+                # bytes — the embedded-settings path also reads the same
+                # project_settings.config and the same range validator runs
+                # there too, so without sanitisation the fallback would die
+                # on the same sentinel error (#1201). The SliceModal flags
+                # the difference to the user via used_embedded_settings.
+                # Carry the layout flags across too — the retry is meant to
+                # differ from the failed attempt only in where the print
+                # config came from, so dropping them here would silently
+                # produce an un-arranged result the user did ask for.
                 result = await service.slice_without_profiles(
                     model_bytes=primary_bytes,
                     model_filename=model_filename,
@@ -4859,102 +4977,46 @@ async def _run_slicer_with_fallback(
                     export_3mf=request.export_3mf,
                     arrange=arrange_flag,
                     orient=orient_flag,
+                    allow_rotations=allow_rotations,
+                    align_to_y_axis=align_to_y_axis,
                     request_id=progress_request_id,
                     on_progress=progress_callback,
                 )
                 used_embedded_settings = True
-            else:
-                result = await service.slice_with_profiles(
-                    model_bytes=primary_bytes,
-                    model_filename=model_filename,
-                    printer_profile_json=presets["printer"],
-                    process_profile_json=presets["process"],
-                    filament_profile_jsons=filament_jsons,
-                    plate=request.plate,
-                    export_3mf=request.export_3mf,
-                    arrange=arrange_flag,
-                    orient=orient_flag,
-                    request_id=progress_request_id,
-                    on_progress=progress_callback,
-                )
+        except SlicerInputError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except SlicerTimeoutError as exc:
+            # 504, not 502: the sidecar answered for the whole run, we stopped
+            # waiting. Reported separately so the user is told the slice ran out of
+            # time and where to change that, rather than that the sidecar is
+            # unreachable — which is what a read timeout used to look like (#2730).
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
         except SlicerApiServerError as exc:
-            rejection = _slicer_rejection_message(str(exc))
-            if rejection:
-                # The slicer ran and rejected the job for a content reason —
-                # the chosen printer/process/filament *were* applied. Falling
-                # back to embedded settings would silently re-slice for the
-                # source 3MF's original printer and hide the real problem
-                # (e.g. re-slicing an H2D model for an X1C: the object is off
-                # the smaller bed). Surface the slicer's reason instead.
-                raise HTTPException(status_code=400, detail=rejection) from exc
-            if not is_3mf or embedded_mode:
-                # embedded_mode already sliced with the file's own settings —
-                # there is nothing to fall back TO, so surface the server
-                # error (the outer handler turns it into a 502) instead of
-                # re-running the same embedded slice.
-                raise
-            if use_arrange_slice_all:
-                # The fallback is a single ``--slice 0`` call, and with
-                # arrange on that collapses every plate onto one bed — the
-                # exact outcome the per-plate loop above exists to avoid.
-                # Retrying would hand back a one-plate result for a job the
-                # user asked to slice as N, which reads as a Bambuddy bug
-                # rather than a slicer failure. Surface the error instead.
-                raise
-            if not source_model or source_model != target_model:
-                # The embedded settings are for the printer the file was
-                # sliced for. On any other target -- or when either side is
-                # unknown -- the fallback hands back G-code for the wrong
-                # printer as a completed slice (#3535). Surface the error.
-                logger.warning(
-                    "Slicer CLI failed on the --load-settings path for %s (%s); no fallback to embedded "
-                    "settings, which are for %s, not %s",
-                    model_filename,
-                    exc,
-                    source_model or "an unknown printer",
-                    target_model or "an unknown printer",
-                )
-                raise
-            logger.warning(
-                "Slicer CLI failed on the --load-settings path for %s (%s); retrying with embedded settings",
-                model_filename,
-                exc,
-            )
-            # Forward the same request_id + callback so the toast's live
-            # progress keeps updating across the fallback retry instead
-            # of going blank for the rest of the slice. Use the sanitised
-            # bytes — the embedded-settings path also reads the same
-            # project_settings.config and the same range validator runs
-            # there too, so without sanitisation the fallback would die
-            # on the same sentinel error (#1201). The SliceModal flags
-            # the difference to the user via used_embedded_settings.
-            # Carry the layout flags across too — the retry is meant to
-            # differ from the failed attempt only in where the print
-            # config came from, so dropping them here would silently
-            # produce an un-arranged result the user did ask for.
-            result = await service.slice_without_profiles(
-                model_bytes=primary_bytes,
-                model_filename=model_filename,
-                plate=request.plate,
-                export_3mf=request.export_3mf,
-                arrange=arrange_flag,
-                orient=orient_flag,
-                request_id=progress_request_id,
-                on_progress=progress_callback,
-            )
-            used_embedded_settings = True
-    except SlicerInputError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except SlicerTimeoutError as exc:
-        # 504, not 502: the sidecar answered for the whole run, we stopped
-        # waiting. Reported separately so the user is told the slice ran out of
-        # time and where to change that, rather than that the sidecar is
-        # unreachable — which is what a read timeout used to look like (#2730).
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
-    except SlicerApiServerError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except SlicerApiUnavailableError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except SlicerApiUnavailableError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return result, used_embedded_settings
+
+    fit_stage: str | None = None
+    try:
+        if request.fit_to_bed:
+            # Re-slice for another bed without changing any object's angle to it (fit_to_bed). Each stage is
+            # tried only when the one before left an object outside the print volume: as laid out (the
+            # slicer centres the layout on the new bed), arranged on X and Y with arrange's own Y-axis turn
+            # off, then arranged with turns flat on the bed allowed. Orient is never used here.
+            stages = _fit_stages(arrange_flag)
+            for n, (stage, stage_arrange, stage_rotations, stage_align) in enumerate(stages):
+                try:
+                    result, used_embedded_settings = await _slice_once(stage_arrange, stage_rotations, stage_align)
+                    fit_stage = stage
+                    break
+                except HTTPException as exc:
+                    if n + 1 < len(stages) and exc.status_code == 400 and _left_the_bed(exc.detail):
+                        logger.info("Fit to bed: %s did not fit (%s); trying %s", stage, exc.detail, stages[n + 1][0])
+                        continue
+                    raise
+        else:
+            result, used_embedded_settings = await _slice_once(arrange_flag, False, None)
     finally:
         await service.close()
 
@@ -4996,7 +5058,7 @@ async def _run_slicer_with_fallback(
                 unresolved_filament_message(unresolved, [ref.id for ref in request.filament_presets]),
             )
 
-    return result, used_embedded_settings
+    return result, used_embedded_settings, fit_stage
 
 
 def _canonical_printer_model(raw: str | None) -> str | None:
@@ -5093,7 +5155,7 @@ async def slice_and_persist(
 
     library_request = request.model_copy(update={"export_3mf": True})
 
-    result, used_embedded_settings = await _run_slicer_with_fallback(
+    result, used_embedded_settings, fit_stage = await _run_slicer_with_fallback(
         db,
         model_bytes=model_bytes,
         model_filename=model_filename,
@@ -5178,6 +5240,10 @@ async def slice_and_persist(
     )
     if used_embedded_settings:
         metadata["used_embedded_settings"] = True
+    if fit_stage:
+        # How fit_to_bed placed the objects: as_laid_out, moved (X and Y) or turned_flat (about the vertical
+        # axis too). The Projects page shows it next to the re-sliced file.
+        metadata["fit_to_bed"] = fit_stage
     if external_fallback:
         metadata["external_write_fallback"] = external_fallback
     if extra_metadata:
@@ -5248,7 +5314,7 @@ async def slice_and_persist_as_archive(
     # caller's `export_3mf` flag; here we override.
     archive_request = request.model_copy(update={"export_3mf": True})
 
-    result, used_embedded_settings = await _run_slicer_with_fallback(
+    result, used_embedded_settings, fit_stage = await _run_slicer_with_fallback(
         db,
         model_bytes=model_bytes,
         model_filename=model_filename,
