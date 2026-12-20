@@ -716,6 +716,10 @@ class PrinterStatus(BaseModel):
     firmware_version: str | None = None
     # Developer LAN mode: True = enabled, False = disabled (MQTT encryption), None = unknown
     developer_mode: bool | None = None
+    # Developer Mode is off but the engine signs control commands through OBN,
+    # so moves, temperatures and prints still reach the printer. UIs show the
+    # Developer Mode warning only when this is False.
+    signed_control: bool = False
     # AMS Filament Backup ("auto-switch" to a second spool when one runs out).
     # True = ON, False = OFF, None = unknown / unsupported (A1 family — protocol field
     # not yet identified). UI treats None as "status unavailable", not as a hard disable.
