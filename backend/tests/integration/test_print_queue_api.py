@@ -1549,6 +1549,32 @@ class TestQueueLibraryFileSupport:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    async def test_a_held_project_job_reports_its_project(
+        self, async_client: AsyncClient, printer_factory, library_file_factory, db_session
+    ):
+        """A job sent into a project and held (manual_start) says which project it is, so the queue can group
+        held jobs by project."""
+        printer = await printer_factory()
+        lib_file = await library_file_factory()
+        project = (await async_client.post("/api/v1/projects/", json={"name": "Held"})).json()
+
+        response = await async_client.post(
+            "/api/v1/queue/",
+            json={
+                "printer_id": printer.id,
+                "library_file_id": lib_file.id,
+                "project_id": project["id"],
+                "manual_start": True,
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        assert (response.json()["project_id"], response.json()["manual_start"]) == (project["id"], True)
+        listed = (await async_client.get("/api/v1/queue/", params={"status": "pending"})).json()
+        assert [r["project_id"] for r in listed if r["id"] == response.json()["id"]] == [project["id"]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_add_library_file_rejects_cross_model_mismatch(
         self, async_client: AsyncClient, printer_factory, library_file_factory, db_session
     ):

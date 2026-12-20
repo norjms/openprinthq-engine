@@ -322,6 +322,7 @@ class PrintQueueItemResponse(BaseModel):
     # Batch grouping
     batch_id: int | None = None
     batch_name: str | None = None
+    project_id: int | None = None  # The project the job belongs to (the queue groups held jobs by it)
 
     # Cross-model alternatives (#671), in priority order. Empty for every
     # ordinary item. Present until dispatch resolves one onto the row, after
