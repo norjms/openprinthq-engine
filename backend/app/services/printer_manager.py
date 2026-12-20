@@ -1921,6 +1921,14 @@ def control_is_signed(printer_id: int | None, state: PrinterState | None) -> boo
     return client.control_is_signed()
 
 
+def _remembered_hotend(state: PrinterState, printer_id: int | None) -> int | None:
+    if printer_id is None:
+        return None
+    from backend.app.services import toolhead_hotend
+
+    return toolhead_hotend.remembered(printer_id) if toolhead_hotend.is_direct_rack(state) else None
+
+
 def printer_state_to_dict(
     state: PrinterState,
     printer_id: int | None = None,
@@ -2149,6 +2157,9 @@ def printer_state_to_dict(
             }
             for n in (state.nozzle_rack or [])
         ],
+        # H3C / P3C: the hotend last seen on the toolhead, which Home picks up
+        # when the toolhead is empty (in memory; REST loads the saved value).
+        "last_hotend_addr": _remembered_hotend(state, printer_id),
         # AMS drying support
         "supports_drying": supports_drying(model, state.firmware_version),
         "supports_drying_while_printing": supports_drying_while_printing(model, state.firmware_version),

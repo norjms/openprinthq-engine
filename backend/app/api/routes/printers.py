@@ -62,7 +62,7 @@ from backend.app.schemas.printer import (
     WLEDPresetTestRequest,
     hms_error_responses,
 )
-from backend.app.services import camera_light as camera_light_service, drying_preflight, kprofile_drift
+from backend.app.services import camera_light as camera_light_service, drying_preflight, kprofile_drift, toolhead_hotend
 from backend.app.services.bambu_cloud_access_code import CloudAccessCodeError, access_code_from_cloud
 from backend.app.services.bambu_ftp import (
     DownloadDeadlineExceeded,
@@ -1273,6 +1273,9 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         door_open=state.door_open,
         nozzles=nozzles,
         nozzle_rack=nozzle_rack,
+        last_hotend_addr=(
+            await toolhead_hotend.last_hotend(db, printer_id) if toolhead_hotend.is_direct_rack(state) else None
+        ),
         print_options=print_options,
         stg_cur=state.stg_cur,
         stg_cur_name=get_derived_status_name(state, printer.model),
@@ -4811,6 +4814,13 @@ async def home_axes(
         "all",
         description="Legacy; accepted values are 'z' | 'xy' | 'all'. Always runs the printer's full auto-home sequence — see below.",
     ),
+    hotend: int | None = Query(
+        None,
+        ge=0,
+        le=15,
+        description="H3C / P3C: rack position (addr_id) of the hotend to pick up first when the toolhead is empty. "
+        "Defaults to the hotend last seen on the toolhead.",
+    ),
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
@@ -4828,6 +4838,16 @@ async def home_axes(
     (park toolhead → home XY → home Z). The argument is kept only for
     backward-compat with existing clients; sending an invalid value still
     returns 400 so typos surface instead of silently proceeding.
+
+    The H3C and P3C home Z on the hotend, and their print end G-code parks it
+    in the rack, so a bare `G28` on an idle one fails with HMS 0300_0003 ("No
+    Tool detected on the Toolhead"). When the toolhead is empty the endpoint
+    first picks up a hotend — ``hotend``, else the one last seen on the
+    toolhead — with Bambu Studio's ``nozzle_exchange``, the order Bambu's own
+    start G-code uses (pick the hotend, then home Z), and sends `G28` once the
+    printer reports it mounted. With no ``hotend`` and none remembered it
+    answers 409 ``hotend_needed`` with the rack's hotends, for the caller to
+    ask which one.
     """
     axes = axes.lower()
     if axes not in ("z", "xy", "all"):
@@ -4843,10 +4863,98 @@ async def home_axes(
         raise HTTPException(400, "Printer not connected")
 
     _ensure_client_supports(client, "send_gcode", "Homing")
+
+    state = getattr(client, "state", None)
+    if (
+        state is not None
+        and hasattr(client, "exchange_hotend")
+        and toolhead_hotend.is_direct_rack(state)
+        and toolhead_hotend.mounted_hotend(state) is None
+    ):
+        hotends = toolhead_hotend.rack_hotends(state)
+        target = hotend if hotend is not None else await toolhead_hotend.last_hotend(db, printer_id)
+        if target is None:
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "hotend_needed",
+                    "message": "No hotend is on the toolhead, and the hub doesn't know which one was used last. "
+                    "Pick the hotend to load before homing.",
+                    "hotends": hotends,
+                },
+            )
+        if not any(h["addr_id"] == target for h in hotends):
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "hotend_not_in_rack",
+                    "message": f"There is no hotend at rack position {target + 1}. Pick another one.",
+                    "hotends": hotends,
+                },
+            )
+        hms_before = {(e.code, e.attr) for e in (getattr(state, "hms_errors", None) or [])}
+        if not client.exchange_hotend(toolhead_hotend.RACK_POS_BASE + target, toolhead_hotend.TOOLHEAD_POS):
+            raise HTTPException(500, "Failed to send the hotend pickup")
+        spawn_background_task(
+            _home_after_hotend_pickup(printer_id, target, hms_before),
+            name=f"home-after-hotend-pickup-{printer_id}",
+        )
+        return {
+            "success": True,
+            "message": f"Picking up hotend {target + 1}, then homing",
+            "hotend": target,
+            "pickup": True,
+        }
+
     if not client.send_gcode("G28"):
         raise HTTPException(500, "Failed to send home command")
 
     return {"success": True, "message": "Full auto-home sequence sent"}
+
+
+# How long Home waits for a picked-up hotend to be reported on the toolhead.
+HOTEND_PICKUP_TIMEOUT_S = 180.0
+HOTEND_PICKUP_POLL_S = 1.0
+
+
+async def _home_after_hotend_pickup(printer_id: int, target: int, hms_before: set[tuple]) -> bool:
+    """Send `G28` once the hotend at rack position ``target`` is on the toolhead.
+
+    Stops without homing when the printer raises a new HMS error (the pickup
+    failed and the printer says why), when it drops off, or after
+    ``HOTEND_PICKUP_TIMEOUT_S``. Returns True when `G28` was sent.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + HOTEND_PICKUP_TIMEOUT_S
+    while loop.time() < deadline:
+        await asyncio.sleep(HOTEND_PICKUP_POLL_S)
+        client = printer_manager.get_client(printer_id)
+        state = getattr(client, "state", None) if client else None
+        if state is None or not getattr(state, "connected", False):
+            logger.warning("Printer %s: dropped off while picking up hotend %s; not homing", printer_id, target + 1)
+            return False
+        new_hms = {(e.code, e.attr) for e in (getattr(state, "hms_errors", None) or [])} - hms_before
+        if new_hms:
+            logger.warning(
+                "Printer %s: hotend %s pickup raised %s; not homing", printer_id, target + 1, sorted(new_hms)
+            )
+            return False
+        rack_idle = getattr(state, "hotend_rack_status", None) in (None, 0) and getattr(
+            state, "hotend_rack_job", None
+        ) in (None, 0)
+        if toolhead_hotend.mounted_hotend(state) == target and rack_idle:
+            if client.send_gcode("G28"):
+                logger.info("Printer %s: hotend %s picked up, homing", printer_id, target + 1)
+                return True
+            logger.warning("Printer %s: hotend %s picked up but G28 could not be sent", printer_id, target + 1)
+            return False
+    logger.warning(
+        "Printer %s: hotend %s not on the toolhead after %.0fs; not homing",
+        printer_id,
+        target + 1,
+        HOTEND_PICKUP_TIMEOUT_S,
+    )
+    return False
 
 
 @router.post("/{printer_id}/hms/clear")

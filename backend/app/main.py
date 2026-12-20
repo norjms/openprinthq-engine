@@ -2268,6 +2268,14 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
         await observe_live_nozzles(printer_id, state)
     except Exception as e:  # noqa: BLE001
         logging.getLogger(__name__).debug("nozzle observe: %s", e)
+    # Remember which rack hotend is on the toolhead (H3C, P3C), so Home can
+    # pick it up again after a print parks it.
+    try:
+        from backend.app.services import toolhead_hotend
+
+        await toolhead_hotend.observe(printer_id, state)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger(__name__).debug("toolhead hotend observe: %s", e)
     try:
         notify_live_activities.observe(printer_id, state)
     except Exception:
