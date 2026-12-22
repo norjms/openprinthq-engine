@@ -18,7 +18,8 @@ env:
 # Cancel in-progress runs for the same branch
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer pull request commit replaces the older run. A run on the branch releases are cut from finishes: a release waits for it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Minimum permissions for all jobs
 permissions:
