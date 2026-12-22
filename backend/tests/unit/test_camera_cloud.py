@@ -306,6 +306,7 @@ async def test_a_stream_without_a_first_frame_is_given_up(obn, monkeypatch):
     try:
         with patch.object(camera_cloud, "mint_camera_url", mint):
             assert await stream.get_frame("tok", "global", timeout=0.2) is None
+            await _until(lambda: stream.blocked, "the block was not set")
             await _until_stopped(stream)
             await asyncio.sleep(0.3)
             assert mint.await_count == 1 and not stream.starting
@@ -323,7 +324,8 @@ async def test_the_block_outlives_the_engine(obn, monkeypatch):
     first = camera_cloud.CloudCameraStream("SERIAL1")
     try:
         assert await first.get_frame("tok", "global", timeout=0.2) is None
-        await _until_stopped(first)
+        # Not only until it stops: on a slow machine it is still starting here, which is not running either.
+        await _until(lambda: first.blocked, "the block was not set")
     finally:
         await first.stop()
     until = camera_cloud.cloud_blocked_until("SERIAL1")

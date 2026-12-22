@@ -1084,6 +1084,42 @@ class BambuCloudService:
         except httpx.RequestError as e:
             raise BambuCloudError(f"Request failed: {e}")
 
+    @property
+    def http_client(self) -> httpx.AsyncClient:
+        """The transport, for an address the cloud gave that is fetched without the account's token."""
+        return self._client
+
+    async def get_print_task(self, task_id: str) -> dict | None:
+        """One print of the account by its task id (the printer's ``subtask_id``), read-only.
+
+        None when the account has no such print: 404 for an id the cloud does
+        not know, 403 for one of another account. The answer's ``cover`` is a
+        signed address that works for anyone who has it: never log it.
+        """
+        if not self.is_authenticated:
+            raise BambuCloudAuthError("Not authenticated")
+        if captcha_cooloff_active(self.base_url):
+            raise BambuCloudError("Bambu Cloud is asking for a CAPTCHA; not asking again yet", status_code=418)
+
+        try:
+            response = await self._client.get(
+                f"{self.base_url}/v1/user-service/my/task/{int(task_id)}", headers=self._get_headers()
+            )
+        except httpx.RequestError as e:
+            raise BambuCloudError(f"Request failed: {type(e).__name__}") from e
+
+        if is_captcha_challenge(response):
+            note_captcha_challenge(self.base_url)
+        if await self._note_response(response):
+            raise BambuCloudAuthError("Bambu Cloud session expired")
+        if response.status_code == 200:
+            task = _cloud_json(response)
+            return task if isinstance(task, dict) else None
+        # A block page at the edge is a 403 too, and says nothing about the print: only the API's own JSON does.
+        if response.status_code in (403, 404) and "json" in response.headers.get("content-type", ""):
+            return None
+        raise BambuCloudError(f"Failed to get the print: {response.status_code}", status_code=response.status_code)
+
     async def get_firmware_version(self, device_id: str) -> dict:
         """
         Get firmware version info for a device.
