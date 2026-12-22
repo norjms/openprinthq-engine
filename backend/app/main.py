@@ -122,7 +122,7 @@ from backend.app.core.printer_scope import printer_scope_guard
 from backend.app.core.static_assets import AssetStaticFiles
 from backend.app.core.tasks import spawn_background_task
 from backend.app.core.websocket import ws_manager
-from backend.app.services import kprofile_drift, pause_eta, print_dispatch_context, slot_unlink_grace
+from backend.app.services import bambu_cloud_cover, kprofile_drift, pause_eta, print_dispatch_context, slot_unlink_grace
 from backend.app.services.ams_assignment_lock import get_ams_assignment_lock
 from backend.app.services.archive import ArchiveService, peek_plate_index_in_3mf, swap_plate_suffix
 from backend.app.services.archive_cost_estimate import (
@@ -171,6 +171,7 @@ from backend.app.services.print_storage import (
     ftp_probe_paths,
     print_file_reachable_over_ftp,
 )
+from backend.app.services.printer_capabilities import is_bambu
 from backend.app.services.printer_manager import (
     init_printer_connections,
     parse_plate_id,
@@ -4654,6 +4655,7 @@ async def _recover_fallback_archive_locked(
             return False
 
         print_data = (archive.extra_data or {}).get("_print_data") or {}
+        old_picture = archive.thumbnail_path
         service = ArchiveService(db)
         recovered = await service.archive_print(
             printer_id=printer_id,
@@ -4664,6 +4666,7 @@ async def _recover_fallback_archive_locked(
         )
         if recovered is None:
             return False
+        await bambu_cloud_cover.replace_cloud_cover(recovered.id, old_picture)
 
         logger.info(
             "[RECOVER] Archive %s filled in from %s (%s bytes) — it started as a no-3MF fallback",
@@ -6873,6 +6876,9 @@ async def on_print_start(printer_id: int, data: dict):
                 # Track as active print
                 _bind_active_print(printer_id, fallback_archive.id, fallback_archive.filename, filename, subtask_name)
                 await _open_run_for(fallback_archive.id, printer_id, subtask_id)
+                # No file, no picture: a print sent through Bambu's cloud has one there.
+                if is_bambu(printer) and bambu_cloud_cover.cloud_task_id(subtask_id):
+                    bambu_cloud_cover.add_cover_at_start(fallback_archive.id)
 
                 # Record starting energy if smart plug available (#941: persisted column)
                 await _record_energy_start(fallback_archive, printer_id, db, context="fallback")
@@ -13053,6 +13059,10 @@ async def lifespan(app: FastAPI):
             )
 
     printer_manager.set_tray_change_callback(on_tray_change)
+
+    # The history's prints with no picture (sent through Bambu's cloud before
+    # the engine took the cloud's), once startup has settled.
+    bambu_cloud_cover.fill_missing_covers_soon(delay_s=20)
 
     # Initialize MQTT relay from settings
     async with async_session() as db:

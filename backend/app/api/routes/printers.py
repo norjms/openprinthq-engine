@@ -62,7 +62,13 @@ from backend.app.schemas.printer import (
     WLEDPresetTestRequest,
     hms_error_responses,
 )
-from backend.app.services import camera_light as camera_light_service, drying_preflight, kprofile_drift, toolhead_hotend
+from backend.app.services import (
+    bambu_cloud_cover,
+    camera_light as camera_light_service,
+    drying_preflight,
+    kprofile_drift,
+    toolhead_hotend,
+)
 from backend.app.services.bambu_cloud_access_code import CloudAccessCodeError, access_code_from_cloud
 from backend.app.services.bambu_ftp import (
     DownloadDeadlineExceeded,
@@ -80,6 +86,7 @@ from backend.app.services.bambu_ftp import (
 from backend.app.services.hms_actions import HMSAction
 from backend.app.services.pause_eta import next_pause
 from backend.app.services.print_storage import ftp_probe_paths, print_file_reachable_over_ftp
+from backend.app.services.printer_capabilities import is_bambu
 from backend.app.services.printer_diagnostic import run_connection_diagnostic
 from backend.app.services.printer_file_cache import printer_file_cache
 from backend.app.services.printer_manager import (
@@ -1670,6 +1677,50 @@ async def get_printer_cover(
     if not subtask_name:
         raise HTTPException(404, f"No subtask_name in printer state (state={state.state})")
 
+    try:
+        image_data = await _cover_from_print_file(printer, printer_id, state, subtask_name, view)
+    except HTTPException as e:
+        # No file to take it from. Not for "pick": that is a mask read as
+        # coordinates, and a picture of the plate in its place would skip the
+        # wrong object.
+        if view == "pick" or e.status_code not in (404, 503):
+            raise
+        kept = await _kept_or_cloud_cover(printer, state)
+        if kept is None:
+            raise
+        return Response(content=kept.data, media_type=kept.media_type)
+    return Response(content=image_data, media_type="image/png")
+
+
+async def _kept_or_cloud_cover(printer: Printer, state) -> bambu_cloud_cover.Cover | None:
+    """The picture of a running print whose file cannot be read: the one its
+    archive already has, else the one Bambu's cloud has of it, which the archive
+    then keeps. Asks the cloud once per print; None when there is neither."""
+    from backend.app.main import running_print_archive
+
+    async with database.async_session() as db:
+        archive = await running_print_archive(db, printer.id, state, printing_only=True, by_name=True)
+    if archive is not None and archive.thumbnail_path:
+        path = settings.base_dir / archive.thumbnail_path  # SEC-PATH-OK: DB-stored, internally generated
+        data = await asyncio.to_thread(path.read_bytes) if path.is_file() else b""
+        media_type = bambu_cloud_cover.picture_type(data)
+        return bambu_cloud_cover.Cover(data, media_type) if media_type else None
+
+    task_id = bambu_cloud_cover.cloud_task_id(getattr(state, "subtask_id", None))
+    if task_id is None or not is_bambu(printer):
+        return None
+    if archive is not None:
+        answer = await bambu_cloud_cover.ensure_archive_cover(archive.id)
+    else:
+        # Not archived yet (the print has just started), or archiving is off.
+        answer = await bambu_cloud_cover.cloud_cover(printer.serial_number, task_id)
+    return answer.cover
+
+
+async def _cover_from_print_file(
+    printer: Printer, printer_id: int, state, subtask_name: str, view: str | None
+) -> bytes:
+    """The cover from the running print's 3MF, wherever the engine can read it."""
     # Resolve the active plate. Precedence (#1166):
     #   1. The plate Bambuddy dispatched (authoritative when we sent the print)
     #   2. plate_(\d+)\.gcode regex on state.gcode_file (works on firmware that
@@ -1692,7 +1743,7 @@ async def get_printer_cover(
     # late plate resolution the cache check would always miss.
     cache_key = (subtask_name, view_key)
     if printer_id in _cover_cache and cache_key in _cover_cache[printer_id]:
-        return Response(content=_cover_cache[printer_id][cache_key], media_type="image/png")
+        return _cover_cache[printer_id][cache_key]
 
     # Negative-cache short-circuit (#1420): if a prior lookup for this same
     # subtask + view already failed, don't replay 8 FTP retries on every page
@@ -1713,7 +1764,7 @@ async def get_printer_cover(
         except Exception:
             pass
         if printer_id in _cover_cache and cache_key in _cover_cache[printer_id]:
-            return Response(content=_cover_cache[printer_id][cache_key], media_type="image/png")
+            return _cover_cache[printer_id][cache_key]
         if printer_id in _cover_404_cache and cache_key in _cover_404_cache[printer_id]:
             raise HTTPException(404, f"No cover available for '{subtask_name}' (cached)")
         # Leader finished without filling either cache (a transient 503) — fall
@@ -1722,7 +1773,7 @@ async def get_printer_cover(
     fut: asyncio.Future = asyncio.get_event_loop().create_future()
     _cover_inflight[inflight_key] = fut
     try:
-        image_data = await _produce_cover_image(
+        return await _produce_cover_image(
             printer,
             printer_id,
             subtask_name,
@@ -1732,7 +1783,6 @@ async def get_printer_cover(
             cache_key,
             archive_path=await _running_print_archive_file(printer_id, state),
         )
-        return Response(content=image_data, media_type="image/png")
     finally:
         if not fut.done():
             fut.set_result(None)
@@ -1839,6 +1889,10 @@ async def _produce_cover_image(
             temp_path = archive_path
             downloaded = True
             using_cached = True
+
+    if not downloaded and not is_bambu(printer):
+        # Only a Bambu printer has the file service the rest of this asks.
+        raise HTTPException(404, f"No print file of '{subtask_name}' to take a cover from")
 
     if not downloaded:
         # The cover lives inside the 3MF, so it is only reachable if the 3MF is.
