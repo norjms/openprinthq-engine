@@ -47,7 +47,27 @@ _SUBSCRIBE_OBJECTS = {
     "heater_bed": None,
     "fan": None,
     "toolhead": ["homed_axes", "print_time"],
+    # ready, startup, shutdown or error, with the reason in state_message.
+    "webhooks": ["state", "state_message"],
 }
+
+# Snapmaker's U1 keeps the faults it shows on its screen in this object.
+_EXCEPTIONS_OBJECT = "exception_manager"
+_EXCEPTION_SEVERITY = {1: "warning", 2: "serious", 3: "fatal"}
+
+
+def exceptions_as_faults(exceptions) -> list[dict]:
+    """U1 exceptions ({id, index, code, level, message}) as alarm feed faults, coded the way the printer shows them."""
+    out = []
+    for e in exceptions if isinstance(exceptions, list) else []:
+        try:
+            level = int(e.get("level") or 0)
+            code = f"{level:04d}-{int(e['id']):04d}-{int(e['index']):04d}-{int(e['code']):04d}"
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        out.append({"code": code, "message": e.get("message"), "severity": _EXCEPTION_SEVERITY.get(level, "serious")})
+    return out
+
 
 # QIDI Box filament tables live in this file in the Moonraker config root.
 _QIDI_FILAS_FILE = "officiall_filas_list.cfg"
@@ -124,6 +144,8 @@ class MoonrakerClient:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
         self._ws = None  # active websocket connection
+        self._klippy: dict = {}  # the last "webhooks" object: Klipper's state and why
+        self._has_exceptions = False  # a Snapmaker U1's exception_manager
         self._stop = False
         self._rpc_id = 0
 
@@ -289,6 +311,8 @@ class MoonrakerClient:
             light = self.controls.light
             if light is not None and light.state_object:
                 objects[light.state_object] = None
+        if self._has_exceptions:
+            objects[_EXCEPTIONS_OBJECT] = None
         objects.update(self._materials.subscribe_objects())
         objects.update(self._toolhead_filament.subscribe_objects())
         if self._toolhead_filament.enabled:
@@ -317,6 +341,7 @@ class MoonrakerClient:
             logger.info("[%s] chamber object discovery skipped: %s", self.serial_number, exc)
             return
 
+        self._has_exceptions = _EXCEPTIONS_OBJECT in names
         self._materials.detect(names)
         self._toolhead_filament.detect_objects(names)
         self._toolhead_filament.reset()
@@ -415,9 +440,15 @@ class MoonrakerClient:
                 self._apply_and_signal(params[0])
         elif method in ("notify_klippy_disconnected", "notify_klippy_shutdown"):
             self.state.state = "unknown"
-            # The alarm feed reports it until Klipper sends status again.
+            # The alarm feed reports it until Klipper sends status again; the reason follows in "webhooks".
+            self._klippy = {}
             self.state.raw_data["klippy_alarm"] = "shutdown" if method.endswith("shutdown") else "disconnected"
             self._emit_state_change()
+        elif method == "notify_gcode_response":
+            line = str((msg.get("params") or [""])[0]).strip()
+            if line.startswith("!!"):
+                # An error on Klipper's console. It explains a print that then fails or pauses without a message.
+                self.state.raw_data["klipper_last_error"] = line[2:].strip()[:2000]
         elif "result" in msg and isinstance(msg["result"], dict):
             result = msg["result"]
             status = result.get("status")
@@ -429,8 +460,23 @@ class MoonrakerClient:
                 self.state.firmware_version = result.get("software_version")
                 self._emit_state_change()
 
+    def _apply_klippy(self, hooks) -> None:
+        """Klipper's own state. While it is shut down it still answers status queries, so only "ready" ends the alarm."""
+        if isinstance(hooks, dict):
+            self._klippy.update({k: hooks[k] for k in ("state", "state_message") if k in hooks})
+        state = str(self._klippy.get("state") or "")
+        if state in ("shutdown", "error"):
+            self.state.raw_data["klippy_alarm"] = state
+            self.state.raw_data["klippy_reason"] = str(self._klippy.get("state_message") or "")[:2000]
+        else:
+            self.state.raw_data.pop("klippy_alarm", None)
+            self.state.raw_data.pop("klippy_reason", None)
+
     def _apply_and_signal(self, objects: dict) -> None:
-        self.state.raw_data.pop("klippy_alarm", None)
+        self._apply_klippy(objects.get("webhooks"))
+        manager = objects.get(_EXCEPTIONS_OBJECT)
+        if isinstance(manager, dict) and "exceptions" in manager:
+            self.state.raw_data["printer_faults"] = exceptions_as_faults(manager["exceptions"])
         raw_state = apply_status_objects(
             self.state,
             objects,
@@ -461,6 +507,8 @@ class MoonrakerClient:
             return
         prev = self._prev_raw_state
         self._prev_raw_state = raw_state
+        if raw_state == "printing":
+            self.state.raw_data.pop("klipper_last_error", None)  # from before this print, or before it resumed
 
         data = {
             "filename": self.state.gcode_file,

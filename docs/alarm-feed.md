@@ -14,11 +14,18 @@ feed answers "what is each printer complaining about?" and has no hold.
 | Source | Alarm | Code | Severity |
 |---|---|---|---|
 | `bambu` | Any HMS code of severity fatal (1), serious (2) or common (3); info (4) is left out, and so is `0500_400E` (the printer's own cancel). The severity of an `hms[]` entry is its message level, the high half of `code` (as Bambu Studio reads it; `attr` bits 8-15 are the part id). Codes Bambu publishes with no text are internal and left out, as Bambu Studio does (`HMS_INTERNAL_CODES`). Text from the bundled HMS catalog, by the 16-character long code first, since different HMS codes share a short code: `HMS_LONG_DESCRIPTIONS`, then `data/hms_texts.json` (every code Bambu Studio publishes text for, in every printer family; rebuild it with `scripts/update_hms_texts.py`), then the short code. | HMS short code, for example `0700_8010` | fatal, serious, warning |
-| `klipper` | Klippy shutdown or disconnect | `klippy_shutdown`, `klippy_disconnected` | fatal |
-| `klipper` | A print that ended in error, with Klipper's message (a cancel has no message and raises nothing) | `print_error` | serious |
+| `klipper` | Klippy shutdown, start-up error or disconnect, with Klipper's reason (`webhooks.state_message`) | `klippy_shutdown`, `klippy_error`, `klippy_disconnected` | fatal |
+| `klipper` | A print that ended in error, with Klipper's message (a cancel has no message and raises nothing). Without a message, the last `!!` line on Klipper's console during that print; for a pause, only a coded one (Creality `key835`, Snapmaker) | `print_error` | serious |
+| `klipper` | A Snapmaker U1's exceptions (`exception_manager`), coded as on its screen | `0003-0523-0000-0003` | level 3 fatal, 2 serious, 1 warning |
 | `prusalink` | ATTENTION: filament runout, MMU or a detected crash; the printer waits for someone | `attention` | warning |
 | `prusalink` | ERROR | `printer_error` | serious |
-| `octoprint`, `duet`, `flashforge`, `mks`, `snapmaker` | The printer's error state | `printer_error` | serious |
+| `duet` | A heater in fault, a message box while paused, an emergency stop | `heater_fault_1`, `message_box`, `printer_halted` | fatal, warning, fatal |
+| `elegoo`, `elegoo_cc2`, `anycubic` | The numbers the printer sends | `FILE-3`, `109`, `10107` | serious |
+| `octoprint`, `duet`, `flashforge`, `mks`, `snapmaker` | The printer's error state, with its own message when it sends one | `printer_error` | serious |
+
+The messages are the printer's own words, and a number has none. OpenPrintHQ's hub shows all of them in plain words
+with what to do, from its own tables (`docs/printer-errors.md` in norjms/openprinthq). PrusaLink gives a reason only on
+a Raspberry Pi (MK3); the MK4, MK4S, XL, MINI and CORE One send the state alone.
 
 A Bambu printer whose last print failed is not in an alarm state by itself; its
 HMS codes are what count. Obico printers report no live state, so they raise
