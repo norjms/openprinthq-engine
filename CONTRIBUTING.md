@@ -378,6 +378,19 @@ pytest backend/tests/unit/         # Unit tests only
 pytest backend/tests/ --cov=backend  # With coverage
 ```
 
+#### A machine that must not run the tests
+
+The whole suite is more than 20,000 tests; run without a limit, it takes every core and several GB of memory, and starves
+whatever else a shared machine does. Put a file at `/etc/openprinthq/no-engine-tests` on such a machine, with a text that says
+where to run the tests instead: pytest then stops at once with that text. To run them in a container with a limit, build
+`Dockerfile.test` and use `docker run --cpus`, `--memory` and pytest's `-n`.
+
+OpenPrintHQ's own runs outside CI go on its build machine, with `ophq engine-tests` from the release pipeline
+(openprinthq-deploy, `pipeline/README.md`, "Engine tests"): the same as CI's job "Docker Backend Tests", capped, and it cleans
+up after itself.
+
+#### The database the tests use
+
 `conftest.py` redirects `DATABASE_URL` to a throwaway SQLite file before any app
 module is imported, and aborts the run if that redirect did not take. Your `.env`
 is ignored for the duration, so the suite cannot reach the database you develop
