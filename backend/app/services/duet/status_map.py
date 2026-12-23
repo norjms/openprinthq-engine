@@ -39,6 +39,29 @@ def _heater(heaters: list, idx: int | None) -> dict | None:
     return h if isinstance(h, dict) else None
 
 
+def _part(model: dict, key: str) -> dict:
+    """A sub-object of the model, or an empty one."""
+    value = model.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def duet_faults(model: dict) -> list[dict]:
+    """What the object model says is wrong: heaters in fault, and a message box the printer waits on."""
+    out = []
+    heat = _part(model, "heat")
+    for i, h in enumerate(heat.get("heaters") or []):
+        if isinstance(h, dict) and str(h.get("state") or "").lower() == "fault":
+            out.append({"code": f"heater_fault_{i}", "severity": "fatal", "message": f"Heating fault on heater {i}"})
+    st = _part(model, "state")
+    box = _part(st, "messageBox")
+    if str(st.get("status") or "").lower() == "paused" and str(box.get("message") or "").strip():
+        said = " ".join(str(box.get(k) or "").strip() for k in ("title", "message")).strip()
+        out.append({"code": "message_box", "severity": "warning", "message": said[:2000]})
+    if str(st.get("status") or "").lower() == "halted":
+        out.append({"code": "printer_halted", "severity": "fatal", "message": "The printer stopped (emergency stop)"})
+    return out
+
+
 def apply_duet_status(state: PrinterState, model: dict) -> str:
     """Apply an RRF object model onto ``state``. Returns the mapped state."""
     if not isinstance(model, dict):
@@ -86,6 +109,7 @@ def apply_duet_status(state: PrinterState, model: dict) -> str:
     status = (model.get("state") or {}).get("status")
     mapped = map_duet_state(status)
     state.state = mapped
+    state.raw_data["printer_faults"] = duet_faults(model)
 
     job = model.get("job") or {}
     jfile = job.get("file") or {}

@@ -5,11 +5,16 @@ One list of the problems every printer is reporting, whatever the transport:
 - ``bambu``: HMS codes, severity fatal, serious or common (info and Bambu's
   internal codes are left out), described from the bundled HMS catalog;
 - ``klipper``: a print that ended in error with Klipper's message, and a Klippy
-  shutdown or disconnect;
+  shutdown or disconnect with the reason Klipper gives; the exceptions of a
+  Snapmaker U1, and Creality's coded messages when it pauses;
 - ``prusalink``: ATTENTION (filament runout, MMU, a detected crash: the printer
   waits for someone) and ERROR;
+- ``elegoo``, ``elegoo_cc2``, ``anycubic``: the numbers they send, as codes;
 - ``octoprint``, ``duet``, ``flashforge``, ``mks``, ``snapmaker``: the printer's
-  error state.
+  error state, with its own message when it sends one.
+
+Codes and messages are passed on as the printer sends them. The hub says them in
+plain words (docs/printer-errors.md in norjms/openprinthq).
 
 ``observe()`` runs on every printer status change. It works out the printer's
 active alarms (``active_alarms()``, pure) and diffs them against the open rows:
@@ -137,7 +142,7 @@ def _hms_alarms(state) -> list[Alarm]:
             or describe_fault(full_code)
             or get_error_description(short)
             or getattr(err, "message", "")
-            or f"HMS {short}"
+            or f"Unknown error (code {short.replace('_', '-')})"
         )
         prev = out.get(short)
         if prev is None or SEVERITIES.index(severity) < SEVERITIES.index(prev.severity):
@@ -157,30 +162,57 @@ def active_alarms(state, source: str | None) -> list[Alarm]:
     if source == "klipper":
         klippy = raw.get("klippy_alarm")
         if klippy:
+            reason = str(raw.get("klippy_reason") or "").strip()
             alarms.append(
-                Alarm("klipper", f"klippy_{klippy}", "fatal", f"Klipper reports {klippy}: the firmware is not running")
+                Alarm(
+                    "klipper",
+                    f"klippy_{klippy}",
+                    "fatal",
+                    reason or f"Klipper reports {klippy}: the firmware is not running",
+                )
             )
-        message = (raw.get("klipper_message") or "").strip()
+        last = str(raw.get("klipper_last_error") or "").strip()
+        message = (raw.get("klipper_message") or "").strip() or last
         if gcode_state == "FAILED" and message:
             alarms.append(Alarm("klipper", "print_error", "serious", message))
-        return alarms
+        elif gcode_state == "PAUSE" and '"msg"' in last:
+            # Creality's and Snapmaker's firmware say why they paused in a coded message.
+            alarms.append(Alarm("klipper", "print_error", "serious", last))
+        return alarms + _reported("klipper", raw)
     if source == "prusalink":
         text = str(raw.get("printer_state_text") or "").upper()
+        # Only PrusaLink on a Raspberry Pi (MK3) says why; the Buddy firmware (MK4, XL, MINI, CORE One) sends the state alone.
+        why = str(raw.get("printer_message") or "").strip()
         if text == "ATTENTION":
             alarms.append(
                 Alarm(
                     "prusalink",
                     "attention",
                     "warning",
-                    "The printer needs attention (filament runout, MMU or a detected crash); resume it at the printer",
+                    why
+                    or "The printer needs attention (filament runout, MMU or a detected crash); resume it at the printer",
                 )
             )
         elif text == "ERROR" or gcode_state == "FAILED":
-            alarms.append(Alarm("prusalink", "printer_error", "serious", "The printer reports an error"))
+            alarms.append(Alarm("prusalink", "printer_error", "serious", why or "The printer reports an error"))
         return alarms
-    if gcode_state == "FAILED":
-        alarms.append(Alarm(source, "printer_error", "serious", "The printer reports an error"))
+    alarms = _reported(source, raw)
+    if gcode_state == "FAILED" and not alarms:
+        why = str(raw.get("printer_message") or "").strip()
+        alarms.append(Alarm(source, "printer_error", "serious", why or "The printer reports an error"))
     return alarms
+
+
+def _reported(source: str, raw: dict) -> list[Alarm]:
+    """The faults a client read from its printer: raw_data["printer_faults"], [{code, message, severity}]."""
+    out: dict[str, Alarm] = {}
+    for f in raw.get("printer_faults") or []:
+        code = str(f.get("code") or "").strip()[:40]
+        if not code or code in out:
+            continue
+        severity = f.get("severity") if f.get("severity") in SEVERITIES else "serious"
+        out[code] = Alarm(source, code, severity, str(f.get("message") or "").strip() or f"Printer error {code}")
+    return list(out.values())
 
 
 # ---------------------------------------------------------------- state

@@ -58,6 +58,13 @@ def apply_octoprint_status(state: PrinterState, printer_json: dict | None, job_j
     flags = ((printer_json or {}).get("state") or {}).get("flags", {}) if isinstance(printer_json, dict) else {}
     mapped = map_octoprint_state(flags)
     state.state = mapped
+    # OctoPrint words its error state ("Error: Thermal Runaway, ..."); PrusaLink's own message is read by its client.
+    text = ((printer_json or {}).get("state") or {}).get("text") if isinstance(printer_json, dict) else None
+    if text is not None:
+        said = str(text).strip()
+        state.raw_data["printer_message"] = (
+            said[:2000] if mapped == "FAILED" and said.lower() not in ("error", "offline") else ""
+        )
 
     job = job_json if isinstance(job_json, dict) else {}
     progress = job.get("progress") or {}
