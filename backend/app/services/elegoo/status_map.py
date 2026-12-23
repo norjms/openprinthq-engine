@@ -207,7 +207,7 @@ def apply_cc2_status(state: PrinterState, result: dict) -> str:
     state.state = mapped
 
     # Numbers of what is wrong now; an empty list when nothing is.
-    wrong = machine.get("exception_status")
+    wrong = (machine or {}).get("exception_status")
     if isinstance(wrong, list):
         state.raw_data["printer_faults"] = [
             {"code": str(x)} for x in wrong if isinstance(x, (int, str)) and x not in (0, "0", "")
