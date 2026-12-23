@@ -121,6 +121,10 @@ jobs:
           # CVE-2026-4539: low-severity ReDoS in Pygments AdlLexer (indirect dep via mkdocs-material/pytest/rich).
           # No fix available yet. Remove --ignore-vuln once Pygments releases a patched version.
           #
+          # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9): Pillow's ImageMath can crash on INT32_MIN / -1 or % -1.
+          # Every release up to 13.0.0 is affected and no fix is out yet. Neither the engine nor any
+          # package it installs calls ImageMath. Remove --ignore-vuln once Pillow releases a patched version.
+          #
           # CVE-2025-45768 (PYSEC-2025-183 / GHSA-65pc-fj4g-8rjx): disputed by PyJWT maintainers.
           # Advisory says "key length is chosen by the application that uses the library" — no
           # PyJWT fix exists or will exist. Bambuddy is safe: backend/app/core/auth.py:184 uses
@@ -128,6 +132,7 @@ jobs:
           # rejects file-loaded secrets shorter than 32 chars at :177. Keep ignored permanently.
           pip-audit --desc on \
             --ignore-vuln CVE-2026-4539 \
+            --ignore-vuln CVE-2026-137940 \
             --ignore-vuln CVE-2025-45768
 
   backend-tests:
