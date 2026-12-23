@@ -65,6 +65,10 @@ All notable changes to Bambuddy will be documented in this file.
 
 ### Changed
 - **The test suite runs on PostgreSQL as well as SQLite** - Set `TEST_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/name` and the suite runs on PostgreSQL, the database OpenPrintHQ runs in production: each xdist worker gets its own database and each test engine its own schema (`backend/tests/_testdb.py`). Unset, it uses in-memory SQLite as before. CI runs both, and now also runs on pull requests to the OpenPrintHQ trunk. Tests that exercise SQLite itself (migrations, dialect detection) or that need rows pointing at a missing parent (which PostgreSQL's foreign keys refuse) run on SQLite only. The PostgreSQL timezone handling the app applies to its own engine is now a shared helper (`install_postgres_listeners`), used by the tests' engines too; the app's behaviour is unchanged.
+
+### Security
+- **Libraries at versions with their fixes** - i18next 26, parse5 8.1.1 (tests only), ws, semver, minimatch and cross-spawn in the frontend, where `npm audit` now finds nothing; the lowest lxml and curl_cffi the engine accepts are the first fixed ones, 6.1.0 and 0.15.0 (the image already had newer).
+
 ## [1.3.2] - 2026-11-20
 
 ### Added
