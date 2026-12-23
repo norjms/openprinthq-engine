@@ -22,11 +22,13 @@ WORKDIR /app
 
 # Install system dependencies
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The system's own updates. A new date here is what brings newer ones in: the
+# release pipeline's scan for known vulnerabilities says when there is a reason.
+ARG OS_UPDATES=2026-12-23
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     curl \
     ffmpeg \
     gnupg \
-    gosu \
     iproute2 \
     libcap2-bin \
     openssh-client \
@@ -99,7 +101,7 @@ COPY .git/HEAD ./.git/HEAD
 COPY --from=frontend-builder /app/static ./static
 
 # Create data directories. Ownership is normalised at startup by the
-# entrypoint (chowns to PUID:PGID and drops privileges via gosu before
+# entrypoint (chowns to PUID:PGID and drops privileges via setpriv before
 # exec'ing the app), so we don't need a chmod 777 hack here — that was
 # the workaround for the previous compose `user: "1000:1000"` model and
 # only worked when the volume's perms happened to survive (named volume
