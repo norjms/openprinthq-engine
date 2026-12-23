@@ -99,7 +99,7 @@ fast-simplification>=0.1.0
 # lazily inside the 3MF code path, so the load call fails at runtime
 # ("No module named 'networkx'" / "No module named 'lxml'") if absent.
 networkx>=3.0
-lxml>=5.0
+lxml>=6.1.0
 
 # System monitoring
 psutil>=6.0.0
@@ -149,7 +149,7 @@ certifi>=2026.10.19
 # commitment. Soft dependency — if it fails to import (rare platforms,
 # constrained installs), firmware_check degrades gracefully to wiki-only
 # version detection and logs a warning at startup.
-curl_cffi>=0.7.0
+curl_cffi>=0.15.0
 
 # Transitive pin: urllib3 2.7.0 has three advisories (streaming
 # decompression limits, proxy TLS settings); 2.8.0 is the fixed release.
