@@ -17,8 +17,9 @@ env:
 
 # Cancel in-progress runs for the same branch
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   # A newer pull request commit replaces the older run. A run on the branch releases are cut from finishes: a release waits for it.
+  # Each commit of a release branch is a group of its own: GitHub drops a waiting run when a newer one of its group arrives.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Minimum permissions for all jobs
