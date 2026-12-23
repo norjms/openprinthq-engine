@@ -357,6 +357,11 @@ class PrusaLinkClient(OctoPrintClient):
         self._link_state = state_text
         # The alarm feed reads this (ATTENTION, ERROR).
         self.state.raw_data["printer_state_text"] = state_text
+        told = pr.get("status_printer") if isinstance(pr.get("status_printer"), dict) else {}
+        said = str(told.get("message") or "").strip()
+        self.state.raw_data["printer_message"] = (
+            "" if told.get("ok") or said.upper() in ("OK", state_text) else said[:2000]
+        )
         flags = {
             "operational": state_text in ("IDLE", "READY", "FINISHED", "STOPPED"),
             "printing": state_text == "PRINTING",

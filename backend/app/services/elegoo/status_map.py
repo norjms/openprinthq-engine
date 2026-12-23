@@ -126,8 +126,18 @@ def apply_sdcp_status(state: PrinterState, status: dict) -> str:
         state.raw_data["print_duration"] = cur
     if cur is not None and total is not None:
         state.remaining_time = max(0, round((total - cur) / 60.0))
-    if info.get("ErrorNumber"):
-        state.raw_data["sdcp_error_number"] = info.get("ErrorNumber")
+    if info:
+        faults = []
+        if info.get("ErrorNumber"):
+            # What is wrong with the file being printed.
+            state.raw_data["sdcp_error_number"] = info.get("ErrorNumber")
+            faults.append({"code": f"FILE-{info['ErrorNumber']}"})
+        else:
+            state.raw_data.pop("sdcp_error_number", None)
+        reason = info.get("ErrorStatusReason", s.get("ErrorStatusReason"))
+        if reason:
+            faults.append({"code": str(reason)})
+        state.raw_data["printer_faults"] = faults
     return mapped
 
 
@@ -195,6 +205,13 @@ def apply_cc2_status(state: PrinterState, result: dict) -> str:
     ps = r.get("print_status") if isinstance(r.get("print_status"), dict) else {}
     mapped = map_cc2_state(machine, ps)
     state.state = mapped
+
+    # Numbers of what is wrong now; an empty list when nothing is.
+    wrong = machine.get("exception_status")
+    if isinstance(wrong, list):
+        state.raw_data["printer_faults"] = [
+            {"code": str(x)} for x in wrong if isinstance(x, (int, str)) and x not in (0, "0", "")
+        ]
 
     if isinstance(ps.get("current_layer"), int):
         state.layer_num = ps["current_layer"]
