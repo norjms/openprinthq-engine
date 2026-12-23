@@ -3,7 +3,7 @@
 #
 # Runs as root (the image leaves USER unset, so containers start as
 # root by default), chowns /app/data and /app/logs to PUID:PGID, then
-# drops to PUID:PGID via gosu and execs the application. This fixes the
+# drops to PUID:PGID via setpriv and execs the application. This fixes the
 # class of "Permission denied" errors that bit users when:
 #
 #   - a Docker named volume was first created with root ownership and
@@ -97,4 +97,9 @@ fi
 # Drop privileges and run the application. python's file capabilities
 # (cap_net_bind_service=+ep, set in the Dockerfile) survive the uid
 # switch, so binding to :322 / :990 still works post-drop.
-exec gosu "${PUID}:${PGID}" "$@"
+# setpriv is Debian's own (util-linux), kept current by its updates; gosu is a
+# Go program that Debian builds with an old Go. Like gosu, HOME becomes the
+# user's own, or / when PUID is in no /etc/passwd.
+HOME="$(getent passwd "${PUID}" | cut -d: -f6)"
+export HOME="${HOME:-/}"
+exec setpriv --reuid "${PUID}" --regid "${PGID}" --clear-groups -- "$@"

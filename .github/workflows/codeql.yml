@@ -2,9 +2,9 @@ name: "CodeQL"
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/klipper-extended]
   pull_request:
-    branches: [main]
+    branches: [main, feature/klipper-extended]
   schedule:
     - cron: '0 6 * * 1'
 
