@@ -13,6 +13,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+# A machine that must not run this suite says so with this file, and its text says where to run it instead (see
+# CONTRIBUTING.md, "A machine that must not run the tests"). First of all, before the suite makes any database.
+_NOT_HERE = Path("/etc/openprinthq/no-engine-tests")
+if _NOT_HERE.is_file():
+    pytest.exit(_NOT_HERE.read_text(), returncode=4)
+
 # IMPORTANT: Set environment variables BEFORE any app imports
 # This must happen before settings/config are loaded
 os.environ["LOG_TO_FILE"] = "false"
