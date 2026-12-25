@@ -12,7 +12,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core import database
@@ -59,7 +59,9 @@ from backend.app.services.bambu_cloud import (
 # directly rather than through this route module.
 from backend.app.services.bambu_cloud_credentials import (
     CLOUD_EMAIL_KEY,
+    CLOUD_REFRESH_KEY,
     CLOUD_REGION_KEY,
+    CLOUD_RENEW_AT_KEY,
     CLOUD_TOKEN_INVALID_KEY,
     CLOUD_TOKEN_KEY,
     _clear_cloud_token_invalid,
@@ -200,8 +202,10 @@ def forget_all_cloud_presets() -> None:
     _filament_cache.clear()
 
 
-async def store_token(db: AsyncSession, token: str, email: str, region: str, user: User | None = None) -> None:
-    """Store cloud token, email, and region.
+async def store_token(
+    db: AsyncSession, token: str, email: str, region: str, user: User | None = None, refresh_token: str | None = None
+) -> None:
+    """Store cloud token, email, and region, and what renews the token (global sign-in only).
 
     When a user is provided (auth enabled), stores on the user record.
     When user is None (auth disabled), stores in global Settings table.
@@ -225,8 +229,13 @@ async def store_token(db: AsyncSession, token: str, email: str, region: str, use
         bambu_cloud_cover.fill_missing_covers_soon(recheck=True)
         return
 
-    # Fallback: global storage (auth disabled)
-    for key, value in [(CLOUD_TOKEN_KEY, token), (CLOUD_EMAIL_KEY, email), (CLOUD_REGION_KEY, region)]:
+    # Fallback: global storage (auth disabled). A new sign-in has a new renewal
+    # date too, which ``bambu_login_renewal`` sets when it sees none.
+    await db.execute(delete(Settings).where(Settings.key.in_([CLOUD_REFRESH_KEY, CLOUD_RENEW_AT_KEY])))
+    values = [(CLOUD_TOKEN_KEY, token), (CLOUD_EMAIL_KEY, email), (CLOUD_REGION_KEY, region)]
+    if refresh_token:
+        values.append((CLOUD_REFRESH_KEY, refresh_token))
+    for key, value in values:
         result = await db.execute(select(Settings).where(Settings.key == key))
         setting = result.scalar_one_or_none()
         if setting:
@@ -265,7 +274,16 @@ async def clear_token(db: AsyncSession, user: User | None = None) -> None:
     # Fallback: global storage (auth disabled)
     result = await db.execute(
         select(Settings).where(
-            Settings.key.in_([CLOUD_TOKEN_KEY, CLOUD_EMAIL_KEY, CLOUD_REGION_KEY, CLOUD_TOKEN_INVALID_KEY])
+            Settings.key.in_(
+                [
+                    CLOUD_TOKEN_KEY,
+                    CLOUD_EMAIL_KEY,
+                    CLOUD_REGION_KEY,
+                    CLOUD_TOKEN_INVALID_KEY,
+                    CLOUD_REFRESH_KEY,
+                    CLOUD_RENEW_AT_KEY,
+                ]
+            )
         )
     )
     for setting in result.scalars().all():
@@ -295,7 +313,11 @@ async def migrate_global_cloud_token_to_user(db: AsyncSession, user: User) -> bo
     user.cloud_region = _normalise_region(region)
 
     result = await db.execute(
-        select(Settings).where(Settings.key.in_([CLOUD_TOKEN_KEY, CLOUD_EMAIL_KEY, CLOUD_REGION_KEY]))
+        select(Settings).where(
+            Settings.key.in_(
+                [CLOUD_TOKEN_KEY, CLOUD_EMAIL_KEY, CLOUD_REGION_KEY, CLOUD_REFRESH_KEY, CLOUD_RENEW_AT_KEY]
+            )
+        )
     )
     for setting in result.scalars().all():
         await db.delete(setting)
@@ -465,7 +487,9 @@ async def login(
 
         if result.get("success") and cloud.access_token:
             # Direct login succeeded (rare)
-            await store_token(db, cloud.access_token, request.email, request.region, current_user)
+            await store_token(
+                db, cloud.access_token, request.email, request.region, current_user, refresh_token=cloud.refresh_token
+            )
 
         return CloudLoginResponse(
             success=result.get("success", False),
@@ -514,7 +538,9 @@ async def verify_code(
             result = await cloud.verify_code(request.email, request.code)
 
         if result.get("success") and cloud.access_token:
-            await store_token(db, cloud.access_token, request.email, request.region, current_user)
+            await store_token(
+                db, cloud.access_token, request.email, request.region, current_user, refresh_token=cloud.refresh_token
+            )
 
         return CloudLoginResponse(
             success=result.get("success", False),

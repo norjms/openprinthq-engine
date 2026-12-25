@@ -122,7 +122,14 @@ from backend.app.core.printer_scope import printer_scope_guard
 from backend.app.core.static_assets import AssetStaticFiles
 from backend.app.core.tasks import spawn_background_task
 from backend.app.core.websocket import ws_manager
-from backend.app.services import bambu_cloud_cover, kprofile_drift, pause_eta, print_dispatch_context, slot_unlink_grace
+from backend.app.services import (
+    bambu_cloud_cover,
+    bambu_login_renewal,
+    kprofile_drift,
+    pause_eta,
+    print_dispatch_context,
+    slot_unlink_grace,
+)
 from backend.app.services.ams_assignment_lock import get_ams_assignment_lock
 from backend.app.services.archive import ArchiveService, peek_plate_index_in_3mf, swap_plate_suffix
 from backend.app.services.archive_cost_estimate import (
@@ -13219,6 +13226,7 @@ async def lifespan(app: FastAPI):
 
     # L-2: Start periodic auth cleanup (stale TOTP + expired revoked JTIs)
     start_auth_cleanup()
+    bambu_login_renewal.start()
 
     # Maintainer announcements: a signed feed fetched from GitHub every few hours.
     from backend.app.services import announcements as announcements_service
@@ -13311,6 +13319,7 @@ async def lifespan(app: FastAPI):
         logging.warning("Failed to shut down camera broadcasters: %s", e)
     stop_expected_prints_cleanup()
     stop_auth_cleanup()
+    bambu_login_renewal.stop()
     if _plate_estimates_task is not None and not _plate_estimates_task.done():
         _plate_estimates_task.cancel()
     if _gcode_hashes_task is not None and not _gcode_hashes_task.done():
