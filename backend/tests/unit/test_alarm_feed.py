@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -239,6 +240,23 @@ class TestObserve:
         assert [a.code for a in await af.observe(20, on, bambu)] == ["0700_8010"]
         rows = await _rows(wired.maker)
         assert len(rows) == 2 and rows[1].dismissed_at is None
+
+    @pytest.mark.parametrize(("minutes", "rows_after"), [(4, 1), (6, 2)])
+    async def test_a_dismissed_alarm_is_new_after_five_minutes(self, wired, minutes, rows_after):
+        bambu = Bambu()
+        on = st(hms_errors=[hms("0700_8010", 2)])
+        await af.observe(21, on, bambu)
+        [row] = await _rows(wired.maker)
+        await af.dismiss([row.id], "op")
+        async with wired.maker() as db:  # the printer cleared it this long ago
+            row = await db.get(PrinterAlarm, row.id)
+            row.cleared_at = af._now() - timedelta(minutes=minutes)
+            await db.commit()
+        af.reset()
+        await af.observe(21, on, bambu)
+        rows = await _rows(wired.maker)
+        assert len(rows) == rows_after
+        assert (rows[-1].dismissed_at is None) == (rows_after == 2)
 
     async def test_suppress_and_unsuppress(self, wired):
         bambu = Bambu()
