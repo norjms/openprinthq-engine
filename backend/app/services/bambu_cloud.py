@@ -802,6 +802,46 @@ class BambuCloudService:
         self.access_token = access_token
         self.token_expiry = None
 
+    async def renew(self, refresh_token: str) -> bool | None:
+        """Trade the stored sign-in for a fresh one, before Bambu lets it run out.
+
+        ``True``: ``access_token`` and ``refresh_token`` hold the new pair.
+        ``False``: Bambu refused, or answered without a new token. ``None``:
+        nobody answered the question (no connection, a 5xx, a captcha page).
+        The loaded token is left alone in both, so a refusal never costs a
+        sign-in that still works.
+
+        Not a documented API: the same call Bambu's own slicer makes from its
+        network plug-in, as published by OpenBambuAPI and open-bamboo-networking.
+        """
+        if not self.access_token or captcha_cooloff_active(self.base_url):
+            return None
+        try:
+            response = await self._client.post(
+                f"{self.base_url}/v1/user-service/user/refreshtoken",
+                headers=self._get_headers(),
+                json={"refreshToken": refresh_token},
+                timeout=15.0,
+            )
+        except httpx.HTTPError as exc:
+            logger.info("Could not reach Bambu Cloud to renew the sign-in: %s", type(exc).__name__)
+            return None
+        if self._note_captcha(response) or response.status_code >= 500 or response.status_code == 429:
+            return None
+        try:
+            data = response.json() if response.status_code == 200 else None
+        except ValueError:
+            return None
+        token = data.get("accessToken") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token:
+            logger.info("Bambu Cloud did not renew the sign-in (HTTP %s)", response.status_code)
+            return False
+        fresh = data.get("refreshToken")
+        self.access_token = token
+        self.refresh_token = fresh if isinstance(fresh, str) and fresh else token
+        self.token_expiry = None
+        return True
+
     async def get_user_profile(self) -> dict:
         """Get user profile information."""
         if not self.is_authenticated:

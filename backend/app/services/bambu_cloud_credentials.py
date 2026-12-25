@@ -28,6 +28,10 @@ CLOUD_REGION_KEY = "bambu_cloud_region"
 # Global (auth-disabled) counterpart of ``User.cloud_token_invalid_at``. Stores
 # an ISO timestamp; absent/empty means "not known to be dead".
 CLOUD_TOKEN_INVALID_KEY = "bambu_cloud_token_invalid_at"
+# What Bambu gave with the token to renew it (``bambu_login_renewal``), and when
+# a renewal is next worth asking for. Global sign-in only.
+CLOUD_REFRESH_KEY = "bambu_cloud_refresh_token"
+CLOUD_RENEW_AT_KEY = "bambu_cloud_token_renew_at"
 
 
 def _normalise_region(region: str | None) -> str:
@@ -40,9 +44,8 @@ async def is_cloud_token_invalid(db: AsyncSession, user: User | None = None) -> 
 
     Set by :func:`mark_cloud_token_invalid` the first time Bambu answers 401,
     cleared on a fresh login/logout. This is the only durable record we have:
-    Bambu's access token is opaque (no readable expiry) and Bambuddy does not
-    persist the refresh token, so without this flag a dead credential looks
-    exactly like a live one.
+    Bambu's access token is opaque (no readable expiry), so without this flag a
+    dead credential looks exactly like a live one.
     """
     if user is not None:
         return user.cloud_token_invalid_at is not None
