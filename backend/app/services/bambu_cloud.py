@@ -836,7 +836,7 @@ class BambuCloudService:
         if not isinstance(token, str) or not token:
             logger.info("Bambu Cloud did not renew the sign-in (HTTP %s)", response.status_code)
             return False
-        fresh = data.get("refreshToken")
+        fresh = data.get("refreshToken") if isinstance(data, dict) else None
         self.access_token = token
         self.refresh_token = fresh if isinstance(fresh, str) and fresh else token
         self.token_expiry = None

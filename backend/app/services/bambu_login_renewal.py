@@ -17,8 +17,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import cast
 
-from sqlalchemy import select, update
+from sqlalchemy import CursorResult, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.database import async_session
@@ -92,7 +93,7 @@ async def renew_if_due(now: datetime | None = None) -> bool | None:
                 .where(Settings.key == CLOUD_TOKEN_KEY, Settings.value == token)
                 .values(value=cloud.access_token)
             )
-            if not changed.rowcount:
+            if not cast(CursorResult, changed).rowcount:
                 return None
             await _write(db, CLOUD_REFRESH_KEY, cloud.refresh_token or cloud.access_token or token)
         elif await _read(db, CLOUD_TOKEN_KEY) != token:
