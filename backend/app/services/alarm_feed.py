@@ -62,7 +62,7 @@ CLEAR_GRACE_S = 30.0
 # saw or dismissed it) instead of raising a new one. Some codes come and go for
 # hours: an H2D reports a dirty nozzle camera lens for about 2.5 minutes, drops
 # it for about one, and reports it again.
-REOPEN_WITHIN_S = 15 * 60.0
+REOPEN_WITHIN_S = 5 * 60.0
 TOUCH_EVERY_S = 60.0
 RETENTION_DAYS = 90
 _PRUNE_EVERY_S = 6 * 3600.0
