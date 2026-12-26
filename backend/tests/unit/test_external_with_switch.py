@@ -51,9 +51,7 @@ H2C = {
     ],
     "ams_extruder_map": {},
 }
-RED = [
-    {"slot_id": 1, "type": "PETG", "color": "#F72323", "tray_info_idx": "OFAC57mK", "used_grams": 1.2, "nozzle_id": 0}
-]
+RED = [{"slot_id": 1, "type": "PETG", "color": "#F72323", "tray_info_idx": "OFAC57mK", "used_grams": 1.2}]
 
 
 def printer_state(switch=True, ams=None):
