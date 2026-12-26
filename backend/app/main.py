@@ -1952,7 +1952,7 @@ def _format_hms_error_summary(hms_errors: list[dict]) -> str | None:
     """
     if not hms_errors:
         return None
-    from backend.app.services.hms_errors import get_error_description
+    from backend.app.services.hms_errors import get_error_description, is_internal_code
 
     parts: list[str] = []
     for err in hms_errors:
@@ -1971,6 +1971,8 @@ def _format_hms_error_summary(hms_errors: list[dict]) -> str | None:
         # printer screen's four groups is (#2728).
         full_code = str(err.get("full_code") or "")
         label = "-".join(full_code[i : i + 4] for i in range(0, 16, 4)) if len(full_code) == 16 else short_code
+        if not description and is_internal_code(full_code):
+            description = "The printer ended the print without saying why: Bambu Lab publishes no text for this code."
         parts.append(f"[{label}] {description}" if description else f"[{label}]")
     return "; ".join(parts) if parts else None
 
@@ -10149,6 +10151,15 @@ async def _close_out_print(printer_id: int, data: dict):
         )
 
     log_timing("SD card cleanup")
+
+    # A failed print whose printer gives no reason gets a note on the printer itself.
+    if data.get("status") == "failed":
+        try:
+            from backend.app.services import alarm_feed
+
+            await alarm_feed.print_ended(printer_id, data.get("hms_errors") or [])
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[ALARM] printer %s: note about a failed print: %s", printer_id, e)
 
     # Update queue item status early — must run before the archive_id early-return
     # so queue items don't get stuck in "printing" when archive lookup fails.

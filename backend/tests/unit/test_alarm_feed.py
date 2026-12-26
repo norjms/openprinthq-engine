@@ -57,6 +57,11 @@ class TestActiveAlarms:
     def test_bambu_failed_print_state_alone_is_not_an_alarm(self):
         assert af.active_alarms(st(state="FAILED"), "bambu") == []
 
+    def test_bambu_internal_code_is_never_an_alarm_by_itself(self):
+        silent = SimpleNamespace(attr=0x05000600, code="0x20006", severity=2, message="", full_code="0500060000020006")
+        assert af.active_alarms(st(hms_errors=[silent]), "bambu") == []
+        assert af.active_alarms(st(state="FAILED", hms_errors=[silent]), "bambu") == []  # nor after a cancel
+
     def test_klipper(self):
         assert af.active_alarms(st(state="FAILED", raw_data={"klipper_message": ""}), "klipper") == []  # cancelled
         [a] = af.active_alarms(st(state="FAILED", raw_data={"klipper_message": "MCU 'mcu' shutdown"}), "klipper")
@@ -108,6 +113,75 @@ def wired(test_engine, monkeypatch):
 async def _rows(maker):
     async with maker() as db:
         return (await db.execute(select(PrinterAlarm).order_by(PrinterAlarm.id))).scalars().all()
+
+
+# An H2C that ended a print before its first layer, showing only a code without a text.
+SILENT = {"code": "0x20006", "attr": 0x05000600, "severity": 2, "full_code": "0500060000020006", "description": None}
+
+
+class TestNotesAboutAPrint:
+    async def test_not_started_shows_until_a_print_starts_and_again_after_it_was_cleared(self, wired):
+        bambu, idle = Bambu(), st(state="FINISH")
+        await af.print_not_started(1, "waiting", state=idle, client=bambu)
+        [row] = await _rows(wired.maker)
+        assert (row.source, row.code, row.severity) == ("bambu", af.NOT_STARTED, "serious")
+        assert "has not started it yet" in row.message
+
+        await af.dismiss([row.id], "James")
+        await af.observe(1, idle, bambu)
+        assert (await _rows(wired.maker))[0].dismissed_at is not None  # cleared stays cleared
+
+        await af.print_not_started(1, "again", state=idle, client=bambu)
+        [row] = await _rows(wired.maker)
+        assert row.dismissed_at is None and "will be sent again" in row.message
+
+        await af.observe(1, st(state="PREPARE"), bambu)
+        wired.clock[0] += af.CLEAR_GRACE_S + 1
+        await af.observe(1, st(state="RUNNING"), bambu)
+        assert (await _rows(wired.maker))[0].cleared_at is not None
+        assert await af.observe(1, idle, bambu) == []
+
+    async def test_a_cancelled_print_is_not_waited_for(self, wired):
+        bambu, idle = Bambu(), st(state="FINISH")
+        await af.print_not_started(1, "waiting", state=idle, client=bambu)
+        af.print_not_waited_for(1)
+        await af.observe(1, idle, bambu)
+        wired.clock[0] += af.CLEAR_GRACE_S + 1
+        await af.observe(1, idle, bambu)
+        assert (await _rows(wired.maker))[0].cleared_at is not None
+
+        await af.print_not_started(2, "stopped", state=idle, client=bambu)
+        af.print_not_waited_for(2)  # that one is news, not waiting
+        assert af._notes[2]
+
+    async def test_a_printer_that_is_away_shows_it_when_it_is_back(self, wired):
+        await af.print_not_started(1, "again", state=st(connected=False), client=Bambu())
+        assert await _rows(wired.maker) == []
+        assert [a.code for a in await af.observe(1, st(), Bambu())] == [af.NOT_STARTED]
+
+    async def test_a_failed_print_without_a_reason_says_so_and_names_the_code(self, wired):
+        await af.print_ended(1, [SILENT], state=st(state="FAILED"), client=Bambu())
+        [row] = await _rows(wired.maker)
+        assert (row.code, row.severity, row.full_code) == (af.UNEXPLAINED, "serious", None)
+        assert "did not say why" in row.message and "HMS_0500-0600-0002-0006" in row.message
+        assert "cameras" in row.message
+
+    async def test_the_note_survives_a_restart(self, wired):
+        bambu, failed = Bambu(), st(state="FAILED")
+        await af.print_ended(1, [], state=failed, client=bambu)
+        af.reset()
+        await af.observe(1, failed, bambu)
+        wired.clock[0] += af.CLEAR_GRACE_S + 1
+        await af.observe(1, failed, bambu)
+        [row] = await _rows(wired.maker)
+        assert row.cleared_at is None and row.message.startswith("The printer ended the print and did not say why.")
+
+    async def test_a_reason_or_another_make_gets_no_note(self, wired):
+        failed = st(state="FAILED")
+        told = {"code": "0x8010", "attr": 0x07000000, "severity": 2, "full_code": None, "description": None}
+        await af.print_ended(1, [SILENT, told], state=failed, client=Bambu())
+        await af.print_ended(1, [], state=failed, client=PrusaLinkClient("192.0.2.5"))
+        assert await _rows(wired.maker) == []
 
 
 class TestObserve:
