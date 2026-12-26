@@ -83,6 +83,7 @@ from backend.app.services.print_cost_estimate import estimate_queue_source_cost
 from backend.app.services.queue_announcements import announce_queue_jobs_added
 from backend.app.services.queue_item_printer import PRINTER_RESOLVED_DEFAULTS, drop_printer_resolved
 from backend.app.services.queue_position import lock_queue_positions, max_queue_position
+from backend.app.utils.fts_routing import switch_installed
 from backend.app.utils.printer_models import (
     is_gcode_compatible,
     normalize_printer_model,
@@ -92,6 +93,7 @@ from backend.app.utils.threemf_tools import (
     extract_print_time_from_3mf,
     is_unsliced_3mf,
 )
+from backend.app.utils.tray_ids import TrayLayout
 
 logger = logging.getLogger(__name__)
 
@@ -755,6 +757,25 @@ def _json_or_none(text: str | None):
         return json.loads(text)
     except (json.JSONDecodeError, TypeError):
         return None
+
+
+def refuse_external_with_switch(ams_mapping: list | None, printer_id: int | None) -> None:
+    """400 for a mapping someone picked that prints from the external holder of a printer with a Filament Track Switch:
+    the printer refuses it at the first filament."""
+    if not ams_mapping or printer_id is None:
+        return
+    from backend.app.services.printer_manager import printer_manager
+
+    status = printer_manager.get_status(printer_id)
+    if status is None or not switch_installed(status):
+        return
+    layout = TrayLayout.from_state(status)
+    if any(isinstance(t, int) and t >= 0 and (t >= 254 or layout.is_external(t)) for t in ams_mapping):
+        raise HTTPException(
+            400,
+            "This printer can't print from its external spool while the Filament Track Switch is connected. "
+            "Pick a spool in an AMS.",
+        )
 
 
 def saved_slicer_ams_mapping(archive: PrintArchive | None, printer_id: int | None) -> str | None:
@@ -1617,6 +1638,7 @@ async def add_to_queue(
         quantity=quantity,
     )
 
+    refuse_external_with_switch(data.ams_mapping, data.printer_id)
     ams_mapping_json = json.dumps(data.ams_mapping) if data.ams_mapping else None
     # Same Text-as-JSON convention for the rack-position pick (#1784).
     nozzle_rack_choice_json = json.dumps(data.nozzle_rack_choice) if data.nozzle_rack_choice else None
@@ -2751,6 +2773,7 @@ async def update_queue_item(
 
     # Serialize ams_mapping to JSON for TEXT column storage
     if "ams_mapping" in update_data:
+        refuse_external_with_switch(update_data["ams_mapping"], update_data.get("printer_id", item.printer_id))
         update_data["ams_mapping"] = json.dumps(update_data["ams_mapping"]) if update_data["ams_mapping"] else None
 
     # Serialize filament_overrides to JSON for TEXT column storage, keeping only

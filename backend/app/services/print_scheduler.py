@@ -90,6 +90,7 @@ from backend.app.utils.archive_paths import archive_photos_dir
 from backend.app.utils.color_utils import perceptual_color_distance
 from backend.app.utils.filament_types import canonical_filament_type
 from backend.app.utils.filename import InvalidFilenameError, derive_remote_filename, validate_print_filename
+from backend.app.utils.fts_routing import external_trays, switch_installed, usable_trays
 from backend.app.utils.library_paths import move_library_photos
 from backend.app.utils.local_time import utcnow_naive
 from backend.app.utils.printer_models import (
@@ -4306,10 +4307,26 @@ class PrintScheduler:
         if status is None:
             return None
         loaded = self._build_loaded_filaments(status)
-        if not loaded:
+        if not loaded and not self._external_left_out(status):
             return None
-        fts = bool(getattr(getattr(status, "fila_switch", None), "installed", False))
-        return fm.match(ctx["requirements"], loaded, ctx["level"], ctx["groups"], ctx["aliases"], fts)
+        return self._match_loaded(ctx, loaded, status)
+
+    @staticmethod
+    def _external_left_out(status) -> bool:
+        """Whether the printer has a spool on its external holder that a Filament Track Switch keeps it from using."""
+        raw = getattr(status, "raw_data", None) or {}
+        return switch_installed(status) and any(
+            isinstance(vt, dict) and vt.get("tray_type") for vt in raw.get("vt_tray") or []
+        )
+
+    def _match_loaded(self, ctx: dict, loaded: list[dict], status) -> fm.MatchResult:
+        """How what is loaded fits the item; a job that doesn't fit says so when the external spool is the reason."""
+        res = fm.match(
+            ctx["requirements"], loaded, ctx["level"], ctx["groups"], ctx["aliases"], switch_installed(status)
+        )
+        if not res.ok and self._external_left_out(status):
+            res.remark = "its external spool can't print while the Filament Track Switch is connected"
+        return res
 
     async def _hold_for_filament(self, db: AsyncSession, item: PrintQueueItem, printer_id: int, fctx: dict) -> bool:
         """Check the item's filament on the printer it is about to go to.
@@ -4326,7 +4343,7 @@ class PrintScheduler:
             return False
         status = printer_manager.get_status(printer_id)
         loaded = self._build_loaded_filaments(status) if status is not None else []
-        if not loaded:
+        if not loaded and not self._external_left_out(status):
             return False
         stored = None
         if item.ams_mapping:
@@ -4340,8 +4357,7 @@ class PrintScheduler:
                 item.filament_unmatched = None
                 await db.commit()
             return False
-        fts = bool(getattr(getattr(status, "fila_switch", None), "installed", False))
-        best = fm.match(ctx["requirements"], loaded, ctx["level"], ctx["groups"], ctx["aliases"], fts)
+        best = self._match_loaded(ctx, loaded, status)
         if best.ok:
             item.ams_mapping = json.dumps(best.mapping)
             item.filament_unmatched = None
@@ -4418,7 +4434,7 @@ class PrintScheduler:
             status = printer_manager.get_status(printer_id)
             if not status:
                 return [f"{o.get('type', '?')} ({o.get('color_name') or o.get('color', '?')})" for o in force_overrides]
-            raw_data = status.raw_data
+            raw_data = usable_trays(status)
 
         # Build loaded (type, colour, tray_info_idx) triples from AMS and external spool.
         loaded: list[tuple[str, str, str]] = []
@@ -4476,7 +4492,7 @@ class PrintScheduler:
             status = printer_manager.get_status(printer_id)
             if not status:
                 return required_types  # Can't determine, assume all missing
-            raw_data = status.raw_data
+            raw_data = usable_trays(status)
 
         # Collect all filament types loaded on this printer (AMS units + external spool)
         # Use canonical types so equivalence groups (e.g. PA-CF/PA12-CF/PAHT-CF) match.
@@ -4516,7 +4532,7 @@ class PrintScheduler:
             status = printer_manager.get_status(printer_id)
             if not status:
                 return 0
-            raw_data = status.raw_data
+            raw_data = usable_trays(status)
 
         # Collect loaded filaments' type+color pairs
         loaded: set[tuple[str, str]] = set()
@@ -4561,7 +4577,7 @@ class PrintScheduler:
         safe to act on.
         """
         status = printer_manager.get_status(printer_id)
-        raw = (status.raw_data if status else None) or {}
+        raw = usable_trays(status) if status else {}
         for ams_unit in raw.get("ams") or []:
             if any(tray.get("tray_type") for tray in ams_unit.get("tray", [])):
                 return raw
@@ -4982,6 +4998,17 @@ class PrintScheduler:
         if status is None:
             return None
 
+        if switch_installed(status):
+            # Before anything else: the printer stops such a print at its first
+            # filament, whatever is or isn't loaded elsewhere.
+            holders = TrayLayout.from_state(status)
+            for index, tray in enumerate(stored_mapping):
+                if _is_tray_id(tray) and tray >= 0 and (tray >= 254 or holders.is_external(tray)):
+                    return (
+                        f"slot {index + 1} points at the external spool, which can't print "
+                        "while the Filament Track Switch is connected"
+                    )
+
         loaded = self._build_loaded_filaments(status)
         if not loaded:
             # Nothing reported yet (reconnect, first push pending). Saying
@@ -5230,7 +5257,7 @@ class PrintScheduler:
         # an AMS on the *other* nozzle, and the matcher falls through to a
         # same-type wrong-colour spool on the target nozzle — the H2C + FTS
         # wrong-filament bug (#2186). Mirrors the frontend skip added for #1162.
-        fts_installed = bool(getattr(getattr(status, "fila_switch", None), "installed", False))
+        fts_installed = switch_installed(status)
 
         # Get filament requirements from source file
         filament_reqs = await self._get_filament_requirements(db, item)
@@ -5425,8 +5452,9 @@ class PrintScheduler:
         ams_extruder_map = status.raw_data.get("ams_extruder_map", {})
 
         # Routes external spools to an extruder (#2771). Mirrors
-        # `buildLoadedFilaments` in the frontend.
-        vt_trays = status.raw_data.get("vt_tray") or []
+        # `buildLoadedFilaments` in the frontend. None with a Filament Track
+        # Switch, which keeps the printer from printing from its external holder.
+        vt_trays = external_trays(status)
         is_dual_nozzle = reports_two_nozzles(status)
 
         # Parse AMS units from raw_data

@@ -78,6 +78,7 @@ from backend.app.services.pipeline_eligibility import (
 from backend.app.services.print_confirmation import confirm_outcome_for_new_queue_item
 from backend.app.services.print_defaults import default_print_options
 from backend.app.services.queue_announcements import announce_queue_jobs_added
+from backend.app.utils.fts_routing import usable_trays
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,7 @@ async def _load_printer_status(printer_id: int | None) -> dict | None:
     state = printer_manager.get_status(printer_id)
     if state is None:
         return None
-    return {"connected": state.connected, "raw_data": state.raw_data}
+    return {"connected": state.connected, "raw_data": usable_trays(state)}
 
 
 def _make_status_lookup():
@@ -165,7 +166,7 @@ def _make_status_lookup():
         state = printer_manager.get_status(printer_id)
         if state is None:
             return None
-        return {"connected": state.connected, "raw_data": state.raw_data}
+        return {"connected": state.connected, "raw_data": usable_trays(state)}
 
     return _lookup
 
