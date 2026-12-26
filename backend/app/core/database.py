@@ -409,6 +409,8 @@ NON_FK_ID_REFERENCES: dict[str, tuple[tuple[str, str], ...]] = {
         # printer's id as history; a location keeps the printer it was bound to.
         ("printer_alarms", "printer_id"),
         ("alarm_suppressions", "printer_id"),
+        ("alarm_auto_clears", "printer_id"),
+        ("alarm_auto_clear_events", "printer_id"),
         ("print_failure_events", "printer_id"),
         ("printer_state_intervals", "printer_id"),
         ("locations", "printer_id"),

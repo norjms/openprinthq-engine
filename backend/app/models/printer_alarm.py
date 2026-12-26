@@ -59,3 +59,37 @@ class AlarmSuppression(Base):
     message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     created_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
+class AlarmAutoClear(Base):
+    """An alert someone chose to have cleared by itself on one printer (services/auto_clear.py)."""
+
+    __tablename__ = "alarm_auto_clears"
+    __table_args__ = (UniqueConstraint("printer_id", "source", "code", name="uq_alarm_auto_clear"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    printer_id: Mapped[int] = mapped_column(Integer, index=True)
+    source: Mapped[str] = mapped_column(String(20))
+    code: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    created_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
+class AlarmAutoClearEvent(Base):
+    """A pause such an alert caused, and what came of it."""
+
+    __tablename__ = "alarm_auto_clear_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    printer_id: Mapped[int] = mapped_column(Integer, index=True)
+    source: Mapped[str] = mapped_column(String(20))
+    code: Mapped[str] = mapped_column(String(40))
+    message: Mapped[str] = mapped_column(Text)
+    # The print's name, as the printer has it.
+    job: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    # trying | went_on | gave_up | left_alone | ended (the print stopped meanwhile)
+    result: Mapped[str] = mapped_column(String(20))
+    # Why it was left alone.
+    why: Mapped[str | None] = mapped_column(Text, nullable=True)

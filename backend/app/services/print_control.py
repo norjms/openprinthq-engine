@@ -26,6 +26,13 @@ def mark_stopped_by_user(printer_id: int) -> None:
         logger.warning("Failed to mark printer %s as user-stopped: %s", printer_id, e)
 
 
+def stopped_by_user(printer_id: int) -> bool:
+    """Whether a user's stop is on its way to this printer (the mark goes when the print ends)."""
+    from backend.app.main import _user_stopped_printers
+
+    return printer_id in _user_stopped_printers
+
+
 def stop_print_by_user(printer_id: int, *, mark_when_unsent: bool = False) -> bool:
     """Send the stop command; returns whether it was sent.
 

@@ -166,6 +166,12 @@ def _worker_for(serial: str) -> _Worker:
         return worker
 
 
+def busy(serial: str) -> bool:
+    """Whether a command for this printer is waiting to be signed or on its way."""
+    worker = _workers.get(serial)
+    return worker is not None and worker.q.unfinished_tasks > 0
+
+
 def send_signed(
     serial: str,
     ip: str | None,
