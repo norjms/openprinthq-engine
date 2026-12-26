@@ -318,6 +318,11 @@ async def _follow_print(printer_id: int, gcode_state: str) -> None:
     _print_began[printer_id] = began or _now()
 
 
+def print_began(printer_id: int) -> datetime | None:
+    """When the printer's print began (naive UTC), None between prints or when nothing was seen of it yet."""
+    return _print_began.get(printer_id)
+
+
 def _stops_print(printer_id: int, a: Alarm) -> bool:
     """Whether an alarm that comes back is why the printer is paused, so it has to show although it was dismissed.
 

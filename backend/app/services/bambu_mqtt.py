@@ -1806,6 +1806,8 @@ class BambuMQTTClient:
         self._message_log: deque[MQTTLogEntry] = deque(maxlen=100)
         self._logging_enabled: bool = False
         self._last_message_time: float = 0.0  # Track when we last received a message
+        # command -> when one was last sent (monotonic): services/auto_clear.py leaves a pause somebody sent alone.
+        self.control_sent: dict[str, float] = {}
         # Bambuddy's own FTP uploads to this printer (#3538): an A1 publishes
         # nothing while it receives a large file, which is not a stale link.
         self._uploads_in_flight: int = 0
@@ -8257,6 +8259,8 @@ class BambuMQTTClient:
         milliseconds).
         """
         body = command.get("print")
+        if isinstance(body, dict) and body.get("command"):
+            self.control_sent[str(body["command"])] = time.monotonic()
         if self.state.developer_mode is False and isinstance(body, dict):
             signed_command = command
             seq = str(body.get("sequence_id", ""))

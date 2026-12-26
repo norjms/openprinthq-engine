@@ -2262,6 +2262,13 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
         await alarm_feed.observe(printer_id, state)
     except Exception as e:  # noqa: BLE001
         logging.getLogger(__name__).debug("alarm feed: %s", e)
+    # Alerts somebody lets this printer clear by itself. After the feed, which knows when the print began.
+    try:
+        from backend.app.services import auto_clear
+
+        await auto_clear.observe(printer_id, state)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger(__name__).warning("auto clear: %s", e)
     # Persist decoded nozzle hardware (source='mqtt') when it changes. The
     # service keeps an in-memory snapshot, so this is a dict compare on the
     # hot path and only touches the database on an actual change.
@@ -2716,10 +2723,11 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
                     printer_id, printer, logging.getLogger(__name__)
                 )
 
-                # Codes someone suppressed for this printer in the alarm feed are not sent.
-                try:
-                    from backend.app.services import alarm_feed
+                # Codes someone suppressed for this printer in the alarm feed are not sent, nor one that is
+                # about to be cleared by itself (auto_clear sends it if the alert stays up).
+                from backend.app.services import alarm_feed, auto_clear
 
+                try:
                     muted = await alarm_feed.suppressed(printer_id)
                 except Exception:  # noqa: BLE001
                     muted = frozenset()
@@ -2743,6 +2751,7 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
                             not description
                             or short_code in _HMS_NOTIFICATION_SUPPRESS
                             or ("bambu", short_code) in muted
+                            or auto_clear.expects(printer_id, "bambu", short_code)
                         ):
                             continue
 
@@ -12843,11 +12852,13 @@ async def lifespan(app: FastAPI):
     # the stall check (it does nothing until failure_stall_minutes is set).
     try:
         from backend.app.services.audit import purge_loop as _audit_purge
+        from backend.app.services.auto_clear import loop as _auto_clear
         from backend.app.services.failure_detection import load_holds, stall_loop
 
         await load_holds()
         from backend.app.core.tasks import spawn_background_task as _spawn
 
+        _spawn(_auto_clear(), name="auto-clear")
         _spawn(stall_loop(), name="failure-stall-check")
         _spawn(_audit_purge(), name="audit-log-purge")
     except Exception as e:  # noqa: BLE001

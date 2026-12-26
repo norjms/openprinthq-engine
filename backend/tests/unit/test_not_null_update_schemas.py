@@ -38,6 +38,7 @@ NOT_A_ROW_UPDATE = {
     "FilamentPathsUpdate": "replaces the printer's manual filament path rows as a whole",
     "FailurePolicy": "a setting, every field defaulted",
     "SettingsBody": "filament matching settings, stored as settings",
+    "AutoClearBody": "turns one alert on or off, every field required",
 }
 
 

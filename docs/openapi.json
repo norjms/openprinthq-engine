@@ -1239,6 +1239,17 @@
       ],
       "title": "Cleared At"
      },
+     "clears_itself": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Clears Itself"
+     },
      "code": {
       "title": "Code",
       "type": "string"
@@ -5787,6 +5798,221 @@
      "duration_ms"
     ],
     "title": "AuditLogOut",
+    "type": "object"
+   },
+   "AutoClearBody": {
+    "properties": {
+     "by": {
+      "anyOf": [
+       {
+        "maxLength": 100,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "By"
+     },
+     "code": {
+      "maxLength": 40,
+      "title": "Code",
+      "type": "string"
+     },
+     "on": {
+      "title": "On",
+      "type": "boolean"
+     },
+     "source": {
+      "maxLength": 20,
+      "title": "Source",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "code",
+     "on"
+    ],
+    "title": "AutoClearBody",
+    "type": "object"
+   },
+   "AutoClearChoice": {
+    "properties": {
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "last_seen": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Seen"
+     },
+     "message": {
+      "title": "Message",
+      "type": "string"
+     },
+     "note": {
+      "title": "Note",
+      "type": "string"
+     },
+     "on": {
+      "title": "On",
+      "type": "boolean"
+     },
+     "seen": {
+      "title": "Seen",
+      "type": "integer"
+     },
+     "source": {
+      "title": "Source",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "code",
+     "message",
+     "note",
+     "on",
+     "seen",
+     "last_seen"
+    ],
+    "title": "AutoClearChoice",
+    "type": "object"
+   },
+   "AutoClearEventOut": {
+    "properties": {
+     "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+     },
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "job": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Job"
+     },
+     "message": {
+      "title": "Message",
+      "type": "string"
+     },
+     "result": {
+      "enum": [
+       "trying",
+       "went_on",
+       "gave_up",
+       "left_alone",
+       "ended"
+      ],
+      "title": "Result",
+      "type": "string"
+     },
+     "source": {
+      "title": "Source",
+      "type": "string"
+     },
+     "tries": {
+      "title": "Tries",
+      "type": "integer"
+     },
+     "why": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Why"
+     }
+    },
+    "required": [
+     "id",
+     "source",
+     "code",
+     "message",
+     "job",
+     "at",
+     "tries",
+     "result",
+     "why"
+    ],
+    "title": "AutoClearEventOut",
+    "type": "object"
+   },
+   "AutoClearOut": {
+    "properties": {
+     "choices": {
+      "items": {
+       "$ref": "#/components/schemas/AutoClearChoice"
+      },
+      "title": "Choices",
+      "type": "array"
+     },
+     "every_seconds": {
+      "title": "Every Seconds",
+      "type": "integer"
+     },
+     "kept_out": {
+      "items": {
+       "$ref": "#/components/schemas/KeptOut"
+      },
+      "title": "Kept Out",
+      "type": "array"
+     },
+     "max_tries": {
+      "title": "Max Tries",
+      "type": "integer"
+     },
+     "printer_id": {
+      "title": "Printer Id",
+      "type": "integer"
+     },
+     "recent": {
+      "items": {
+       "$ref": "#/components/schemas/AutoClearEventOut"
+      },
+      "title": "Recent",
+      "type": "array"
+     },
+     "window_minutes": {
+      "title": "Window Minutes",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "printer_id",
+     "window_minutes",
+     "every_seconds",
+     "max_tries",
+     "choices",
+     "kept_out",
+     "recent"
+    ],
+    "title": "AutoClearOut",
     "type": "object"
    },
    "AvailableFirmwareVersion": {
@@ -15165,6 +15391,24 @@
      "nozzle_diameter"
     ],
     "title": "KProfilesResponse",
+    "type": "object"
+   },
+   "KeptOut": {
+    "properties": {
+     "what": {
+      "title": "What",
+      "type": "string"
+     },
+     "why": {
+      "title": "Why",
+      "type": "string"
+     }
+    },
+    "required": [
+     "what",
+     "why"
+    ],
+    "title": "KeptOut",
     "type": "object"
    },
    "Keys": {
@@ -70532,6 +70776,110 @@
     "summary": "Reset Ams Slot",
     "tags": [
      "printers"
+    ]
+   }
+  },
+  "/api/v1/printers/{printer_id}/auto-clear": {
+   "get": {
+    "description": "The alerts this printer can clear by itself, which of them are on, what is never offered, and what was done.",
+    "operationId": "alarms_get_auto_clear",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "printer_id",
+      "required": true,
+      "schema": {
+       "title": "Printer Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AutoClearOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Auto Clear",
+    "tags": [
+     "alarms"
+    ]
+   },
+   "put": {
+    "description": "Turn one of them on or off. When it pauses a print near its start, the engine tells the printer to go on.",
+    "operationId": "alarms_set_auto_clear",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "printer_id",
+      "required": true,
+      "schema": {
+       "title": "Printer Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AutoClearBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AutoClearOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Set Auto Clear",
+    "tags": [
+     "alarms"
     ]
    }
   },

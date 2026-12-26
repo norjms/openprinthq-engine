@@ -75,6 +75,36 @@ The farm's own notes (`unexplained`, `print_not_started`) stay until the printer
 starts a print, through a restart of the engine too. A new note shows again
 although the last one was dismissed.
 
+## Alerts that clear by themselves
+
+Some alerts stop a print although nothing is wrong with it: an H2C with a
+broken toolhead camera pauses every print about two minutes in, and a build
+plate from another maker has no marker to find. Such an alert can be picked for
+one printer (`services/auto_clear.py`, table `alarm_auto_clears`). When it
+pauses a print, the engine tells the printer to go on.
+
+- **When it acts:** the pause began in the first 20 minutes of the print, the
+  picked alert came with it, and nothing else can be the reason. It looks 5
+  seconds after the pause and then every 30 seconds.
+- **When it doesn't:** somebody pressed Pause or Stop; another alert came with
+  the pause; a fatal alert, or one about heat, a door, motion, the nozzle or
+  filament, is reported at all; the printer names another cause for the pause;
+  the farm holds the printer after a failed print. An alert the printer was
+  already printing through (its AMS drying on the printer's power, the nozzle
+  camera) doesn't count. A pause it left alone stays with the person.
+- **What it sends:** a Bambu printer gets the step its own window offers,
+  "Ignore this and resume" (`ignore`); for the toolhead camera a plain
+  `resume` first, which is known to work on an H2C. Other printers get resume.
+- **Three tries in a print.** Then the alert stays up and its notification,
+  held back until then, goes out.
+- **What can be picked** is `OFFERED` in the code: alerts about cameras and
+  about the kind of build plate that the printer's own window lets you ignore.
+  `KEPT_OUT` lists what is never offered and why.
+
+Every pause it acted on or left alone is a row in `alarm_auto_clear_events`
+(kept 90 days): the alert, the print, the tries, how it ended (`went_on`,
+`gave_up`, `left_alone`, `ended`) and why it was left alone.
+
 ## Notifications
 
 Bambu HMS errors already notify from the HMS handler in `main.py`, so the feed
@@ -103,6 +133,8 @@ Acknowledging needs `printers:control`; seeing the page needs `printers:read`.
 | POST | `/api/v1/alarms/{id}/suppress` | Stop alerting about this alarm's code on its printer, and dismiss it; returns the suppression |
 | GET | `/api/v1/alarm-suppressions` | The suppressed codes, newest first; `printer_id` to filter |
 | DELETE | `/api/v1/alarm-suppressions/{id}` | Alert about that code again |
+| GET | `/api/v1/printers/{id}/auto-clear` | The alerts this printer can clear by itself, which are on, what is never offered, and what was done lately |
+| PUT | `/api/v1/printers/{id}/auto-clear` | Turn one on or off: `{"source": "bambu", "code": "0500_8092", "on": true, "by": "name"}` |
 
 `GET /alarms` with `state=active` leaves dismissed alarms out unless
 `include_dismissed=true`. Reading needs `printers:read`; acknowledging,
@@ -110,6 +142,8 @@ dismissing and suppressing need `printers:control`.
 Each alarm: `id`, `printer_id`, `printer_name`, `source`, `code`, `severity`,
 `message`, `first_seen`, `last_seen`, `cleared_at`, `active`,
 `acknowledged_at`, `acknowledged_by`, `full_code`, `hms_code` (as Bambu writes
-it, `HMS_0C00-0100-0002-0017`), `dismissed_at`, `dismissed_by`. Each
+it, `HMS_0C00-0100-0002-0017`), `dismissed_at`, `dismissed_by`,
+`clears_itself` (whether it is picked to clear by itself; null when it can't
+be). Each
 suppression: `id`, `printer_id`, `printer_name`, `source`, `code`, `message`,
 `created_at`, `created_by`.
