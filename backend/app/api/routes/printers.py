@@ -132,7 +132,7 @@ from backend.app.utils.filament_ids import (
     setting_id_to_filament_id,
 )
 from backend.app.utils.filament_types import is_material_name, printer_filament_type, support_filament_type
-from backend.app.utils.fts_routing import slot_extruder
+from backend.app.utils.fts_routing import external_trays, slot_extruder
 from backend.app.utils.http import build_content_disposition, download_error_response, safe_download_filename
 from backend.app.utils.kprofile_lookup import build_slot_k_resolver
 from backend.app.utils.printer_models import MAX_CHAMBER_TEMP_C, aux_fan_sides, uses_exhaust_fan_label
@@ -578,8 +578,8 @@ async def get_available_filaments(
                         }
                     )
 
-        # External spools (vt_tray)
-        for vt in status.raw_data.get("vt_tray") or []:
+        # External spools, where the printer can print from them
+        for vt in external_trays(status):
             vt_type = vt.get("tray_type")
             if not vt_type:
                 continue

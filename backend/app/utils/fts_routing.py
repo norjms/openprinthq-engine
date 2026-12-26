@@ -77,3 +77,35 @@ def slot_extruder(
         return extruder_for_inlet(ams_switch_inlet.get(str(ams_id)))
 
     return None
+
+
+def switch_installed(state: object) -> bool:
+    """Whether a Filament Track Switch is connected to the printer of this ``PrinterState``."""
+    return getattr(getattr(state, "fila_switch", None), "installed", False) is True
+
+
+def external_trays(state: object) -> list[dict]:
+    """The external spools a print can use, as the printer reports them (``vt_tray``).
+
+    None with a Filament Track Switch: the printer refuses the external holder
+    while the switch is connected (0700-5800-0002-000A) and stops with 07FE-8028.
+    It keeps reporting the filament last set there all the same, and an old entry
+    that happened to be the file's exact colour beat the spool in the AMS.
+    Whatever picks, offers or checks a spool for a print reads them here; what
+    shows or edits the holder itself reads ``vt_tray``.
+    """
+    if state is None or switch_installed(state):
+        return []
+    raw = getattr(state, "raw_data", None)
+    trays = raw.get("vt_tray") if isinstance(raw, dict) else None
+    if isinstance(trays, dict):
+        trays = [trays]
+    return [t for t in trays if isinstance(t, dict)] if isinstance(trays, list) else []
+
+
+def usable_trays(state: object) -> dict:
+    """``raw_data`` with only the external spools a print can use (see ``external_trays``)."""
+    raw = getattr(state, "raw_data", None)
+    if not isinstance(raw, dict):
+        return {}
+    return {**raw, "vt_tray": []} if switch_installed(state) else raw

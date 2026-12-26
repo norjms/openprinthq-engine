@@ -31,6 +31,7 @@ from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.models.user import User
 from backend.app.services import printer_hardware as hw
+from backend.app.utils.fts_routing import switch_installed
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,8 @@ async def get_printer_loaded(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
 ) -> dict:
-    """What is installed: per slot the assigned spool, its extruder and live tray data."""
+    """What is installed: per slot the assigned spool, its extruder and live tray data. With a Filament Track Switch
+    the external holder is left out: no print can use it while the switch is connected."""
     from backend.app.api.routes.inventory import _ensure_spoolman_client, _load_settings_map, _spoolman_is_enabled
     from backend.app.services.printer_manager import printer_manager
 
@@ -268,6 +270,9 @@ async def get_printer_loaded(
                 "slicer_preset_name": spool.slicer_filament_name if spool else None,
             }
 
+    if switch_installed(state):
+        paths["slots"] = [s for s in paths["slots"] if s["ams_id"] != hw.EXTERNAL_AMS_ID]
+        assignments = {key: a for key, a in assignments.items() if key[0] != hw.EXTERNAL_AMS_ID}
     known = {(s["ams_id"], s["tray_id"]) for s in paths["slots"]}
     slots_out: list[dict] = []
     for slot in paths["slots"]:

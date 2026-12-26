@@ -74207,7 +74207,7 @@
   },
   "/api/v1/printers/{printer_id}/loaded": {
    "get": {
-    "description": "What is installed: per slot the assigned spool, its extruder and live tray data.",
+    "description": "What is installed: per slot the assigned spool, its extruder and live tray data. With a Filament Track Switch\nthe external holder is left out: no print can use it while the switch is connected.",
     "operationId": "printers_get_printer_loaded",
     "parameters": [
      {
