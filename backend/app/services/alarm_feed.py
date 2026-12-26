@@ -4,6 +4,10 @@ One list of the problems every printer is reporting, whatever the transport:
 
 - ``bambu``: HMS codes, severity fatal, serious or common (info and Bambu's
   internal codes are left out), described from the bundled HMS catalog;
+- ``bambu``: a print the printer ended without a reason anyone can read
+  (``unexplained``), and a print it was sent and did not start
+  (``print_not_started``, from the queue's start watchdog). These are the
+  farm's own notes about a print, kept until the printer starts one;
 - ``klipper``: a print that ended in error with Klipper's message, and a Klippy
   shutdown or disconnect with the reason Klipper gives; the exceptions of a
   Snapmaker U1, and Creality's coded messages when it pauses;
@@ -42,6 +46,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import delete, select, update
 
@@ -56,6 +61,15 @@ SEVERITIES = ("fatal", "serious", "warning")
 _HMS_SEVERITY = {1: "fatal", 2: "serious", 3: "warning"}
 # HMS codes that are not problems (the printer reports its own cancel as one).
 HMS_IGNORE = frozenset({"0500_400E"})
+
+# The farm's own notes about a print (_note()): it ended without a reason anyone
+# can read, or the queue sent it and the printer did not start it.
+UNEXPLAINED = "unexplained"
+NOT_STARTED = "print_not_started"
+_NOTES = (UNEXPLAINED, NOT_STARTED)
+_ACTIVE_STATES = frozenset({"RUNNING", "PREPARE", "SLICING", "PAUSE"})
+# What the codes around an internal one are about, by its module and part.
+_INTERNAL_ABOUT = {"05000600": "Other codes of this group are about the printer's cameras."}
 
 CLEAR_GRACE_S = 30.0
 # A code that comes back this soon after clearing reopens its alarm (keeping who
@@ -221,6 +235,8 @@ def _reported(source: str, raw: dict) -> list[Alarm]:
 _open: dict[int, dict[tuple[str, str], list]] = {}
 # printer_id -> the (source, code) pairs suppressed on it
 _suppressed: dict[int, frozenset[tuple[str, str]]] = {}
+# printer_id -> {code: text} of the farm's own notes, until the printer starts a print
+_notes: dict[int, dict[str, str]] = {}
 _last_prune = 0.0
 
 
@@ -278,13 +294,21 @@ async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
     source = source_of(client)
     if source is None or not getattr(state, "connected", False):
         return []
-    current = {a.key: a for a in active_alarms(state, source)}
-    if current:
-        muted = await suppressed(printer_id)
-        current = {k: a for k, a in current.items() if k not in muted}
     known = _open.get(printer_id)
     if known is None:
         known = _open[printer_id] = await _load(printer_id)
+        # The notes outlive a restart in their open rows.
+        for (_, code), entry in known.items():
+            if code in _NOTES:
+                _notes.setdefault(printer_id, {}).setdefault(code, entry[3])
+    current = {a.key: a for a in active_alarms(state, source)}
+    if str(getattr(state, "state", "") or "").upper() in _ACTIVE_STATES:
+        _notes.pop(printer_id, None)
+    for code, text in _notes.get(printer_id, {}).items():
+        current[(source, code)] = Alarm(source, code, "serious", text)
+    if current:
+        muted = await suppressed(printer_id)
+        current = {k: a for k, a in current.items() if k not in muted}
     if not current and not known:
         return []
 
@@ -364,6 +388,90 @@ async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
     return new
 
 
+async def _note(printer_id: int, code: str, text: str, state=None, client=None) -> None:
+    """Note something about a printer's last print, as an alarm.
+
+    It stays until the printer starts a print or someone clears it, and a new
+    note shows again after the last one was cleared.
+    """
+    _notes.setdefault(printer_id, {})[code] = text
+    async with database.async_session() as db:
+        await db.execute(
+            update(PrinterAlarm)
+            .where(
+                PrinterAlarm.printer_id == printer_id, PrinterAlarm.code == code, PrinterAlarm.dismissed_at.is_not(None)
+            )
+            .where(
+                PrinterAlarm.cleared_at.is_(None)
+                | (PrinterAlarm.cleared_at >= _now() - timedelta(seconds=REOPEN_WITHIN_S))
+            )
+            .values(dismissed_at=None, dismissed_by=None, acknowledged_at=None, acknowledged_by=None)
+        )
+        await db.commit()
+    if state is None:
+        from backend.app.services.printer_manager import printer_manager
+
+        state = printer_manager.get_status(printer_id)
+    if state is not None:
+        await observe(printer_id, state, client)
+
+
+_LOOK = "Look at the printer's screen for a question or an error."
+_NOT_STARTED_TEXT = {
+    "waiting": f"The printer took the print but has not started it yet. {_LOOK}",
+    "again": "The printer did not start the print it was sent. The job is back in the queue and will be sent again. "
+    f"{_LOOK} If it happens again, turn the printer off and on.",
+    "stopped": "The printer did not start the print it was sent. The queue tried several times and has stopped. "
+    f"{_LOOK} Turn the printer off and on, then start the job again.",
+}
+
+
+async def print_not_started(printer_id: int, stage: str, state=None, client=None) -> None:
+    """The queue sent a print and the printer has not started it: ``waiting`` for it, going to send it ``again``,
+    or ``stopped`` sending it."""
+    await _note(printer_id, NOT_STARTED, _NOT_STARTED_TEXT[stage], state, client)
+
+
+def print_not_waited_for(printer_id: int) -> None:
+    """Nobody waits for the print any more (it was cancelled): its note goes with the printer's next report."""
+    if _notes.get(printer_id, {}).get(NOT_STARTED) == _NOT_STARTED_TEXT["waiting"]:
+        _notes[printer_id].pop(NOT_STARTED)
+
+
+async def print_ended(printer_id: int, hms_errors: list[dict], state=None, client=None) -> None:
+    """A Bambu print failed. Notes it when none of the printer's codes says why.
+
+    Bambu publishes no text for some codes, and its printers can show one of
+    them for weeks, through prints that went well, so the code is named and not
+    called the reason.
+    """
+    from backend.app.services.hms_errors import describe_fault, get_error_description, hms_wiki_code
+
+    if client is None:
+        from backend.app.services.printer_manager import printer_manager
+
+        client = printer_manager.get_client(printer_id)
+    if source_of(client) != "bambu":
+        return
+    silent: list[str] = []
+    for e in hms_errors:
+        if int(e.get("severity") or 4) > 2:
+            continue
+        full = str(e.get("full_code") or "").upper()
+        short = hms_short_code(SimpleNamespace(attr=e.get("attr") or 0, code=str(e.get("code") or "")))
+        if short in HMS_IGNORE or e.get("description") or describe_fault(full) or get_error_description(short):
+            return
+        silent.append(full or short)
+    text = "The printer ended the print and did not say why."
+    if silent:
+        code = min(silent)
+        text += f" The only code it shows is {hms_wiki_code(code) or code}, which Bambu Lab publishes no text for."
+        if about := _INTERNAL_ABOUT.get(code[:8]):
+            text += f" {about}"
+    text += " Look at the printer's screen. If the next print does not start either, turn the printer off and on."
+    await _note(printer_id, UNEXPLAINED, text, state, client)
+
+
 async def _recently_cleared(db, printer_id: int, a: Alarm, now: datetime) -> PrinterAlarm | None:
     """The alarm's own row if the printer cleared it less than REOPEN_WITHIN_S ago."""
     return (
@@ -385,6 +493,8 @@ async def _recently_cleared(db, printer_id: int, a: Alarm, now: datetime) -> Pri
 async def _notify(printer_id: int, source: str, new: list[Alarm]) -> None:
     if source == "bambu":
         return  # main.py's HMS handler already notifies
+    # Prints that failed or never started have notifications of their own.
+    new = [a for a in new if a.code not in _NOTES]
     worth = [a for a in new if a.severity in ("fatal", "serious") or (a.source, a.code) == ("prusalink", "attention")]
     if not worth:
         return
@@ -543,6 +653,7 @@ def forget(printer_id: int) -> None:
     """Drop a printer's cached open alarms (printer deleted or reconfigured)."""
     _open.pop(printer_id, None)
     _suppressed.pop(printer_id, None)
+    _notes.pop(printer_id, None)
 
 
 def reset() -> None:
@@ -550,5 +661,6 @@ def reset() -> None:
     global _last_prune
     _open.clear()
     _suppressed.clear()
+    _notes.clear()
     _locks.clear()
     _last_prune = 0.0

@@ -14,6 +14,8 @@ feed answers "what is each printer complaining about?" and has no hold.
 | Source | Alarm | Code | Severity |
 |---|---|---|---|
 | `bambu` | Any HMS code of severity fatal (1), serious (2) or common (3); info (4) is left out, and so is `0500_400E` (the printer's own cancel). The severity of an `hms[]` entry is its message level, the high half of `code` (as Bambu Studio reads it; `attr` bits 8-15 are the part id). Codes Bambu publishes with no text are internal and left out, as Bambu Studio does (`HMS_INTERNAL_CODES`). Text from the bundled HMS catalog, by the 16-character long code first, since different HMS codes share a short code: `HMS_LONG_DESCRIPTIONS`, then `data/hms_texts.json` (every code Bambu Studio publishes text for, in every printer family; rebuild it with `scripts/update_hms_texts.py`), then the short code. | HMS short code, for example `0700_8010` | fatal, serious, warning |
+| `bambu` | The farm's own note: a print failed and none of the printer's codes says why. Names the internal code the printer shows, if any, without calling it the reason: a printer can show one for weeks, through prints that go well | `unexplained` | serious |
+| any | The farm's own note: the queue sent a print and the printer has not started it (90 seconds after it took the file, then when the job goes back to the queue, then when the queue gives up) | `print_not_started` | serious |
 | `klipper` | Klippy shutdown, start-up error or disconnect, with Klipper's reason (`webhooks.state_message`) | `klippy_shutdown`, `klippy_error`, `klippy_disconnected` | fatal |
 | `klipper` | A print that ended in error, with Klipper's message (a cancel has no message and raises nothing). Without a message, the last `!!` line on Klipper's console during that print; for a pause, only a coded one (Creality `key835`, Snapmaker) | `print_error` | serious |
 | `klipper` | A Snapmaker U1's exceptions (`exception_manager`), coded as on its screen | `0003-0523-0000-0003` | level 3 fatal, 2 serious, 1 warning |
@@ -64,12 +66,17 @@ A Klipper print that ended in error stays an alarm while Klipper's print state
 is `error`, which lasts until the next print starts or Klipper is restarted.
 Acknowledge it to mark it handled.
 
+The farm's own notes (`unexplained`, `print_not_started`) stay until the printer
+starts a print, through a restart of the engine too. A new note shows again
+although the last one was dismissed.
+
 ## Notifications
 
 Bambu HMS errors already notify from the HMS handler in `main.py`, so the feed
 does not notify for them. For the other transports it sends the provider's
 "printer error" event (`on_printer_error`, type "Printer alarm") for new fatal
-and serious alarms and for PrusaLink ATTENTION.
+and serious alarms and for PrusaLink ATTENTION. Not for the
+farm's own notes: a failed print, and a job the queue gives up on, send theirs.
 
 ## Web page
 

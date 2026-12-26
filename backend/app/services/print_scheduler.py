@@ -11738,6 +11738,8 @@ class PrintScheduler:
         is for a printer that might still come good, which this one cannot
         (#2732). It fails the item on the spot with the actual reason instead.
         """
+        from backend.app.services import alarm_feed
+
         last_status = None
         landed_on_subtask = False
         # Latched, not level-tested: state.hms_errors is rebuilt from scratch on
@@ -11823,10 +11825,23 @@ class PrintScheduler:
                 landed_on_subtask = True
                 break
 
+        # On the printer's own status, not only on the queue item.
+        async def _say_not_started(stage: str) -> None:
+            try:
+                await alarm_feed.print_not_started(printer_id, stage)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Queue item %s: start alarm for printer %d: %s", queue_item_id, printer_id, e)
+
         if landed_on_subtask and not command_rejected:
             phase_b_deadline = time.monotonic() + phase_b_timeout
+            said_waiting = False
             while time.monotonic() < phase_b_deadline:
                 await asyncio.sleep(poll_interval)
+                # An H2D takes up to 50 seconds to start; past Phase A's own
+                # window something is wrong, minutes before the job goes back.
+                if not said_waiting and time.monotonic() - watch_started >= timeout:
+                    said_waiting = True
+                    await _say_not_started("waiting")
                 status = printer_manager.get_status(printer_id)
                 if not status:
                     scheduler._release_dispatch_hold(printer_id)
@@ -11980,6 +11995,11 @@ class PrintScheduler:
             scheduler._forget_unstarted_print(queue_item_id, unless_printing=True, keep_expected=True)
         elif revert_outcome == "already_moved_on":
             scheduler._sent_unstarted_print.pop(queue_item_id, None)
+
+        if revert_outcome in ("gave_up", "reverted"):
+            await _say_not_started("again" if revert_outcome == "reverted" else "stopped")
+        else:
+            alarm_feed.print_not_waited_for(printer_id)
 
         if revert_outcome == "already_moved_on":
             # Preserves the pre-#1370 early-return: if on_print_complete (or any
