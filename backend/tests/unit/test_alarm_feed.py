@@ -332,6 +332,98 @@ class TestObserve:
         assert len(rows) == rows_after
         assert (rows[-1].dismissed_at is None) == (rows_after == 2)
 
+    @staticmethod
+    def _drying():
+        return SimpleNamespace(
+            attr=0x07022500, code="0x20001", severity=2, message="", full_code="0702250000020001", description="Drying"
+        )
+
+    @staticmethod
+    async def _after(wired, minutes, printer_id, state):
+        """The printer's report some minutes later, on both clocks."""
+        wired.clock[0] += minutes * 60
+        wired.monkeypatch.setattr(af, "_now", lambda now=af._now() + timedelta(minutes=minutes): now)
+        return [a.code for a in await af.observe(printer_id, state, Bambu())]
+
+    async def _drying_dismissed(self, wired, printer_id=31):
+        """An H2C that dries on its own power: reported when the print starts, and dismissed."""
+        on = [self._drying()]
+        await self._after(wired, 0, printer_id, st(state="FINISH"))
+        assert await self._after(wired, 1, printer_id, st(state="RUNNING", hms_errors=on)) == ["0702_0001"]
+        [row] = await _rows(wired.maker)
+        await af.dismiss([row.id], "op")
+        return on
+
+    async def test_dismissed_during_a_print_stays_away_until_it_ends(self, wired):
+        on = await self._drying_dismissed(wired)
+        # Paused, it no longer dries: the code goes for ten minutes and comes back as the print is resumed.
+        await self._after(wired, 1, 31, st(state="PAUSE"))
+        await self._after(wired, 1, 31, st(state="PAUSE"))
+        assert await self._after(wired, 10, 31, st(state="PAUSE", hms_errors=on)) == []
+        assert await self._after(wired, 1, 31, st(state="RUNNING", hms_errors=on)) == []
+        await self._after(wired, 1, 31, st(state="RUNNING"))
+        await self._after(wired, 1, 31, st(state="RUNNING"))
+        await self._after(wired, 1, 31, st(state="", hms_errors=[]))  # a report without a state ends nothing
+        assert await self._after(wired, 90, 31, st(state="RUNNING", hms_errors=on)) == []
+        [row] = await _rows(wired.maker)
+        assert row.dismissed_at is not None and row.cleared_at is None
+        # The next print is another one.
+        await self._after(wired, 1, 31, st(state="FINISH"))
+        await self._after(wired, 1, 31, st(state="FINISH"))
+        assert await self._after(wired, 10, 31, st(state="RUNNING", hms_errors=on)) == ["0702_0001"]
+
+    async def test_a_dismissed_fault_that_pauses_the_print_again_shows(self, wired):
+        bambu = Bambu()
+        stuck = SimpleNamespace(attr=0x07028028, code="0x8028", severity=2, message="", full_code="07028028")
+        for with_state in ("PAUSE", "RUNNING"):  # the code comes with the pause, or just before it
+            af.reset()
+            pid = 32 if with_state == "PAUSE" else 33
+            await self._after(wired, 1, pid, st(state="FINISH"))
+            assert await self._after(wired, 1, pid, st(state="PAUSE", hms_errors=[stuck]))
+            row = (await _rows(wired.maker))[-1]
+            await af.dismiss([row.id], "op")
+            await self._after(wired, 1, pid, st(state="RUNNING"))
+            await self._after(wired, 1, pid, st(state="RUNNING"))
+            await self._after(wired, 60, pid, st(state=with_state, hms_errors=[stuck]))
+            wired.clock[0] += 5
+            await af.observe(pid, st(state="PAUSE", hms_errors=[stuck]), bambu)
+            row = [r for r in await _rows(wired.maker) if r.printer_id == pid][-1]
+            assert row.cleared_at is None and row.dismissed_at is None
+
+    async def test_the_same_fault_again_while_still_paused_shows(self, wired):
+        stuck = SimpleNamespace(attr=0x07028028, code="0x8028", severity=2, message="", full_code="07028028")
+        await self._after(wired, 1, 34, st(state="FINISH"))
+        assert await self._after(wired, 1, 34, st(state="PAUSE", hms_errors=[stuck]))
+        [row] = await _rows(wired.maker)
+        await af.dismiss([row.id], "op")
+        await self._after(wired, 1, 34, st(state="PAUSE"))
+        await self._after(wired, 1, 34, st(state="PAUSE"))
+        assert await self._after(wired, 10, 34, st(state="PAUSE", hms_errors=[stuck])) != []
+
+    async def test_dismissed_during_a_print_through_an_engine_restart(self, wired):
+        from backend.app.models.archive import PrintArchive
+        from backend.app.models.printer import Printer
+
+        on = await self._drying_dismissed(wired)
+        async with wired.maker() as db:
+            db.add(Printer(id=31, name="H2C", serial_number="TEST31", ip_address="192.0.2.31", access_code="12345678"))
+            await db.flush()
+            db.add(
+                PrintArchive(
+                    printer_id=31,
+                    filename="a.3mf",
+                    file_path="a.3mf",
+                    file_size=1,
+                    status="printing",
+                    started_at=af._now() - timedelta(minutes=1),
+                )
+            )
+            await db.commit()
+        await self._after(wired, 1, 31, st(state="PAUSE"))
+        await self._after(wired, 1, 31, st(state="PAUSE"))
+        af.reset()
+        assert await self._after(wired, 20, 31, st(state="RUNNING", hms_errors=on)) == []
+
     async def test_suppress_and_unsuppress(self, wired):
         bambu = Bambu()
         on = st(hms_errors=[hms("0700_8010", 2), hms("0300_8003", 1)])

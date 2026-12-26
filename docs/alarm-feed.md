@@ -54,6 +54,11 @@ nothing here.
 - Dismissing takes it out of the active list (and the summary) now, and marks
   it acknowledged. The row stays open while the printer reports the code, and
   stays dismissed through short gaps.
+- An alarm dismissed during a print stays dismissed until that print ends,
+  whatever the gaps: an H2C's AMS drying on the printer's power reports that
+  while it prints, stops while the print is paused, and reports it again when
+  the print goes on. If a dismissed fault pauses the print again, it is a new
+  alarm.
 - Suppressing a code on a printer (`alarm_suppressions`) stops the feed
   recording it there and stops Bambu HMS notifications for it, and dismisses
   its open alarm. Removing the suppression brings it back, unseen, the next
