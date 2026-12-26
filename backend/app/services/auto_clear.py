@@ -330,7 +330,7 @@ async def observe(printer_id: int, state, client=None) -> None:
         p.paused, p.paused_at = True, None if first else mono
         p.event_id, p.trying, p.left = None, False, False
         if await picks(printer_id):
-            spawn_background_task(_first_look(printer_id), name=f"auto-clear-{printer_id}")
+            _look_in(printer_id, FIRST_LOOK_S)
         return
     went_on = now in _ACTIVE
     tried, event_id, trying = p.tried, p.event_id, p.trying
@@ -344,9 +344,12 @@ async def observe(printer_id: int, state, client=None) -> None:
             await _off_the_list(printer_id, tried)
 
 
-async def _first_look(printer_id: int) -> None:
-    await asyncio.sleep(FIRST_LOOK_S)
-    await check(printer_id)
+def _look_in(printer_id: int, seconds: float) -> None:
+    async def look() -> None:
+        await asyncio.sleep(seconds)
+        await check(printer_id)
+
+    spawn_background_task(look(), name=f"auto-clear-{printer_id}")
 
 
 async def loop() -> None:
@@ -448,6 +451,8 @@ async def _try(printer_id: int, p: _Print, state, client, f: Fault) -> None:
         getattr(state, "stg_cur", None),
         ", ".join(x.id for x in faults(state, f.source) if x.id != f.id) or "nothing",
     )
+    # The loop's own turn can come just too soon after a try, and the next would be most of a minute away.
+    _look_in(printer_id, CHECK_EVERY_S)
     if p.event_id is None:
         p.event_id = await _record(printer_id, state, f, tries=1)
     else:
