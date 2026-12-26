@@ -419,10 +419,19 @@ PROGRESS_INCLUDES_START_SEQUENCE_MODELS = frozenset(["H3C", "N10"])
 
 AMS3H_MODELS = frozenset(["H3C", "N10"])
 
+# One head that takes a hotend of its own for each AMS slot, so the hotends' offsets matter as two nozzles' do.
+HOTEND_PER_SLOT_MODELS = frozenset(["H3C", "N10", "P3C", "N11"])
+
 
 def progress_includes_start_sequence(model: str | None) -> bool:
     """True when the printer's progress percent counts its start sequence (H3C)."""
     return _model_key(model) in PROGRESS_INCLUDES_START_SEQUENCE_MODELS
+
+
+def has_nozzle_offsets(model: str | None) -> bool:
+    """True where the printer can calibrate the offset between nozzles: two of them, or a hotend for each slot.
+    The slicers offer the setting for these models."""
+    return is_dual_nozzle_model(model) or _model_key(model) in HOTEND_PER_SLOT_MODELS
 
 
 def has_ams3h(model: str | None) -> bool:

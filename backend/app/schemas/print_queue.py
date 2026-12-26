@@ -111,6 +111,9 @@ class PrintQueueItemCreate(BaseModel):
     # AMS mapping: list of global tray IDs for each filament slot
     # Format: [5, -1, 2, -1] where position = slot_id-1, value = global tray ID (-1 = unused)
     ams_mapping: list[int] | None = None
+    # Whether someone settled on that mapping. None: yes, when there is one. False: it is what fits now, so the
+    # filament is judged again when the item's turn comes and another spool takes over if this one was swapped.
+    filament_confirmed: bool | None = None
     # Plate ID for multi-plate 3MF files (1-indexed, None = auto-detect/plate 1)
     plate_id: int | None = None
     # Print options. bed_levelling / flow_cali / nozzle_offset_cali are tri-state

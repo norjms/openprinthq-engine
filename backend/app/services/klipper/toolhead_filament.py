@@ -16,6 +16,10 @@ It also notes which toolheads a job used (``extruders_used`` while printing,
 and the active ``toolhead.extruder``), so the job's filament is charged to the
 right toolhead's spool.
 
+A print can be sent to other toolheads than it was sliced for: ``print_task_config`` holds a table from the file's
+tools to the toolheads (``extruder_map_table``), which the printer's own screen and app fill in before a print and
+the firmware sets back when the print ends. ``print_setup`` writes it, with the settings that have a switch there.
+
 The tracker turns these into AMS-shaped trays (``id`` is the toolhead index,
 ``exists`` the filament sensor) so the Spoolman sync can treat each toolhead as
 a slot. Nothing is written to ``raw_data["ams"]``: the toolheads are not an AMS
@@ -30,6 +34,9 @@ _SENSOR_PREFIX = "filament_motion_sensor e"
 _SENSOR_SUFFIX = "_filament"
 
 _NONE = {"", "NONE", "NULL", "UNKNOWN"}
+
+# A queued print's settings, and the words SET_PRINT_PREFERENCES has for them. Each is on or off there.
+PRINT_SETTINGS = {"bed_levelling": "BED_LEVEL", "flow_cali": "FLOW_CALIBRATE", "timelapse": "TIME_LAPSE_CAMERA"}
 
 
 def _text(value) -> str:
@@ -165,12 +172,44 @@ class ToolheadFilamentTracker:
                 "filament_color_rgba",
                 "filament_exist",
                 "extruders_used",
+                "extruder_map_table",
+                "auto_replenish_filament",
             ],
             DETECT_OBJECT: ["info"],
         }
         for name in self.sensor_objects:
             objects[name] = ["filament_detected"]
         return objects
+
+    @property
+    def maps_tools(self) -> bool:
+        """Whether a file's tools can be sent to other toolheads (firmware with the table)."""
+        return self.enabled and isinstance(self.task_config.get("extruder_map_table"), list)
+
+    def print_setup(self, mapping: list[int] | None, settings: dict[str, bool]) -> str | None:
+        """The G-code that goes ahead of a print: the toolhead for each of the file's tools, and the settings.
+
+        ``mapping`` holds a toolhead for each filament of the file, -1 for one the plate doesn't use. ``settings`` holds
+        only what someone chose (``PRINT_SETTINGS``). None when the mapping names a toolhead the printer doesn't have.
+        """
+        if not self.enabled:
+            return ""
+        lines: list[str] = []
+        if mapping and self.maps_tools:
+            count = len(self.task_config.get("filament_type") or []) or 4
+            used = [tool for tool in mapping if tool >= 0]
+            if any(tool >= count for tool in used):
+                return None
+            for tool, head in enumerate(mapping):
+                lines.append(
+                    f"SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER={tool} MAP_EXTRUDER={head if head >= 0 else tool % count}"
+                )
+            if used:
+                lines.append("SET_PRINT_USED_EXTRUDERS EXTRUDERS=" + ",".join(str(t) for t in sorted(set(used))))
+        chosen = [f"{word}={int(settings[key])}" for key, word in PRINT_SETTINGS.items() if key in settings]
+        if chosen:
+            lines.append("SET_PRINT_PREFERENCES " + " ".join(chosen))
+        return "\n".join(lines)
 
     def start_job(self) -> None:
         """A job started: forget the last job's toolheads, starting from the active one."""
