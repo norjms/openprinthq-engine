@@ -9827,7 +9827,7 @@ class PrintScheduler:
         await db.commit()
 
         if not printer_manager.start_print(
-            item.printer_id,
+            printer.id,
             remote_name,
             ams_mapping=slot_mapping,
             bed_levelling=item.bed_levelling,
