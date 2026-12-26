@@ -2725,9 +2725,9 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
 
                 # Codes someone suppressed for this printer in the alarm feed are not sent, nor one that is
                 # about to be cleared by itself (auto_clear sends it if the alert stays up).
-                try:
-                    from backend.app.services import alarm_feed, auto_clear
+                from backend.app.services import alarm_feed, auto_clear
 
+                try:
                     muted = await alarm_feed.suppressed(printer_id)
                 except Exception:  # noqa: BLE001
                     muted = frozenset()
