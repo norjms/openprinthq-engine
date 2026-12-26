@@ -1697,7 +1697,7 @@ async def add_to_queue(
             priority=data.priority,
             match_level=data.match_level,
             # A mapping chosen when the job was queued is the user's choice: not checked again.
-            filament_confirmed=bool(data.ams_mapping),
+            filament_confirmed=bool(data.ams_mapping) and data.filament_confirmed is not False,
             skip_filament_check=data.skip_filament_check,
             ams_mapping=ams_mapping_json,
             nozzle_rack_choice=nozzle_rack_choice_json,

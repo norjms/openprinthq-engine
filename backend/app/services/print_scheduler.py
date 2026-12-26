@@ -1,6 +1,7 @@
 """Print scheduler service - processes the print queue."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -39,6 +40,7 @@ from backend.app.services import (
     drying_preflight,
     filament_match as fm,
     kprofile_drift,
+    plate_gcode,
     print_dispatch_context,
     stock_forecast,
 )
@@ -9743,6 +9745,19 @@ class PrintScheduler:
         except Exception:
             pass  # toast is best-effort
 
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _plain_gcode(item: PrintQueueItem, filename: str, file_path: Path):
+        """The file as plain G-code: itself, or its plate's out of a sliced 3MF, gone again afterwards."""
+        if not plate_gcode.is_sliced_3mf(filename):
+            yield file_path
+            return
+        plain = await asyncio.to_thread(plate_gcode.extract, file_path, item.plate_id)
+        try:
+            yield plain
+        finally:
+            plain.unlink(missing_ok=True)
+
     async def _start_print_klipper(self, db: AsyncSession, item: PrintQueueItem, printer: Printer):
         """Dispatch a queued print to a Klipper/Moonraker printer (live-only).
 
@@ -9776,21 +9791,25 @@ class PrintScheduler:
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
 
-        if not filename.lower().endswith(".gcode"):
-            _fail("Klipper printers can only print plain .gcode files (a .gcode.3mf is a Bambu container)")
+        if not filename.lower().endswith((".gcode", ".gcode.3mf")):
+            _fail("Klipper printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         try:
-            await moonraker_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_port or 7125,
-                str(file_path),
-                remote_name=remote_name,
-                api_key=printer.moonraker_api_key,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await moonraker_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_port or 7125,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    api_key=printer.moonraker_api_key,
+                )
+                # Creality CFS / QIDI Box: slot-by-slot colour remap (#52), and the toolheads someone picked on a
+                # printer that takes a map. None when the printer has neither or the file declares nothing.
+                slot_mapping = await self._external_slot_mapping(item, gcode_path)
         except Exception as e:
             logger.error("Queue item %s: Moonraker upload failed: %s", item.id, e)
             _fail(f"Failed to upload to Moonraker: {e}")
@@ -9801,17 +9820,20 @@ class PrintScheduler:
         # Credit the owner so on_print_complete can attribute the PrintLogEntry.
         await self._propagate_owner_to_printer_manager(db, item)
 
-        # Creality CFS / QIDI Box: slot-by-slot colour remap (#52). None when
-        # the printer has no multi-material unit or the file declares nothing.
-        slot_mapping = await self._external_slot_mapping(item, file_path)
-
         # Mark printing BEFORE sending the command (crash-safety, mirrors the
         # Bambu path — a phantom "printing" is safer than a phantom reprint).
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
 
-        if not printer_manager.start_print(item.printer_id, remote_name, ams_mapping=slot_mapping):
+        if not printer_manager.start_print(
+            printer.id,
+            remote_name,
+            ams_mapping=slot_mapping,
+            bed_levelling=item.bed_levelling,
+            flow_cali=item.flow_cali,
+            timelapse=bool(item.timelapse),
+        ):
             _fail("Failed to start print on Klipper printer")
             await db.commit()
             await self._power_off_if_needed(db, item)
@@ -9838,7 +9860,10 @@ class PrintScheduler:
 
         status = printer_manager.get_status(item.printer_id)
         units = units_from_state(status) if status else []
-        if not units:
+        # Toolheads that take a map (Snapmaker U1) print as sliced unless someone picked the toolheads: the nozzle in
+        # each can differ, so nothing is moved on its own.
+        toolheads = bool(status and (getattr(status, "raw_data", None) or {}).get("toolhead_map"))
+        if not units and not (toolheads and item.ams_mapping):
             return None
 
         stored: list | None = None
@@ -9851,6 +9876,8 @@ class PrintScheduler:
             if all(isinstance(v, int) for v in stored):
                 logger.info("Queue item %s: using stored slot mapping %s", item.id, stored)
                 return stored
+        if not units:
+            return None
 
         required = await asyncio.to_thread(parse_gcode_filaments, file_path)
         if not required:
@@ -10042,18 +10069,18 @@ class PrintScheduler:
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
         # PrusaLink printers also take binary G-code (.bgcode, the MK4 default).
-        allowed = (".gcode", ".bgcode") if printer.connection_type == "prusalink" else (".gcode",)
+        allowed = (".gcode", ".gcode.3mf") + ((".bgcode",) if printer.connection_type == "prusalink" else ())
         if not filename.lower().endswith(allowed):
             _fail(
-                "PrusaLink printers can only print .gcode or .bgcode files"
+                "PrusaLink printers can only print sliced files (.gcode, .bgcode or .gcode.3mf)"
                 if printer.connection_type == "prusalink"
-                else "OctoPrint printers can only print plain .gcode files"
+                else "OctoPrint printers can only print sliced files (.gcode or .gcode.3mf)"
             )
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         flavor = "prusalink" if printer.connection_type == "prusalink" else "octoprint"
         await self._propagate_owner_to_printer_manager(db, item)
         item.status = "printing"
@@ -10062,15 +10089,16 @@ class PrintScheduler:
 
         try:
             # Upload with auto-print — OctoPrint selects+prints, PrusaLink prints.
-            await octoprint_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_port or 80,
-                str(file_path),
-                remote_name=remote_name,
-                api_key=printer.moonraker_api_key,
-                flavor=flavor,
-                start_print=True,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await octoprint_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_port or 80,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    api_key=printer.moonraker_api_key,
+                    flavor=flavor,
+                    start_print=True,
+                )
         except Exception as e:
             logger.error("Queue item %s: OctoPrint upload failed: %s", item.id, e)
             _fail(f"Failed to upload/start on OctoPrint: {e}")

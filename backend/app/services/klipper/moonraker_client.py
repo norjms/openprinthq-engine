@@ -491,6 +491,9 @@ class MoonrakerClient:
         if self._materials.update(objects):
             apply_units_to_state(self.state, self._materials.units())
         toolhead_trays = self._toolhead_filament.update(objects)
+        if self._toolhead_filament.enabled:
+            self.state.raw_data["toolhead_map"] = self._toolhead_filament.maps_tools
+            self.state.raw_data["toolhead_refill"] = self._toolhead_filament.task_config.get("auto_replenish_filament")
         if toolhead_trays is not None:
             self.state.raw_data["toolhead_filament"] = toolhead_trays
             if self._on_filament_change:
@@ -595,18 +598,27 @@ class MoonrakerClient:
         filename: str,
         plate_id: int = 1,
         ams_mapping: list[int] | None = None,
-        bed_levelling: bool = True,
-        flow_cali: bool = False,
+        bed_levelling: bool | str = "auto",
+        flow_cali: bool | str = "auto",
         vibration_cali: bool = True,
         layer_inspect: bool = False,
-        timelapse: bool = False,
+        timelapse: bool | None = None,
         use_ams: bool = True,
     ) -> bool:
         # Bambu-specific args are ignored on Klipper; the file must already be
         # uploaded to Moonraker's gcode store (see moonraker_files.upload_gcode).
         # With a CFS / QIDI Box and a slot remap (#52) the remap and the start
         # go in ONE gcode script so the table is written before the file runs.
-        remap = self._materials.remap_gcode(ams_mapping) if ams_mapping else ""
+        # The same goes for toolheads that take a map, and for the settings the
+        # firmware knows; "auto" is not one of its choices and leaves its own.
+        remap: str | None = self._materials.remap_gcode(ams_mapping) if ams_mapping else ""
+        if not remap:
+            given = {"bed_levelling": bed_levelling, "flow_cali": flow_cali, "timelapse": timelapse}
+            settings = {k: v in (True, "on") for k, v in given.items() if v in (True, False, "on", "off")}
+            remap = self._toolhead_filament.print_setup(ams_mapping, settings)
+            if remap is None:
+                logger.warning("[%s] toolhead map %s names a toolhead it doesn't have", self.serial_number, ams_mapping)
+                return False
         if remap:
             self.state.ams_mapping = list(ams_mapping or [])
             safe_name = filename.replace('"', "")

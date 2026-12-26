@@ -7025,6 +7025,8 @@ class BambuMQTTClient:
             # only for the explicit "on" state — for "auto" the bool is false and
             # the int carries the intent, exactly as BambuStudio's SelectMachine
             # sends it. Unknown values fall back to auto.
+            from backend.app.utils.printer_models import has_nozzle_offsets
+
             _tristate_wire = {"off": 0, "on": 1, "auto": 2}
             bed_level_int = _tristate_wire.get(bed_levelling, 2)
             flow_cali_int = _tristate_wire.get(flow_cali, 2)
@@ -7068,10 +7070,11 @@ class BambuMQTTClient:
                     # 0 = never, 1 = force, 2 = auto (skip if recent). #1721 saw
                     # stage 39 ("Nozzle offset calibration") still queued on 2 —
                     # again the auto contract, not a failure to suppress.
-                    # BambuStudio exposes the toggle only for dual-nozzle
-                    # (H2D/H2D Pro/H2C/X2D); single-nozzle prints resolve to 0 so
-                    # firmware never runs a calibration the head doesn't support.
-                    "nozzle_offset_cali": nozzle_cali_int if is_dual_nozzle else 0,
+                    # The slicers expose the toggle for dual-nozzle printers
+                    # (H2D/H2D Pro/H2C/X2D) and for those with a hotend per AMS
+                    # slot (H3C/P3C); the others resolve to 0 so firmware never
+                    # runs a calibration the head doesn't support.
+                    "nozzle_offset_cali": nozzle_cali_int if is_dual_nozzle or has_nozzle_offsets(self.model) else 0,
                     "subtask_name": filename.replace(".3mf", "").replace(".gcode", ""),
                     "profile_id": "0",
                     "project_id": submission_id,

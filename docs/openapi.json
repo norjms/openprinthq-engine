@@ -24571,6 +24571,17 @@
       ],
       "title": "Estimated Cost"
      },
+     "filament_confirmed": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Filament Confirmed"
+     },
      "filament_overrides": {
       "anyOf": [
        {
