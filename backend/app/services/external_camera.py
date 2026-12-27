@@ -26,6 +26,7 @@ import aiohttp
 
 from backend.app.core.logging_filters import redact_url_credentials
 from backend.app.services.endpoint_backoff import EndpointBackoff
+from backend.app.utils.camera_url import proper_camera_url
 from backend.app.utils.ffmpeg_output import (
     FFMPEG_RTSP_LOGLEVEL,
     NO_FFMPEG_OUTPUT,
@@ -136,7 +137,8 @@ def _sanitize_camera_url(url: str, allowed_schemes: tuple[str, ...] = ("http", "
         Sanitized URL string if valid, None otherwise
     """
     try:
-        parsed = urlparse(url)
+        # One stored before logins were encoded on saving, or only tested, may hold a plain password.
+        parsed = urlparse(proper_camera_url(url) or "")
         if not parsed.scheme or not parsed.netloc:
             return None
 
