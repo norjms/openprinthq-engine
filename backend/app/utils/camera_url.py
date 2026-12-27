@@ -10,11 +10,12 @@ import re
 from urllib.parse import quote, unquote, urlsplit
 
 _SCHEME = re.compile(r"(?:rtsps?|rtmp|https?)://", re.IGNORECASE)
-_HOST = re.compile(r"(?:\[[0-9a-f:.]+\]|[\w.-]+)(?::\d{1,5})?(?=[/?#]|$)", re.IGNORECASE)
+_HOST = re.compile(r"(?:\[[0-9a-f:.]{1,64}\]|[\w.-]{1,253})(?::\d{1,5})?(?=[/?#]|$)", re.IGNORECASE)
 _PLAIN_HOST = re.compile(r"\[|\d{1,3}(?:\.\d{1,3}){3}(?::|$)|localhost(?::|$)", re.IGNORECASE)
 # What a login that is already encoded may hold.
 _ENCODED = re.compile(r"(?:[A-Za-z0-9\-._:~!$&'()*+,;=@]|%[0-9A-Fa-f]{2})*")
 _SAFE = "!'()*-._~"
+_MAX_LENGTH = 1000
 _MASK = "[REDACTED]"  # what a reader is shown in place of a login, and may send back
 
 
@@ -58,7 +59,7 @@ def proper_camera_url(url: str | None) -> str | None:
     """*url* with its login encoded once. Anything it cannot read for certain comes back unchanged."""
     text = (url or "").strip()
     scheme = _SCHEME.match(text)
-    if not scheme or "@" not in text or _MASK in text:
+    if not scheme or len(text) > _MAX_LENGTH or "@" not in text or _MASK in text:
         return url
     rest = text[scheme.end() :]
     end = _login_end(rest)
