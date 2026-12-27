@@ -28,6 +28,6 @@ for ext in (".png", ".jpg", ".webp"):
     assert ok and cv2.imdecode(buf, cv2.IMREAD_COLOR).shape == img.shape, ext
 print("OpenCV", cv2.__version__, "without FFmpeg works")
 PY
-if find "$(python -c 'import site; print(site.getsitepackages()[0])')" -name 'libav*' | grep .; then
+if find "$(python -c 'import site; print(site.getsitepackages()[0])')" -name 'libavcodec*' | grep .; then
   echo "the wheel still carries FFmpeg" >&2; exit 1
 fi

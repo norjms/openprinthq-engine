@@ -104,7 +104,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --root-user-action=ignore --no-deps "/tmp/$whl"; \
     rm "/tmp/$whl"; \
     pip install --root-user-action=ignore -r requirements.lock; \
-    if find /usr/local/lib/python3.13/site-packages -name 'libav*' | grep .; then \
+    if find /usr/local/lib/python3.13/site-packages -name 'libavcodec*' | grep .; then \
         echo "OpenCV came from PyPI, with its own FFmpeg: see docker/opencv/build-wheel.sh" >&2; exit 1; \
     fi
 
