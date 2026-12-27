@@ -8,7 +8,22 @@ from backend.app.schemas.printer import PrinterUpdate
 from backend.app.services.external_camera import _sanitize_camera_url
 from backend.app.utils.camera_url import proper_camera_url
 
-HARD = ["p@ss", "a#b", "a/b", "a?b", "a:b", "100%", "wow!", "two words", "a@b/c#d?e:f%g h!", "12/34", "a\\b", "x/@y", "@/", "pässwörd"]
+HARD = [
+    "p@ss",
+    "a#b",
+    "a/b",
+    "a?b",
+    "a:b",
+    "100%",
+    "wow!",
+    "two words",
+    "a@b/c#d?e:f%g h!",
+    "12/34",
+    "a\\b",
+    "x/@y",
+    "@/",
+    "pässwörd",
+]
 
 
 @pytest.mark.parametrize("password", HARD)
@@ -49,7 +64,8 @@ def test_everything_else_stays_as_it_is(url):
 
 def test_it_is_stored_encoded():
     saved = PrinterUpdate(
-        external_camera_url="rtsp://cam:a@b/c#d@192.0.2.13/s", external_camera_snapshot_url="http://cam:a#b@192.0.2.13/snap"
+        external_camera_url="rtsp://cam:a@b/c#d@192.0.2.13/s",
+        external_camera_snapshot_url="http://cam:a#b@192.0.2.13/snap",
     )
     assert saved.external_camera_url == "rtsp://cam:a%40b%2Fc%23d@192.0.2.13/s"
     assert saved.external_camera_snapshot_url == "http://cam:a%23b@192.0.2.13/snap"
