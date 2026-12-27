@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, field_serializer, field_validator, model_
 
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.schemas.printer_location import normalize_location_name
+from backend.app.utils.camera_url import proper_camera_url
 
 
 def _mask_url_login(url: str | None) -> str | None:
@@ -206,6 +207,9 @@ class PrinterCreate(PrinterBase):
     go2rtc_url: str | None = Field(default=None, max_length=400)
     go2rtc_stream: str | None = Field(default=None, max_length=100)
 
+    # A password typed as it is (p@ss/word) is stored the way an address needs it.
+    _camera_login = field_validator("external_camera_url", "external_camera_snapshot_url")(proper_camera_url)
+
     @field_validator("camera_webrtc_url")
     @classmethod
     def _check_webrtc_url(cls, v: str | None) -> str | None:
@@ -307,6 +311,9 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     show_bed_ejection: bool | None = None
     auto_eject: bool | None = None
     ejection_profile_id: int | None = None
+
+    # A password typed as it is (p@ss/word) is stored the way an address needs it.
+    _camera_login = field_validator("external_camera_url", "external_camera_snapshot_url")(proper_camera_url)
 
     @field_validator("camera_webrtc_url")
     @classmethod
