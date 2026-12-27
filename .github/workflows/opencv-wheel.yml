@@ -1,0 +1,82 @@
+# OpenCV for the engine's image, without the FFmpeg that PyPI's wheel carries (docker/opencv/build-wheel.sh says why).
+# Built in the engine's base image for amd64 and arm64 and published as a prerelease that the Dockerfile pins by
+# checksum. A new line in docker/opencv/RELEASE (<OpenCV version>-<build>) makes a new one; one that exists is left alone.
+name: opencv-wheel
+
+on:
+  push:
+    paths: ["docker/opencv/**", ".github/workflows/opencv-wheel.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opencv-wheel
+  cancel-in-progress: false
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.r.outputs.release }}
+      exists: ${{ steps.r.outputs.exists }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          R=$(tr -d '[:space:]' < docker/opencv/RELEASE)
+          [[ "$R" =~ ^[0-9]+(\.[0-9]+)+-[0-9]+$ ]] || { echo "docker/opencv/RELEASE is <version>-<build>"; exit 1; }
+          echo "release=$R" >> "$GITHUB_OUTPUT"
+          if gh release view "opencv-no-ffmpeg-$R" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then E=true; else E=false; fi
+          echo "exists=$E" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: look
+    if: needs.look.outputs.exists == 'false'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build the wheel
+        env:
+          RELEASE: ${{ needs.look.outputs.release }}
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/docker/opencv:/src:ro" -v "$PWD/out:/out" python:3.13-slim-trixie \
+            bash /src/build-wheel.sh "${RELEASE%-*}" /out
+          sha256sum out/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.arch }}
+          path: out/*.whl
+          if-no-files-found: error
+
+  publish:
+    needs: [look, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: opencv-no-ffmpeg-${{ needs.look.outputs.release }}
+        run: |
+          (cd dist && sha256sum *.whl | tee SHA256SUMS)
+          gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$TAG" \
+            --notes "OpenCV for the engine's image, built from its own source package without FFmpeg by docker/opencv/build-wheel.sh at $GITHUB_SHA. OpenCV is under the Apache License 2.0; the wheel holds the licenses of what it carries."
