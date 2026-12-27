@@ -221,6 +221,8 @@ uv pip compile requirements.txt --universal --python-version 3.11 -o requirement
 uv pip compile requirements.txt --universal --python-version 3.11 --upgrade -o requirements.lock
 ```
 
+If that moves `opencv-python-headless`, raise `docker/opencv/RELEASE` to the same version as well (`<version>-1`) and push: the `opencv-wheel` workflow builds it without FFmpeg and publishes the wheels with their checksums, which go into the `Dockerfile`.
+
 Then regenerate the type-check lock (command in `requirements-typecheck.txt`), install the new lock into your venv, and run the full test suite before committing.
 
 ### Frontend (TypeScript/React)
