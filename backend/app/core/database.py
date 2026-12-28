@@ -5601,6 +5601,9 @@ async def _run_migrations(conn):
     # regardless, so even a NULL row could not disable the retry cap.
     await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN dispatch_attempts INTEGER DEFAULT 0")
 
+    # Migration: Add note to print_queue: what somebody wrote on a job for the people at the printers.
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN note TEXT")
+
     # Backfill: copy the selected plate from linked queue rows onto their archives
     # (#2603). Recovers the plate for archives created before print_archives had a
     # plate_id column, wherever the queue row still points at the archive and
