@@ -2125,8 +2125,7 @@ async def check_plate_empty(
     from backend.app.services.plate_detection import PlateDetector, check_settings
 
     args = check_settings(printer)
-    if not use_external:
-        args.update(use_external=False, second_camera=False)
+    args.update(use_external=use_external, second_camera=args["second_camera"] and use_external)
     roi = args["roi"]
     # The light goes on for the picture, as it does at the start of a print; the warning is for printers without one.
     async with camera_light(printer, any_mode=True, settle=2.5):
@@ -2218,8 +2217,7 @@ async def calibrate_plate_detection(
     from backend.app.services.plate_detection import check_settings
 
     args = {k: v for k, v in check_settings(printer).items() if k not in ("roi", "zones")}
-    if not use_external:
-        args.update(use_external=False, second_camera=False)
+    args.update(use_external=use_external, second_camera=args["second_camera"] and use_external)
     async with camera_light(printer, any_mode=True, settle=2.5):
         state = printer_manager.get_status(printer_id)
         light_warning = bool(state and state.chamber_light is False and not camera_light_on(printer_id))
@@ -2313,6 +2311,7 @@ async def get_plate_references(
 async def get_reference_thumbnail(
     printer_id: int,
     index: int,
+    size: int = Query(default=150, ge=50, le=1280),
     db: AsyncSession = Depends(get_db, scope="function"),
     _: None = RequireCameraStreamTokenIfAuthEnabled,
 ):
@@ -2331,7 +2330,7 @@ async def get_reference_thumbnail(
         raise HTTPException(503, "Plate detection not available")
 
     detector = PlateDetector()
-    thumbnail = detector.get_reference_thumbnail(printer_id, index)
+    thumbnail = detector.get_reference_thumbnail(printer_id, index, size)
 
     if thumbnail is None:
         raise HTTPException(404, "Reference not found")
