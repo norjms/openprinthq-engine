@@ -1,0 +1,91 @@
+# Dependabot: pull requests that raise what this repository depends on.
+# A security fix is offered as soon as it is out. Everything else comes on Mondays, small updates together in one pull
+# request for each kind, a week after its release, so a bad release is found out before it gets here.
+# Releases are cut from feature/klipper-extended, so the Monday updates go there. GitHub offers security fixes on main
+# alone; the release pipeline's own scan (openprinthq-deploy, pipeline/) covers the released branch.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    target-branch: feature/klipper-extended
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Chicago
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      updates:
+        applies-to: version-updates
+        patterns: ["*"]
+    ignore:  # a bigger step is taken by hand
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: pip
+    directory: /
+    target-branch: feature/klipper-extended
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Chicago
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      updates:
+        applies-to: version-updates
+        patterns: ["*"]
+    ignore:  # a bigger step is taken by hand
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: docker
+    directory: /
+    target-branch: feature/klipper-extended
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Chicago
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      updates:
+        applies-to: version-updates
+        patterns: ["*"]
+    ignore:  # a bigger step is taken by hand
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: feature/klipper-extended
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Chicago
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      updates:
+        applies-to: version-updates
+        patterns: ["*"]
