@@ -2883,7 +2883,7 @@ async def update_queue_item(
     ):
         changed = {k: update_data.get(k, getattr(item, k)) for k in ("archive_id", "library_file_id", "plate_id")}
         same_file = all(changed[k] == getattr(item, k) for k in changed)
-        wanted = update_data["skip_objects"] if "skip_objects" in update_data else None
+        wanted = update_data.get("skip_objects")
         # The numbers belong to one plate of one file: with another, the job prints everything again.
         source = None
         if wanted:
