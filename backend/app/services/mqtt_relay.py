@@ -39,7 +39,6 @@ class MQTTRelayService:
         self.take_ready = False  # whether a message may say that a plate is cleared
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.Lock()
-        self._loop: asyncio.AbstractEventLoop | None = None
         self._broker = ""
         self._port = 1883
         self._last_printer_status: dict[int, float] = {}  # printer_id -> last publish timestamp

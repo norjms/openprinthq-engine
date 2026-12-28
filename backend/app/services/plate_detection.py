@@ -500,7 +500,7 @@ class PlateDetector:
                 # Extract ROI and preprocess
                 reference_roi, _, _, _, _ = self._extract_roi(self._blank_zones(reference_frame))
                 diff = cv2.absdiff(current_processed, self._preprocess_for_comparison(reference_roi))
-                return (np.mean(diff) / 255.0) * 100, diff
+                return (float(diff.mean()) / 255.0) * 100, diff
 
             for idx, ref_path in enumerate(reference_paths):
                 found = compare(ref_path)
@@ -524,6 +524,7 @@ class PlateDetector:
 
             # A picture of a plate that is not ready wins when it looks more like this one
             looks_not_ready = False
+            others: list[float] = []
             if is_empty:
                 others = [found[0] for p in paths(self._slots(printer_id, not_ready=True)) if (found := compare(p))]
                 if others and min(others) < difference_percent:
@@ -567,7 +568,9 @@ class PlateDetector:
                 for z in self.zones:
                     x, y = int(debug_frame.shape[1] * z["x"]), int(debug_frame.shape[0] * z["y"])
                     corner = (x + int(debug_frame.shape[1] * z["w"]), y + int(debug_frame.shape[0] * z["h"]))
-                    cv2.rectangle(debug_frame, (x, y), corner, (160, 160, 160), 2)
+                    cv2.rectangle(  # pyright: ignore[reportPossiblyUnboundVariable]
+                        debug_frame, (x, y), corner, (160, 160, 160), 2
+                    )
 
                 # Create colored difference overlay
                 # Red = areas that are different from reference

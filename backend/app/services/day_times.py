@@ -27,7 +27,7 @@ def _zone(name: object) -> tzinfo:
 def _read(raw: str | None) -> dict:
     try:
         data = json.loads(raw) if raw else {}
-    except ValueError:
+    except (TypeError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
