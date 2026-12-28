@@ -65,6 +65,7 @@ from backend.app.schemas.print_queue import (
     PrintQueueItemResponse,
     PrintQueueItemUpdate,
     PrintQueueReorder,
+    QueueFilament,
     QueueVariantCreate,
     QueueVariantSummary,
 )
@@ -83,6 +84,7 @@ from backend.app.services.print_cost_estimate import estimate_queue_source_cost
 from backend.app.services.queue_announcements import announce_queue_jobs_added
 from backend.app.services.queue_item_printer import PRINTER_RESOLVED_DEFAULTS, drop_printer_resolved
 from backend.app.services.queue_position import lock_queue_positions, max_queue_position
+from backend.app.services.waiting import waiting_on
 from backend.app.utils.fts_routing import switch_installed
 from backend.app.utils.printer_models import (
     is_gcode_compatible,
@@ -603,6 +605,8 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         "required_filament_types": required_filament_types_parsed,
         "filament_overrides": filament_overrides_parsed,
         "waiting_reason": item.waiting_reason,
+        "waiting_on": waiting_on(item),
+        "note": item.note,
         "cancel_reason": getattr(item, "cancel_reason", None),
         "cancelled_by": getattr(item, "cancelled_by", None),
         "archive_id": item.archive_id,
@@ -747,7 +751,25 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
                     response.bed_type = plate_meta.bed_type
     if item.printer:
         response.printer_name = item.printer.name
+    response.filaments = _filaments_of(item)
     return response
+
+
+def _filaments_of(item: PrintQueueItem) -> list[QueueFilament]:
+    """The filaments of the plate a job prints, read from its file (cached by file revision)."""
+    if item.library_file:
+        path = library_file_disk_path(item.library_file)
+    elif item.archive and item.archive.deleted_at is None and item.archive.file_path:
+        path = settings.base_dir / item.archive.file_path
+    else:
+        return []
+    if path.suffix.lower() != ".3mf" or not path.exists():
+        return []
+    return [
+        QueueFilament(**{k: f.get(k) for k in ("slot_id", "type", "color", "used_g", "name")})
+        for f in extract_plate_metadata_from_3mf(path, item.plate_id).filament_usage
+        if f["used_g"] > 0
+    ]
 
 
 def _json_or_none(text: str | None):
@@ -1694,6 +1716,7 @@ async def add_to_queue(
             # start it, whatever the request asked for (#1620)
             manual_start=data.manual_start or review_required,
             max_retries=data.max_retries,
+            note=(data.note or "").strip() or None,
             priority=data.priority,
             match_level=data.match_level,
             # A mapping chosen when the job was queued is the user's choice: not checked again.
@@ -2845,6 +2868,9 @@ async def update_queue_item(
     ):
         item.filament_confirmed = False
         item.filament_unmatched = None
+
+    if "note" in update_data:
+        update_data["note"] = (update_data["note"] or "").strip() or None
 
     for field, value in update_data.items():
         setattr(item, field, value)

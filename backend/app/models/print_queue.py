@@ -219,6 +219,9 @@ class PrintQueueItem(Base):
     cancel_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     cancelled_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
+    # What somebody wrote on the job for the people at the printers. Copied onto automatic retries.
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
