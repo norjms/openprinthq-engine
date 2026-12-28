@@ -1,8 +1,10 @@
 """API routes for Home Assistant sensors bound to a printer (#1148, #448)."""
 
+import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +16,7 @@ from backend.app.core.auth import (
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
 from backend.app.core.printer_scope import PrinterScope
+from backend.app.models.location_ha_sensor import LocationHASensor
 from backend.app.models.printer import Printer
 from backend.app.models.printer_ha_sensor import PrinterHASensor
 from backend.app.models.user import User
@@ -24,8 +27,11 @@ from backend.app.schemas.printer_ha_sensor import (
     PrinterHASensorResponse,
     PrinterHASensorUpdate,
 )
-from backend.app.services.ha_sensor_manager import ha_sensor_manager
+from backend.app.services import sensor_source
+from backend.app.services.ha_sensor_manager import SensorReading, ha_sensor_manager
 from backend.app.services.homeassistant import homeassistant_service
+from backend.app.services.location_ha_sensor_manager import location_ha_sensor_manager
+from backend.app.services.mqtt_relay import mqtt_relay
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +104,104 @@ async def list_bindable_entities(
 
     entities = await homeassistant_service.list_display_entities(ha_settings["ha_url"], ha_settings["ha_token"], search)
     return [HADisplayEntity(**e) for e in entities]
+
+
+class SensorOverviewRow(PrinterHASensorReading):
+    """One sensor with its reading and what it belongs to: a printer or a storage location."""
+
+    printer_id: int | None = None
+    location_id: int | None = None
+    alert_state: str | None = None
+    alert_above: float | None = None
+    alert_below: float | None = None
+    notify_on_alert: bool = False
+    shown: bool = True
+
+
+@router.get("/overview", response_model=list[SensorOverviewRow])
+async def sensor_overview(
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User | None = _READ,
+    printer_scope: PrinterScope = RequestPrinterScope,
+):
+    """Every sensor of the farm with what it reads now: the printers' and the storage locations'. From the pollers'
+    memory, so asking often costs Home Assistant nothing."""
+
+    def row(sensor: PrinterHASensor | LocationHASensor, cached: SensorReading | None, **more) -> SensorOverviewRow:
+        return SensorOverviewRow(
+            id=sensor.id,
+            name=sensor.name,
+            entity_id=sensor.entity_id,
+            kind=sensor.kind,
+            device_class=sensor.device_class,
+            unit=sensor.unit,
+            state=cached.state if cached else sensor.last_state,
+            value=cached.value if cached else None,
+            alerting=cached.alerting if cached else False,
+            reachable=cached.reachable if cached else False,
+            last_changed=sensor.last_changed,
+            alert_state=sensor.alert_state,
+            alert_above=sensor.alert_above,
+            alert_below=sensor.alert_below,
+            notify_on_alert=sensor.notify_on_alert,
+            **more,
+        )
+
+    query = select(PrinterHASensor).order_by(PrinterHASensor.printer_id, PrinterHASensor.sort_order, PrinterHASensor.id)
+    if (scope_clause := printer_scope.where(PrinterHASensor.printer_id)) is not None:
+        query = query.where(scope_clause)
+    printers = (await db.execute(query)).scalars().all()
+    places = (
+        (
+            await db.execute(
+                select(LocationHASensor).order_by(
+                    LocationHASensor.location_id, LocationHASensor.sort_order, LocationHASensor.id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        row(
+            s,
+            ha_sensor_manager.get_reading(s.id),
+            printer_id=s.printer_id,
+            block_print=s.block_print,
+            shown=s.show_on_printer_card,
+        )
+        for s in printers
+    ] + [
+        row(s, location_ha_sensor_manager.get_reading(s.id), location_id=s.location_id, shown=s.show_on_card)
+        for s in places
+    ]
+
+
+class MqttTopicReading(BaseModel):
+    """What a topic says now, to choose a value from."""
+
+    received: bool
+    fields: list[dict[str, str]] = []
+
+
+@router.get("/mqtt-topic", response_model=MqttTopicReading)
+async def read_mqtt_topic(
+    topic: str = Query(min_length=1, max_length=200, pattern=r"^[^+#\x00]+$"),
+    _: User | None = _CREATE,
+):
+    """Waits up to 5 seconds for a message on a topic, and lists the values in it."""
+    broker = mqtt_relay.smart_plug_service
+    if not broker.is_configured():
+        raise HTTPException(409, "The farm isn't connected to an MQTT broker. Set one up under Settings, MQTT first.")
+    broker.watch_topics("look", {topic})
+    try:
+        for _i in range(25):
+            if (payload := broker.payload(topic)) is not None:
+                return MqttTopicReading(received=True, fields=sensor_source.fields(payload))
+            await asyncio.sleep(0.2)
+        return MqttTopicReading(received=False)
+    finally:
+        broker.watch_topics("look", set())
 
 
 @router.get("/by-printer/{printer_id}/readings", response_model=list[PrinterHASensorReading])

@@ -36,8 +36,9 @@ class MQTTRelayService:
         self.enabled = False
         self.connected = False
         self.topic_prefix = "bambuddy"
-        self._lock = threading.Lock()
+        self.take_ready = False  # whether a message may say that a plate is cleared
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._lock = threading.Lock()
         self._broker = ""
         self._port = 1883
         self._last_printer_status: dict[int, float] = {}  # printer_id -> last publish timestamp
@@ -52,6 +53,7 @@ class MQTTRelayService:
         Returns True if connection was successful or MQTT is disabled.
         """
         self.enabled = settings.get("mqtt_enabled", False)
+        self.take_ready = bool(settings.get("mqtt_plate_clear_commands", False))
         self._settings = settings  # Store for smart plug service
 
         if not self.enabled:
@@ -127,6 +129,8 @@ class MQTTRelayService:
             # Set up callbacks
             self.client.on_connect = self._on_connect
             self.client.on_disconnect = self._on_disconnect
+            self.client.on_message = self._on_message
+            self._loop = asyncio.get_running_loop()
 
             # Configure authentication
             if username:
@@ -180,9 +184,27 @@ class MQTTRelayService:
             logger.info("MQTT relay connected successfully")
             # Publish online status
             self._publish_status("online")
+            if self.take_ready:
+                client.subscribe(f"{self.topic_prefix}/printers/+/plate_clear/set", qos=1)
         else:
             self.connected = False
             logger.error("MQTT relay connection failed: %s", reason_code)
+
+    def _on_message(self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage):
+        """A button, a switch or an automation says that a plate is cleared (OPHQ-23)."""
+        head, tail = f"{self.topic_prefix}/printers/", "/plate_clear/set"
+        # A retained message is an old press that the broker kept: it says nothing about the plate now.
+        if message.retain or not self.take_ready or not self._loop:
+            return
+        if not (message.topic.startswith(head) and message.topic.endswith(tail)):
+            return
+        from backend.app.services.plate_ready import from_mqtt
+
+        serial = message.topic[len(head) : -len(tail)]
+        work = asyncio.run_coroutine_threadsafe(
+            from_mqtt(serial, message.payload[:64].decode("utf-8", "replace")), self._loop
+        )
+        work.add_done_callback(lambda f: f.exception() and logger.error("MQTT plate message failed: %s", f.exception()))
 
     def _on_disconnect(
         self,

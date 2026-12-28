@@ -39,10 +39,13 @@ from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.services import (
     drying_preflight,
     filament_match as fm,
+    job_order,
     kprofile_drift,
     plate_gcode,
+    plate_objects,
     print_dispatch_context,
     stock_forecast,
+    upload_reuse,
 )
 from backend.app.services.bambu_ftp import (
     BambuFTPClient,
@@ -54,10 +57,12 @@ from backend.app.services.bambu_ftp import (
     describe_upload_failure,
     ftp_port_for,
     get_ftp_retry_settings,
+    list_files_async,
     upload_file_async,
     with_ftp_retry,
 )
 from backend.app.services.bambu_mqtt import _RACK_NOZZLE_IDS, HMS_MQTT_VERIFY_FAILED, resolve_rack_plan_mapping
+from backend.app.services.day_times import clock_text, no_start_until
 from backend.app.services.farm_match import hardware_mismatch, job_hardware
 from backend.app.services.filament_deficit import compute_deficit_for_queue_item
 from backend.app.services.finance_budget import (
@@ -786,6 +791,34 @@ def _forced_override_requirements(item: PrintQueueItem) -> list[dict]:
         for o in overrides
         if isinstance(o, dict) and o.get("force_color_match") and isinstance(o.get("slot_id"), int)
     ]
+
+
+def _ordered_colors(item: PrintQueueItem) -> dict[int, dict]:
+    """The overrides of an item that only say which color was ordered (``by_level``), by slot. Unlike the others they
+    have no rules of their own: the job is matched as if its file had been sliced with them."""
+    try:
+        rows = json.loads(item.filament_overrides) if item.filament_overrides else []
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    if not isinstance(rows, list) or not rows or not all(isinstance(o, dict) and o.get("by_level") for o in rows):
+        return {}
+    return {o["slot_id"]: o for o in rows if isinstance(o.get("slot_id"), int)}
+
+
+def _as_ordered(item: PrintQueueItem, reqs: list[dict] | None) -> list[dict] | None:
+    """A file's filaments with the ordered colors in place of its own."""
+    colors = _ordered_colors(item)
+    if not colors or not reqs:
+        return reqs
+    out = []
+    for r in reqs:
+        o = colors.get(r.get("slot_id", -1)) or {}
+        kind, color = o.get("type") or r.get("type"), o.get("color") or r.get("color")
+        if (kind, color) != (r.get("type"), r.get("color")):
+            # The file's own preset is another filament now
+            r = {**r, "type": kind, "color": color, "tray_info_idx": ""}
+        out.append(r)
+    return out
 
 
 def _unresolved_required(required: list[dict], mapping: list) -> list[dict]:
@@ -1917,6 +1950,15 @@ class PrintScheduler:
                     .order_by(PrintQueueItem.priority.desc(), PrintQueueItem.position, PrintQueueItem.id)
                 )
             items = list(result.scalars().all())
+            if await self._get_bool_setting(db, "queue_fewer_swaps"):
+                items = await self._order_for_fewer_swaps(db, items)
+            for kept_printer_id, kept_path in await upload_reuse.no_longer_wanted(
+                db, {pid for (_task, pid) in self._inflight.values() if pid is not None}
+            ):
+                await upload_reuse.forget(db, kept_printer_id)
+                kept_printer = await self._get_printer(db, kept_printer_id)
+                if kept_printer is not None:
+                    self._spawn_kept_delete(kept_printer, kept_path)
 
             # Drop rows whose upload is still in flight from an earlier pass
             # (#2602). They stay `pending` until the upload finishes, so without
@@ -2210,6 +2252,11 @@ class PrintScheduler:
                 pid for (pid,) in (await db.execute(select(Printer.id).where(Printer.out_of_service.is_(True)))).all()
             }
 
+            # The hours in which no job starts, empty when there are none.
+            no_new_jobs = (
+                await db.execute(select(Settings.value).where(Settings.key == "queue_no_new_jobs"))
+            ).scalar_one_or_none()
+
             # Log skip reasons once per queue check (not per item)
             skip_reasons: dict[str, int] = {}
 
@@ -2317,6 +2364,19 @@ class PrintScheduler:
                     await hold_item(item, keep)
                     skip_reasons["manual_start"] = skip_reasons.get("manual_start", 0) + 1
                     continue
+
+                # Hours without new jobs (OPHQ-100): the job waits, as does one
+                # whose print would run into them. A print that runs goes on.
+                if no_new_jobs:
+                    again = no_start_until(no_new_jobs, datetime.now(timezone.utc), item.print_time_seconds)
+                    if again is not None:
+                        await hold_item(
+                            item,
+                            f"No new jobs until {clock_text(again)}: it would print outside your hours",
+                            notify=False,
+                        )
+                        skip_reasons["no_new_jobs"] = skip_reasons.get("no_new_jobs", 0) + 1
+                        continue
 
                 if item.printer_id and item.printer_id not in pinned_printers:
                     # Moved by the release above to a printer no row named when
@@ -3485,6 +3545,70 @@ class PrintScheduler:
             sorted(pin),
         )
 
+    @staticmethod
+    async def _delete_kept(printer: Printer, path: str) -> None:
+        """Take a file that was kept for another copy off the printer."""
+        try:
+            await delete_file_async(
+                printer.ip_address,
+                printer.access_code or "",
+                path,
+                printer_model=printer.model,
+                ftp_port=ftp_port_for(printer),
+            )
+        except Exception as e:
+            logger.warning("Could not delete %s from printer %s: %s", path, printer.name, e)
+
+    def _spawn_kept_delete(self, printer: Printer, path: str) -> None:
+        tasks = self.__dict__.setdefault("_kept_deletes", set())
+        task = asyncio.create_task(self._delete_kept(printer, path))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _order_for_fewer_swaps(self, db: AsyncSession, items: list[PrintQueueItem]) -> list[PrintQueueItem]:
+        """Jobs with the filaments of the last print go first (OPHQ-125). Priority still comes before that, and a job
+        that waits for longer than a day keeps its place, so none waits forever."""
+        sigs = {i.id: job_order.signature(_as_ordered(i, await self._cached_requirements(db, i))) for i in items}
+        ran = (
+            (
+                await db.execute(
+                    select(PrintQueueItem)
+                    .where(PrintQueueItem.started_at.is_not(None))
+                    .options(selectinload(PrintQueueItem.printer))
+                    .order_by(PrintQueueItem.started_at.desc())
+                    .limit(100)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        old = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+
+        def group(i: PrintQueueItem):
+            aged = i.created_at is not None and i.created_at.replace(tzinfo=None) < old
+            where = (i.printer_id, i.target_model, i.target_location, i.target_group_id)
+            return (i.priority, bool(i.been_jumped), i.id if aged else None, where)
+
+        last: dict = {}
+        for r in ran:
+            sig = None
+            keys = [r.printer_id, r.target_group_id and ("group", r.target_group_id)]
+            keys.append(r.printer and normalize_printer_model(r.printer.model or ""))
+            for key in keys:
+                if key and key not in last:
+                    sig = (
+                        sig
+                        if sig is not None
+                        else job_order.signature(_as_ordered(r, await self._cached_requirements(db, r)))
+                    )
+                    last[key] = sig
+
+        def before(i: PrintQueueItem):
+            key = i.printer_id or (i.target_group_id and ("group", i.target_group_id))
+            return last.get(key or normalize_printer_model(i.target_model or ""), frozenset())
+
+        return job_order.fewer_swaps(items, lambda i: sigs[i.id], before, group)
+
     async def _claim_for_dispatch(self, db: AsyncSession, item_id: int, printer_id: int | None = None) -> bool:
         """Atomically stamp ``dispatching_at`` on a still-pending, unclaimed row.
 
@@ -3979,7 +4103,9 @@ class PrintScheduler:
         """
         # Separate force-matched overrides from preference-only overrides
         force_overrides = [o for o in (filament_overrides or []) if o.get("force_color_match")]
-        pref_overrides = [o for o in (filament_overrides or []) if not o.get("force_color_match")]
+        pref_overrides = [
+            o for o in (filament_overrides or []) if not o.get("force_color_match") and not o.get("by_level")
+        ]
 
         # Track reasons for skipping printers
         printers_busy = []
@@ -4282,12 +4408,12 @@ class PrintScheduler:
         or a file whose filaments can't be read."""
         if (
             getattr(item, "filament_confirmed", False)
-            or item.filament_overrides
+            or (item.filament_overrides and not _ordered_colors(item))
             or item.skip_filament_check
             or item.use_ams is False
         ):
             return None
-        reqs = await self._cached_requirements(db, item)
+        reqs = _as_ordered(item, await self._cached_requirements(db, item))
         if not reqs:
             return None
         level = item.match_level if item.match_level in fm.LEVELS else fctx["level"]
@@ -4619,7 +4745,9 @@ class PrintScheduler:
             return []
 
         force_overrides = [o for o in (filament_overrides or []) if o.get("force_color_match")]
-        pref_overrides = [o for o in (filament_overrides or []) if not o.get("force_color_match")]
+        pref_overrides = [
+            o for o in (filament_overrides or []) if not o.get("force_color_match") and not o.get("by_level")
+        ]
 
         if required_types:
             missing = self._get_missing_filament_types(printer_id, required_types, raw_data)
@@ -9800,13 +9928,29 @@ class PrintScheduler:
         remote_name = Path(plate_gcode.plain_name(filename)).name
         try:
             async with self._plain_gcode(item, filename, file_path) as gcode_path:
-                await moonraker_files.upload_gcode(
-                    printer.ip_address,
-                    printer.moonraker_port or 7125,
-                    str(gcode_path),
-                    remote_name=remote_name,
-                    api_key=printer.moonraker_api_key,
-                )
+                where = {"port": printer.moonraker_port or 7125, "api_key": printer.moonraker_api_key}
+                sent_path = gcode_path
+                skipped = getattr(item, "skip_objects", None)
+                if skipped:
+                    sent_path = await asyncio.to_thread(plate_objects.without, gcode_path, skipped)
+                try:
+                    sha, size = await asyncio.to_thread(upload_reuse.digest, sent_path)
+                    there = await moonraker_files.file_info(printer.ip_address, remote_name, **where)
+                    if upload_reuse.klipper_has(printer.id, remote_name, sha, size, there):
+                        logger.info("Queue item %s: %s still has the file, not sent again", item.id, printer.name)
+                    else:
+                        await moonraker_files.upload_gcode(
+                            printer.ip_address,
+                            where["port"],
+                            str(sent_path),
+                            remote_name=remote_name,
+                            api_key=where["api_key"],
+                        )
+                        there = await moonraker_files.file_info(printer.ip_address, remote_name, **where)
+                        upload_reuse.klipper_sent(printer.id, remote_name, sha, there)
+                finally:
+                    if sent_path != gcode_path:
+                        sent_path.unlink(missing_ok=True)
                 # Creality CFS / QIDI Box: slot-by-slot colour remap (#52), and the toolheads someone picked on a
                 # printer that takes a map. None when the printer has neither or the file declares nothing.
                 slot_mapping = await self._external_slot_mapping(item, gcode_path)
@@ -10542,6 +10686,7 @@ class PrintScheduler:
         # can't apply — .gcode isn't a 3MF, there's no AMS, upload is HTTP).
         from backend.app.services.printer_capabilities import (
             TRANSPORT_ANYCUBIC,
+            TRANSPORT_BAMBU,
             TRANSPORT_DUET,
             TRANSPORT_ELEGOO,
             TRANSPORT_ELEGOO_CC2,
@@ -10555,6 +10700,11 @@ class PrintScheduler:
         )
 
         transport = transport_of(printer)
+        if item.skip_objects and transport not in (TRANSPORT_BAMBU, TRANSPORT_MOONRAKER):
+            await self._fail_dispatch(
+                db, item, f"{printer.name} can't leave objects out. Print the whole plate instead."
+            )
+            return
         if transport in (TRANSPORT_ELEGOO, TRANSPORT_ELEGOO_CC2):
             await self._start_print_elegoo(db, item, printer, cc2=transport == TRANSPORT_ELEGOO_CC2)
             return
@@ -11029,25 +11179,44 @@ class PrintScheduler:
         toast_uid = await self._queue_owner_id(db, item)
         await db.commit()
 
-        # Delete existing file if present (avoids 553 error on overwrite)
-        try:
-            logger.debug("Queue item %s: Deleting existing file %s if present...", item.id, remote_path)
-            delete_result = await delete_file_async(
+        # The same file as the last print's, still on the printer? (OPHQ-91)
+        sha, size = await asyncio.to_thread(upload_reuse.digest, file_path)
+        reuse, old_path = await upload_reuse.take(db, printer.id, remote_path, sha, size)
+        await db.commit()  # no transaction stays open during the transfer
+        if old_path:
+            await self._delete_kept(printer, old_path)
+        if reuse:
+            on_card = await list_files_async(
                 printer.ip_address,
                 printer.access_code,
-                remote_path,
-                socket_timeout=ftp_timeout,
+                "/",
                 printer_model=printer.model,
                 ftp_port=ftp_port_for(printer),
-                # This delete and the upload below are one bounded, user-initiated
-                # unit -- at most nine connections -- so neither skips on the
-                # handshake cool-off the opportunistic sweeps rely on. In #2898's
-                # trace this delete took the TLS failure and armed the cool-off,
-                # and the upload's four attempts were then spent against it
-                # without a socket being opened.
-                respect_handshake_cooloff=False,
             )
-            logger.debug("Queue item %s: Delete result: %s", item.id, delete_result)
+            reuse = any(f.get("name") == remote_filename and f.get("size") == size for f in on_card)
+            logger.info("Queue item %s: the file is %s on %s", item.id, "still" if reuse else "not", printer.name)
+        upload_reuse.SENT[printer.id] = {"path": remote_path, "sha": sha, "size": size}
+
+        # Delete existing file if present (avoids 553 error on overwrite)
+        try:
+            if not reuse:
+                logger.debug("Queue item %s: Deleting existing file %s if present...", item.id, remote_path)
+                delete_result = await delete_file_async(
+                    printer.ip_address,
+                    printer.access_code or "",
+                    remote_path,
+                    socket_timeout=ftp_timeout,
+                    printer_model=printer.model,
+                    ftp_port=ftp_port_for(printer),
+                    # This delete and the upload below are one bounded, user-initiated
+                    # unit -- at most nine connections -- so neither skips on the
+                    # handshake cool-off the opportunistic sweeps rely on. In #2898's
+                    # trace this delete took the TLS failure and armed the cool-off,
+                    # and the upload's four attempts were then spent against it
+                    # without a socket being opened.
+                    respect_handshake_cooloff=False,
+                )
+                logger.debug("Queue item %s: Delete result: %s", item.id, delete_result)
         except Exception as e:
             logger.debug("Queue item %s: Delete failed (may not exist): %s", item.id, e)
 
@@ -11085,7 +11254,9 @@ class PrintScheduler:
             # The printer's MQTT goes quiet while it receives the file; the
             # stale check must not reconnect it under the print command (#3538).
             with printer_manager.uploading(item.printer_id):
-                if ftp_retry_enabled:
+                if reuse:
+                    uploaded = True
+                elif ftp_retry_enabled:
                     uploaded = await with_ftp_retry(
                         upload_file_async,
                         printer.ip_address,

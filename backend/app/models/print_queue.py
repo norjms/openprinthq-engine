@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, false, func
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -221,6 +221,8 @@ class PrintQueueItem(Base):
 
     # What somebody wrote on the job for the people at the printers. Copied onto automatic retries.
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Numbers of the plate's objects that this job leaves out (services/plate_objects.py)
+    skip_objects: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

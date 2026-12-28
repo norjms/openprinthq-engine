@@ -60,7 +60,7 @@ from backend.app.services.camera_fanout import (
     retire_broadcasters,
     shutdown_broadcaster,
 )
-from backend.app.services.camera_light import camera_light
+from backend.app.services.camera_light import camera_light, is_lit_for_camera as camera_light_on
 from backend.app.services.camera_profiles import get_camera_profile
 from backend.app.utils.ffmpeg_output import (
     FFMPEG_RTSP_LOGLEVEL,
@@ -2078,7 +2078,7 @@ async def check_plate_empty(
     Uses calibration-based difference detection - compares current frame
     to a reference image of the empty plate.
 
-    IMPORTANT: Chamber light must be ON for reliable detection.
+    The chamber light is turned on for the picture and back off after it.
 
     Args:
         printer_id: Printer ID
@@ -2122,44 +2122,16 @@ async def check_plate_empty(
             detail="Plate detection not available. Install opencv-python-headless to enable.",
         )
 
-    # Check chamber light status
-    light_warning = False
-    state = printer_manager.get_status(printer_id)
-    if state and not state.chamber_light:
-        light_warning = True
+    from backend.app.services.plate_detection import PlateDetector, check_settings
 
-    from backend.app.services.plate_detection import PlateDetector
-
-    # Build ROI tuple from printer settings if available
-    roi = None
-    if all(
-        [
-            printer.plate_detection_roi_x is not None,
-            printer.plate_detection_roi_y is not None,
-            printer.plate_detection_roi_w is not None,
-            printer.plate_detection_roi_h is not None,
-        ]
-    ):
-        roi = (
-            printer.plate_detection_roi_x,
-            printer.plate_detection_roi_y,
-            printer.plate_detection_roi_w,
-            printer.plate_detection_roi_h,
-        )
-
-    result = await do_check(
-        printer_id=printer.id,
-        ip_address=printer.ip_address,
-        access_code=printer.access_code,
-        model=printer.model,
-        plate_type=plate_type,
-        include_debug_image=include_debug_image,
-        external_camera_url=printer.external_camera_url if printer.external_camera_enabled else None,
-        external_camera_type=printer.external_camera_type if printer.external_camera_enabled else None,
-        use_external=use_external,
-        roi=roi,
-        external_camera_snapshot_url=printer.external_camera_snapshot_url if printer.external_camera_enabled else None,
-    )
+    args = check_settings(printer)
+    args.update(use_external=use_external, second_camera=args["second_camera"] and use_external)
+    roi = args["roi"]
+    # The light goes on for the picture, as it does at the start of a print; the warning is for printers without one.
+    async with camera_light(printer, any_mode=True, settle=2.5):
+        state = printer_manager.get_status(printer_id)
+        light_warning = bool(state and state.chamber_light is False and not camera_light_on(printer_id))
+        result = await do_check(plate_type=plate_type, include_debug_image=include_debug_image, **args)
 
     # Get reference count for the response
     detector = PlateDetector()
@@ -2191,6 +2163,7 @@ async def calibrate_plate_detection(
     printer_id: int,
     label: str | None = None,
     use_external: bool | None = None,
+    not_ready: bool = False,
     _: User | None = RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ):
     """Calibrate plate detection by capturing a reference image of the empty plate.
@@ -2201,7 +2174,7 @@ async def calibrate_plate_detection(
     Supports up to 5 reference images per printer. When adding a 6th, the oldest
     is automatically removed.
 
-    IMPORTANT: Chamber light should be ON for calibration.
+    The chamber light is turned on for the picture and back off after it.
 
     Args:
         printer_id: Printer ID
@@ -2210,6 +2183,8 @@ async def calibrate_plate_detection(
             (None), defaults to the printer's external_camera_enabled setting so
             calibration captures from the same source the runtime auto-check
             uses at print start (#1359).
+        not_ready: The plate is *not* ready in this picture (a part, a purge line, no plate). A later check that
+            looks more like it than like the empty plate says "not empty". 5 of these are kept beside the others.
 
     Returns:
         Dict with:
@@ -2239,21 +2214,14 @@ async def calibrate_plate_detection(
             detail="Plate detection not available. Install opencv-python-headless to enable.",
         )
 
-    # Check chamber light - warn but don't block
-    state = printer_manager.get_status(printer_id)
-    light_warning = state and not state.chamber_light
+    from backend.app.services.plate_detection import check_settings
 
-    success, message, index = await calibrate_plate(
-        printer_id=printer.id,
-        ip_address=printer.ip_address,
-        access_code=printer.access_code,
-        model=printer.model,
-        label=label,
-        external_camera_url=printer.external_camera_url if printer.external_camera_enabled else None,
-        external_camera_type=printer.external_camera_type if printer.external_camera_enabled else None,
-        use_external=use_external,
-        external_camera_snapshot_url=printer.external_camera_snapshot_url if printer.external_camera_enabled else None,
-    )
+    args = {k: v for k, v in check_settings(printer).items() if k not in ("roi", "zones")}
+    args.update(use_external=use_external, second_camera=args["second_camera"] and use_external)
+    async with camera_light(printer, any_mode=True, settle=2.5):
+        state = printer_manager.get_status(printer_id)
+        light_warning = bool(state and state.chamber_light is False and not camera_light_on(printer_id))
+        success, message, index = await calibrate_plate(label=label, not_ready=not_ready, **args)
 
     if light_warning and success:
         message += " (Warning: Chamber light was off)"
@@ -2343,6 +2311,7 @@ async def get_plate_references(
 async def get_reference_thumbnail(
     printer_id: int,
     index: int,
+    size: int = Query(default=150, ge=50, le=1280),
     db: AsyncSession = Depends(get_db, scope="function"),
     _: None = RequireCameraStreamTokenIfAuthEnabled,
 ):
@@ -2361,7 +2330,7 @@ async def get_reference_thumbnail(
         raise HTTPException(503, "Plate detection not available")
 
     detector = PlateDetector()
-    thumbnail = detector.get_reference_thumbnail(printer_id, index)
+    thumbnail = detector.get_reference_thumbnail(printer_id, index, size)
 
     if thumbnail is None:
         raise HTTPException(404, "Reference not found")

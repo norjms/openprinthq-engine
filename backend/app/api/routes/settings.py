@@ -194,6 +194,7 @@ _BOOL_SETTING_KEYS = frozenset(
         "ftp_retry_enabled",
         "mqtt_enabled",
         "mqtt_use_tls",
+        "mqtt_plate_clear_commands",
         "ha_enabled",
         "per_printer_mapping_expanded",
         "prometheus_enabled",
@@ -203,6 +204,9 @@ _BOOL_SETTING_KEYS = frozenset(
         "ambient_drying_enabled",
         "print_drying_enabled",
         "require_plate_clear",
+        "prusa_screen_clears_plate",
+        "queue_fewer_swaps",
+        "keep_file_for_next_copy",
         "queue_shortest_first",
         # default_bed_levelling / default_flow_cali / default_nozzle_offset_cali
         # are tri-state strings (off/on/auto) — parsed via the raw-string else
@@ -240,11 +244,19 @@ _FLOAT_SETTING_KEYS = frozenset(
 # String settings limited to a fixed set of values, which a stored "None"
 # would break when the settings response is built.
 _ENUM_SETTING_KEYS = frozenset(
-    {"energy_price_source", "obico_sensitivity", "obico_action", "octoeverywhere_confidence", "octoeverywhere_action"}
+    {
+        "energy_price_source",
+        "finish_photo_moment",
+        "obico_sensitivity",
+        "obico_action",
+        "octoeverywhere_confidence",
+        "octoeverywhere_action",
+    }
 )
 
 _INT_SETTING_KEYS = frozenset(
     {
+        "finish_photo_delay_seconds",
         "ams_humidity_good",
         "ams_humidity_fair",
         "ams_history_retention_days",
@@ -478,13 +490,14 @@ async def update_settings(
         "mqtt_password",
         "mqtt_topic_prefix",
         "mqtt_use_tls",
+        "mqtt_plate_clear_commands",
     }
     mqtt_updated = bool(mqtt_keys & set(update_data.keys()))
 
     # The page saves every field it shows on each change, so compare against
     # what is stored: only a real change of price source is worth a read.
     price_source_changed = False
-    for key in ("energy_price_source", "energy_price_ha_entity"):
+    for key in ("energy_price_source", "energy_price_ha_entity", "energy_price_times"):
         if key in update_data and str(update_data[key]) != (await get_setting(db, key) or ""):
             price_source_changed = True
 
@@ -536,6 +549,7 @@ async def update_settings(
                 "mqtt_password": await get_setting(db, "mqtt_password") or "",
                 "mqtt_topic_prefix": await get_setting(db, "mqtt_topic_prefix") or "bambuddy",
                 "mqtt_use_tls": (await get_setting(db, "mqtt_use_tls") or "false") == "true",
+                "mqtt_plate_clear_commands": (await get_setting(db, "mqtt_plate_clear_commands") or "false") == "true",
             }
             await mqtt_relay.configure(mqtt_settings)
         except Exception:

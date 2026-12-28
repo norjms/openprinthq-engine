@@ -20,6 +20,7 @@ from backend.app.services.discovery import (
     moonraker_scanner,
     subnet_scanner,
 )
+from backend.app.services.network_scan import other_scanner
 from backend.app.services.network_utils import get_network_interfaces
 
 logger = logging.getLogger(__name__)
@@ -256,3 +257,54 @@ async def get_klipper_discovered_printers(
 ):
     """List Klipper/Moonraker printers found by the most recent scan."""
     return [DiscoveredPrinterResponse(**p.to_dict()) for p in moonraker_scanner.discovered_printers]
+
+
+# --- Every other kind -------------------------------------------------------
+# PrusaLink, OctoPrint, Duet, Snapmaker's own API and FlashForge, by the checks
+# Add printer makes on one address.
+
+
+class OtherDiscoveredPrinterResponse(DiscoveredPrinterResponse):
+    connection_type: str
+    port: int
+
+
+def _others_status() -> SubnetScanStatus:
+    scanned, total = other_scanner.progress
+    return SubnetScanStatus(running=other_scanner.is_running, scanned=scanned, total=total)
+
+
+@router.post("/others/scan", response_model=SubnetScanStatus)
+async def start_others_scan(
+    request: SubnetScanRequest,
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.DISCOVERY_SCAN),
+):
+    """Start a subnet scan for printers that are neither Bambu Lab's nor Klipper's."""
+    spawn_background_task(
+        other_scanner.scan_subnet(request.subnet, request.timeout), name=f"others-scan-{request.subnet}"
+    )
+    return _others_status()
+
+
+@router.get("/others/scan/status", response_model=SubnetScanStatus)
+async def get_others_scan_status(
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.DISCOVERY_SCAN),
+):
+    """How far the scan for other printers is."""
+    return _others_status()
+
+
+@router.get("/others/printers", response_model=list[OtherDiscoveredPrinterResponse])
+async def get_others_discovered_printers(
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.DISCOVERY_SCAN),
+):
+    """The printers the last scan for other kinds found, each with how to connect to it."""
+    return [
+        OtherDiscoveredPrinterResponse(
+            **p.to_dict(),
+            connection_type=other_scanner.kinds[p.ip_address][0],
+            port=other_scanner.kinds[p.ip_address][1],
+        )
+        for p in other_scanner.discovered_printers
+        if p.ip_address in other_scanner.kinds
+    ]

@@ -971,6 +971,9 @@ class PrinterManager:
                 on_layer_change=on_layer_change,
                 on_bed_temp_update=on_bed_temp_update,
             )
+            from backend.app.services import plate_ready
+
+            client.on_plate_ready = lambda: self._schedule_async(plate_ready.from_screen(printer_id))
             client.connect(loop=self._loop or asyncio.get_event_loop())
         elif transport == TRANSPORT_DUET:
             # Duet / RepRapFirmware (DWC). moonraker_port/moonraker_api_key are

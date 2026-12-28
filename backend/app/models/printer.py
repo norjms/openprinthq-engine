@@ -42,6 +42,8 @@ class Printer(Base):
     # The farm dispatcher only sends a file sliced for another plate type elsewhere
     # when this is set; NULL means "unknown, don't check".
     installed_plate: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    # Free text for the people at the printers: spare parts, quirks, what is fitted.
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Out of service: the printer stays connected and visible, but the farm dispatcher
     # gives it no new work. Jobs pinned to it wait; model and group jobs go to other
     # printers. Different from is_active, which disconnects the printer altogether.
@@ -104,6 +106,10 @@ class Printer(Base):
     plate_detection_roi_y: Mapped[float | None] = mapped_column(Float, nullable=True)  # Y start %
     plate_detection_roi_w: Mapped[float | None] = mapped_column(Float, nullable=True)  # Width %
     plate_detection_roi_h: Mapped[float | None] = mapped_column(Float, nullable=True)  # Height %
+    # Parts of the picture the check doesn't look at: [{x, y, w, h, camera}], fractions of the picture (OPHQ-103)
+    plate_check_ignore: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Look through the camera inside the printer too when an external one is the main one (OPHQ-117)
+    plate_check_both_cameras: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # Queue: True after a print finishes/fails, until user acknowledges the plate is cleared.
     # Persisted so the gate survives crashes and power cycles (issue #961).
     awaiting_plate_clear: Mapped[bool] = mapped_column(Boolean, default=False)

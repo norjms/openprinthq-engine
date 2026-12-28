@@ -15,11 +15,12 @@ _CLAUSES = (
     ("service", re.compile(r"Out of service:")),
     ("offline", re.compile(r"Offline")),
     ("busy", re.compile(r"Busy:")),
+    ("hours", re.compile(r"No new jobs ")),
 )
 
 
 def waiting_on(item) -> str | None:
-    """filament | hardware | service | offline | busy | other; None for a job that waits for nothing."""
+    """filament | hardware | service | offline | busy | hours | other; None for a job that waits for nothing."""
     if item.status != "pending":
         return None
     if getattr(item, "filament_unmatched", None) or item.filament_short:

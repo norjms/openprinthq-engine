@@ -1822,8 +1822,14 @@
      },
      "energy_price_source": {
       "default": "fixed",
-      "description": "Where the electricity price comes from: 'fixed' uses energy_cost_per_kwh, 'homeassistant' reads energy_price_ha_entity hourly and at print start and end (#1251)",
+      "description": "Where the electricity price comes from: 'fixed' uses energy_cost_per_kwh, 'homeassistant' reads energy_price_ha_entity hourly and at print start and end (#1251), 'times' uses energy_price_times, and energy_cost_per_kwh outside those",
       "title": "Energy Price Source",
+      "type": "string"
+     },
+     "energy_price_times": {
+      "default": "",
+      "description": "Prices by time of day, as JSON: {\"tz\": \"America/Chicago\", \"slots\": [{\"from\": \"23:00\", \"to\": \"07:00\", \"price\": 0.12}]}. Used when energy_price_source is 'times'.",
+      "title": "Energy Price Times",
       "type": "string"
      },
      "energy_tracking_mode": {
@@ -1856,6 +1862,25 @@
       "default": "UTC",
       "description": "IANA timezone for finance monthly budget reset calculation (e.g., Europe/Berlin)",
       "title": "Finance Budget Reset Timezone",
+      "type": "string"
+     },
+     "finish_photo_delay_seconds": {
+      "default": 10,
+      "description": "How long after the end the photo is taken, for finish_photo_moment 'after'",
+      "maximum": 60.0,
+      "minimum": 0.0,
+      "title": "Finish Photo Delay Seconds",
+      "type": "integer"
+     },
+     "finish_photo_moment": {
+      "default": "best",
+      "description": "When the finish photo is taken. best: the toolhead parked and the plate still up, or raised again. last_layer: the last picture taken while it printed. after: finish_photo_delay_seconds after the end, with the plate where the printer left it.",
+      "enum": [
+       "best",
+       "last_layer",
+       "after"
+      ],
+      "title": "Finish Photo Moment",
       "type": "string"
      },
      "finish_photo_restore_plate": {
@@ -1941,6 +1966,12 @@
       "default": false,
       "description": "Include beta/prerelease versions in update checks",
       "title": "Include Beta Updates",
+      "type": "boolean"
+     },
+     "keep_file_for_next_copy": {
+      "default": false,
+      "description": "Bambu printers: leave the file on the printer while the next job is another copy of it",
+      "title": "Keep File For Next Copy",
       "type": "boolean"
      },
      "language": {
@@ -2120,6 +2151,12 @@
       "description": "MQTT password for authentication (optional)",
       "title": "Mqtt Password",
       "type": "string"
+     },
+     "mqtt_plate_clear_commands": {
+      "default": false,
+      "description": "Let messages on {prefix}/printers/{serial}/plate_clear/set say that a plate is cleared. Anyone who may write to the broker can then start the next job",
+      "title": "Mqtt Plate Clear Commands",
+      "type": "boolean"
      },
      "mqtt_port": {
       "default": 1883,
@@ -2353,6 +2390,12 @@
       "title": "Prometheus Token",
       "type": "string"
      },
+     "prusa_screen_clears_plate": {
+      "default": false,
+      "description": "Prusa printers over PrusaLink: closing the finished print on the printer's screen counts as clearing the plate, so the next job may start",
+      "title": "Prusa Screen Clears Plate",
+      "type": "boolean"
+     },
      "queue_drying_block": {
       "default": false,
       "description": "Block queue until drying completes (when disabled, prints take priority over drying)",
@@ -2363,6 +2406,12 @@
       "default": false,
       "description": "Automatically dry AMS filament between queued prints",
       "title": "Queue Drying Enabled",
+      "type": "boolean"
+     },
+     "queue_fewer_swaps": {
+      "default": false,
+      "description": "Of jobs with the same priority, the one whose filaments are most like the last print's goes first",
+      "title": "Queue Fewer Swaps",
       "type": "boolean"
      },
      "queue_keep_bed_warm": {
@@ -2394,6 +2443,12 @@
       "minimum": 1.0,
       "title": "Queue Max Concurrent Uploads",
       "type": "integer"
+     },
+     "queue_no_new_jobs": {
+      "default": "",
+      "description": "Hours in which no job starts, as JSON: {\"on\": true, \"from\": \"22:00\", \"to\": \"07:00\", \"tz\": \"America/Chicago\"}. A job that would still print when they begin waits until they end; a print that runs is left alone.",
+      "title": "Queue No New Jobs",
+      "type": "string"
      },
      "queue_shortest_first": {
       "default": false,
@@ -3060,7 +3115,8 @@
        {
         "enum": [
          "fixed",
-         "homeassistant"
+         "homeassistant",
+         "times"
         ],
         "type": "string"
        },
@@ -3069,6 +3125,18 @@
        }
       ],
       "title": "Energy Price Source"
+     },
+     "energy_price_times": {
+      "anyOf": [
+       {
+        "maxLength": 4000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Energy Price Times"
      },
      "energy_tracking_mode": {
       "anyOf": [
@@ -3126,6 +3194,35 @@
        }
       ],
       "title": "Finance Budget Reset Timezone"
+     },
+     "finish_photo_delay_seconds": {
+      "anyOf": [
+       {
+        "maximum": 60.0,
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Finish Photo Delay Seconds"
+     },
+     "finish_photo_moment": {
+      "anyOf": [
+       {
+        "enum": [
+         "best",
+         "last_layer",
+         "after"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Finish Photo Moment"
      },
      "finish_photo_restore_plate": {
       "anyOf": [
@@ -3248,6 +3345,17 @@
        }
       ],
       "title": "Include Beta Updates"
+     },
+     "keep_file_for_next_copy": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Keep File For Next Copy"
      },
      "language": {
       "anyOf": [
@@ -3567,6 +3675,17 @@
        }
       ],
       "title": "Mqtt Password"
+     },
+     "mqtt_plate_clear_commands": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mqtt Plate Clear Commands"
      },
      "mqtt_port": {
       "anyOf": [
@@ -3964,6 +4083,17 @@
       ],
       "title": "Prometheus Token"
      },
+     "prusa_screen_clears_plate": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Prusa Screen Clears Plate"
+     },
      "queue_drying_block": {
       "anyOf": [
        {
@@ -3985,6 +4115,17 @@
        }
       ],
       "title": "Queue Drying Enabled"
+     },
+     "queue_fewer_swaps": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Queue Fewer Swaps"
      },
      "queue_keep_bed_warm": {
       "anyOf": [
@@ -4035,6 +4176,18 @@
        }
       ],
       "title": "Queue Max Concurrent Uploads"
+     },
+     "queue_no_new_jobs": {
+      "anyOf": [
+       {
+        "maxLength": 300,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Queue No New Jobs"
      },
      "queue_shortest_first": {
       "anyOf": [
@@ -9787,6 +9940,18 @@
    },
    "EjectionProfileIn": {
     "properties": {
+     "after_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After Url"
+     },
      "allowed_plates": {
       "anyOf": [
        {
@@ -9800,6 +9965,18 @@
        }
       ],
       "title": "Allowed Plates"
+     },
+     "before_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before Url"
      },
      "gcode": {
       "maxLength": 20000,
@@ -9862,6 +10039,18 @@
    },
    "EjectionProfileOut": {
     "properties": {
+     "after_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After Url"
+     },
      "allowed_plates": {
       "anyOf": [
        {
@@ -9875,6 +10064,18 @@
        }
       ],
       "title": "Allowed Plates"
+     },
+     "before_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before Url"
      },
      "created_at": {
       "anyOf": [
@@ -9966,6 +10167,18 @@
    },
    "EjectionProfilePatch": {
     "properties": {
+     "after_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After Url"
+     },
      "allowed_plates": {
       "anyOf": [
        {
@@ -9979,6 +10192,18 @@
        }
       ],
       "title": "Allowed Plates"
+     },
+     "before_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before Url"
      },
      "gcode": {
       "anyOf": [
@@ -16924,7 +17149,7 @@
      },
      "entity_id": {
       "maxLength": 255,
-      "pattern": "^(binary_sensor|sensor)\\.[a-z0-9_]+$",
+      "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
       "title": "Entity Id",
       "type": "string"
      },
@@ -17338,7 +17563,7 @@
       "anyOf": [
        {
         "maxLength": 255,
-        "pattern": "^(binary_sensor|sensor)\\.[a-z0-9_]+$",
+        "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
         "type": "string"
        },
        {
@@ -19503,6 +19728,31 @@
      "spoolman_url"
     ],
     "title": "MigrationRequest",
+    "type": "object"
+   },
+   "MqttTopicReading": {
+    "description": "What a topic says now, to choose a value from.",
+    "properties": {
+     "fields": {
+      "default": [],
+      "items": {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      "title": "Fields",
+      "type": "array"
+     },
+     "received": {
+      "title": "Received",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "received"
+    ],
+    "title": "MqttTopicReading",
     "type": "object"
    },
    "NextPause": {
@@ -22116,6 +22366,72 @@
     "title": "OrcaProfileMeta",
     "type": "object"
    },
+   "OtherDiscoveredPrinterResponse": {
+    "properties": {
+     "connection_type": {
+      "title": "Connection Type",
+      "type": "string"
+     },
+     "discovered_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Discovered At"
+     },
+     "ip_address": {
+      "title": "Ip Address",
+      "type": "string"
+     },
+     "mac": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mac"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Model"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "port": {
+      "title": "Port",
+      "type": "integer"
+     },
+     "serial": {
+      "title": "Serial",
+      "type": "string"
+     }
+    },
+    "required": [
+     "serial",
+     "name",
+     "ip_address",
+     "connection_type",
+     "port"
+    ],
+    "title": "OtherDiscoveredPrinterResponse",
+    "type": "object"
+   },
    "OutOfServiceEntry": {
     "properties": {
      "model": {
@@ -22873,6 +23189,55 @@
      "h"
     ],
     "title": "PlateDetectionROI",
+    "type": "object"
+   },
+   "PlateIgnoreZone": {
+    "description": "A part of the camera's picture the plate check doesn't look at, as fractions of the picture.",
+    "properties": {
+     "camera": {
+      "anyOf": [
+       {
+        "const": "built_in",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Camera"
+     },
+     "h": {
+      "exclusiveMinimum": 0.0,
+      "maximum": 1.0,
+      "title": "H",
+      "type": "number"
+     },
+     "w": {
+      "exclusiveMinimum": 0.0,
+      "maximum": 1.0,
+      "title": "W",
+      "type": "number"
+     },
+     "x": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "X",
+      "type": "number"
+     },
+     "y": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Y",
+      "type": "number"
+     }
+    },
+    "required": [
+     "x",
+     "y",
+     "w",
+     "h"
+    ],
+    "title": "PlateIgnoreZone",
     "type": "object"
    },
    "PlatformStatus": {
@@ -24830,6 +25195,21 @@
       "title": "Skip Filament Check",
       "type": "boolean"
      },
+     "skip_objects": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "maxItems": 1000,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Skip Objects"
+     },
      "target_group_id": {
       "anyOf": [
        {
@@ -25491,6 +25871,20 @@
       "title": "Skip Filament Check",
       "type": "boolean"
      },
+     "skip_objects": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Skip Objects"
+     },
      "sliced_for_model": {
       "anyOf": [
        {
@@ -25988,6 +26382,21 @@
       ],
       "title": "Skip Filament Check"
      },
+     "skip_objects": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "maxItems": 1000,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Skip Objects"
+     },
      "target_group_id": {
       "anyOf": [
        {
@@ -26295,6 +26704,18 @@
       "minLength": 1,
       "title": "Name",
       "type": "string"
+     },
+     "notes": {
+      "anyOf": [
+       {
+        "maxLength": 2000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
      },
      "serial_number": {
       "anyOf": [
@@ -26742,7 +27163,7 @@
      },
      "entity_id": {
       "maxLength": 255,
-      "pattern": "^(binary_sensor|sensor)\\.[a-z0-9_]+$",
+      "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
       "title": "Entity Id",
       "type": "string"
      },
@@ -27139,7 +27560,7 @@
       "anyOf": [
        {
         "maxLength": 255,
-        "pattern": "^(binary_sensor|sensor)\\.[a-z0-9_]+$",
+        "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
         "type": "string"
        },
        {
@@ -27882,6 +28303,18 @@
       "title": "Name",
       "type": "string"
      },
+     "notes": {
+      "anyOf": [
+       {
+        "maxLength": 2000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
+     },
      "nozzle_count": {
       "default": 1,
       "title": "Nozzle Count",
@@ -27914,6 +28347,25 @@
        }
       ],
       "title": "Out Of Service Since"
+     },
+     "plate_check_both_cameras": {
+      "default": false,
+      "title": "Plate Check Both Cameras",
+      "type": "boolean"
+     },
+     "plate_check_ignore": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/PlateIgnoreZone"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plate Check Ignore"
      },
      "plate_detection_enabled": {
       "default": false,
@@ -29020,6 +29472,18 @@
       ],
       "title": "Name"
      },
+     "notes": {
+      "anyOf": [
+       {
+        "maxLength": 2000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
+     },
      "out_of_service": {
       "anyOf": [
        {
@@ -29042,6 +29506,32 @@
        }
       ],
       "title": "Out Of Service Reason"
+     },
+     "plate_check_both_cameras": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plate Check Both Cameras"
+     },
+     "plate_check_ignore": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/PlateIgnoreZone"
+        },
+        "maxItems": 12,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plate Check Ignore"
      },
      "plate_detection_enabled": {
       "anyOf": [
@@ -31179,6 +31669,171 @@
     "title": "ScheduledDryingResponse",
     "type": "object"
    },
+   "SensorOverviewRow": {
+    "description": "One sensor with its reading and what it belongs to: a printer or a storage location.",
+    "properties": {
+     "alert_above": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Alert Above"
+     },
+     "alert_below": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Alert Below"
+     },
+     "alert_state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Alert State"
+     },
+     "alerting": {
+      "default": false,
+      "title": "Alerting",
+      "type": "boolean"
+     },
+     "block_print": {
+      "default": false,
+      "title": "Block Print",
+      "type": "boolean"
+     },
+     "device_class": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Device Class"
+     },
+     "entity_id": {
+      "title": "Entity Id",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "kind": {
+      "title": "Kind",
+      "type": "string"
+     },
+     "last_changed": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Changed"
+     },
+     "location_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Location Id"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "notify_on_alert": {
+      "default": false,
+      "title": "Notify On Alert",
+      "type": "boolean"
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Printer Id"
+     },
+     "reachable": {
+      "default": true,
+      "title": "Reachable",
+      "type": "boolean"
+     },
+     "shown": {
+      "default": true,
+      "title": "Shown",
+      "type": "boolean"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "State"
+     },
+     "unit": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Unit"
+     },
+     "value": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Value"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "entity_id",
+     "kind"
+    ],
+    "title": "SensorOverviewRow",
+    "type": "object"
+   },
    "SessionOut": {
     "properties": {
      "expires_at": {
@@ -32471,6 +33126,11 @@
       "title": "Controls Printer Power",
       "type": "boolean"
      },
+     "count_energy": {
+      "default": true,
+      "title": "Count Energy",
+      "type": "boolean"
+     },
      "enabled": {
       "default": true,
       "title": "Enabled",
@@ -33159,6 +33819,11 @@
       "title": "Controls Printer Power",
       "type": "boolean"
      },
+     "count_energy": {
+      "default": true,
+      "title": "Count Energy",
+      "type": "boolean"
+     },
      "created_at": {
       "format": "date-time",
       "title": "Created At",
@@ -33792,6 +34457,11 @@
      "controls_printer_power": {
       "default": true,
       "title": "Controls Printer Power",
+      "type": "boolean"
+     },
+     "count_energy": {
+      "default": true,
+      "title": "Count Energy",
       "type": "boolean"
      },
      "created_at": {
@@ -34542,6 +35212,17 @@
        }
       ],
       "title": "Controls Printer Power"
+     },
+     "count_energy": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Count Energy"
      },
      "enabled": {
       "anyOf": [
@@ -44970,6 +45651,68 @@
     ]
    }
   },
+  "/api/v1/archives/{archive_id}/objects": {
+   "get": {
+    "description": "The objects on the plate that was printed. ``skipped`` marks the ones left out of or given up in that print, so\nthey can be printed again on their own: queue the archive with ``skip_objects`` naming all the others.",
+    "operationId": "archives_get_archive_objects",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "archive_id",
+      "required": true,
+      "schema": {
+       "title": "Archive Id",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "plate_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Plate Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Archive Objects",
+    "tags": [
+     "archives"
+    ]
+   }
+  },
   "/api/v1/archives/{archive_id}/photos": {
    "post": {
     "description": "Upload a photo of the printed result.",
@@ -51356,6 +52099,131 @@
     ]
    }
   },
+  "/api/v1/discovery/others/printers": {
+   "get": {
+    "description": "The printers the last scan for other kinds found, each with how to connect to it.",
+    "operationId": "discovery_get_others_discovered_printers",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/OtherDiscoveredPrinterResponse"
+         },
+         "title": "Response Get Others Discovered Printers Api V1 Discovery Others Printers Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Others Discovered Printers",
+    "tags": [
+     "discovery"
+    ]
+   }
+  },
+  "/api/v1/discovery/others/scan": {
+   "post": {
+    "description": "Start a subnet scan for printers that are neither Bambu Lab's nor Klipper's.",
+    "operationId": "discovery_start_others_scan",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SubnetScanRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SubnetScanStatus"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Start Others Scan",
+    "tags": [
+     "discovery"
+    ]
+   }
+  },
+  "/api/v1/discovery/others/scan/status": {
+   "get": {
+    "description": "How far the scan for other printers is.",
+    "operationId": "discovery_get_others_scan_status",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SubnetScanStatus"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Others Scan Status",
+    "tags": [
+     "discovery"
+    ]
+   }
+  },
   "/api/v1/discovery/printers": {
    "get": {
     "description": "Get list of discovered printers (from both SSDP and subnet scan).",
@@ -55785,6 +56653,98 @@
      }
     ],
     "summary": "List Bindable Entities",
+    "tags": [
+     "ha-sensors"
+    ]
+   }
+  },
+  "/api/v1/ha-sensors/mqtt-topic": {
+   "get": {
+    "description": "Waits up to 5 seconds for a message on a topic, and lists the values in it.",
+    "operationId": "ha_sensors_read_mqtt_topic",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "topic",
+      "required": true,
+      "schema": {
+       "maxLength": 200,
+       "minLength": 1,
+       "pattern": "^[^+#\\x00]+$",
+       "title": "Topic",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MqttTopicReading"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Read Mqtt Topic",
+    "tags": [
+     "ha-sensors"
+    ]
+   }
+  },
+  "/api/v1/ha-sensors/overview": {
+   "get": {
+    "description": "Every sensor of the farm with what it reads now: the printers' and the storage locations'. From the pollers'\nmemory, so asking often costs Home Assistant nothing.",
+    "operationId": "ha_sensors_sensor_overview",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/SensorOverviewRow"
+         },
+         "title": "Response Sensor Overview Api V1 Ha Sensors Overview Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Sensor Overview",
     "tags": [
      "ha-sensors"
     ]
@@ -71168,7 +72128,7 @@
   },
   "/api/v1/printers/{printer_id}/camera/check-plate": {
    "get": {
-    "description": "Check if the build plate is empty using camera vision.\n\nUses calibration-based difference detection - compares current frame\nto a reference image of the empty plate.\n\nIMPORTANT: Chamber light must be ON for reliable detection.\n\nArgs:\n    printer_id: Printer ID\n    plate_type: Type of build plate (e.g., \"High Temp Plate\") for calibration lookup\n    use_external: If True, prefer external camera over built-in. When omitted\n        (None), defaults to the printer's external_camera_enabled setting \u2014\n        mirroring the runtime auto-check at print start (main.py). Without\n        this default the UI's manual check would always use the built-in\n        camera, mismatching the reference saved during calibration (#1359).\n    include_debug_image: If True, return URL to annotated debug image\n\nReturns:\n    Dict with detection results:\n    - is_empty: bool - Whether plate appears empty\n    - confidence: float - Confidence level (0.0 to 1.0)\n    - difference_percent: float - How different from calibration reference\n    - message: str - Human-readable result message\n    - needs_calibration: bool - True if calibration is required\n    - failure_reason: str | None - why the check could not run, None when it ran\n    - light_warning: bool - True if chamber light is off",
+    "description": "Check if the build plate is empty using camera vision.\n\nUses calibration-based difference detection - compares current frame\nto a reference image of the empty plate.\n\nThe chamber light is turned on for the picture and back off after it.\n\nArgs:\n    printer_id: Printer ID\n    plate_type: Type of build plate (e.g., \"High Temp Plate\") for calibration lookup\n    use_external: If True, prefer external camera over built-in. When omitted\n        (None), defaults to the printer's external_camera_enabled setting \u2014\n        mirroring the runtime auto-check at print start (main.py). Without\n        this default the UI's manual check would always use the built-in\n        camera, mismatching the reference saved during calibration (#1359).\n    include_debug_image: If True, return URL to annotated debug image\n\nReturns:\n    Dict with detection results:\n    - is_empty: bool - Whether plate appears empty\n    - confidence: float - Confidence level (0.0 to 1.0)\n    - difference_percent: float - How different from calibration reference\n    - message: str - Human-readable result message\n    - needs_calibration: bool - True if calibration is required\n    - failure_reason: str | None - why the check could not run, None when it ran\n    - light_warning: bool - True if chamber light is off",
     "operationId": "camera_check_plate_empty",
     "parameters": [
      {
@@ -71397,7 +72357,7 @@
   },
   "/api/v1/printers/{printer_id}/camera/plate-detection/calibrate": {
    "post": {
-    "description": "Calibrate plate detection by capturing a reference image of the empty plate.\n\nThe plate MUST be empty when calling this endpoint. The captured image\nwill be used as the reference for future detection comparisons.\n\nSupports up to 5 reference images per printer. When adding a 6th, the oldest\nis automatically removed.\n\nIMPORTANT: Chamber light should be ON for calibration.\n\nArgs:\n    printer_id: Printer ID\n    label: Optional label for this reference (e.g., \"High Temp Plate\", \"Wham Bam\")\n    use_external: If True, prefer external camera over built-in. When omitted\n        (None), defaults to the printer's external_camera_enabled setting so\n        calibration captures from the same source the runtime auto-check\n        uses at print start (#1359).\n\nReturns:\n    Dict with:\n    - success: bool - Whether calibration succeeded\n    - message: str - Status message\n    - index: int - The reference slot used (0-4)",
+    "description": "Calibrate plate detection by capturing a reference image of the empty plate.\n\nThe plate MUST be empty when calling this endpoint. The captured image\nwill be used as the reference for future detection comparisons.\n\nSupports up to 5 reference images per printer. When adding a 6th, the oldest\nis automatically removed.\n\nThe chamber light is turned on for the picture and back off after it.\n\nArgs:\n    printer_id: Printer ID\n    label: Optional label for this reference (e.g., \"High Temp Plate\", \"Wham Bam\")\n    use_external: If True, prefer external camera over built-in. When omitted\n        (None), defaults to the printer's external_camera_enabled setting so\n        calibration captures from the same source the runtime auto-check\n        uses at print start (#1359).\n    not_ready: The plate is *not* ready in this picture (a part, a purge line, no plate). A later check that\n        looks more like it than like the empty plate says \"not empty\". 5 of these are kept beside the others.\n\nReturns:\n    Dict with:\n    - success: bool - Whether calibration succeeded\n    - message: str - Status message\n    - index: int - The reference slot used (0-4)",
     "operationId": "camera_calibrate_plate_detection",
     "parameters": [
      {
@@ -71439,6 +72399,16 @@
         }
        ],
        "title": "Use External"
+      }
+     },
+     {
+      "in": "query",
+      "name": "not_ready",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "Not Ready",
+       "type": "boolean"
       }
      }
     ],
@@ -71656,6 +72626,18 @@
       "required": true,
       "schema": {
        "title": "Index",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "size",
+      "required": false,
+      "schema": {
+       "default": 150,
+       "maximum": 1280,
+       "minimum": 50,
+       "title": "Size",
        "type": "integer"
       }
      },
@@ -79714,6 +80696,52 @@
     ]
    }
   },
+  "/api/v1/queue/{item_id}/objects": {
+   "get": {
+    "description": "The objects on a job's plate, and which of them it leaves out.",
+    "operationId": "queue_queue_item_objects",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "item_id",
+      "required": true,
+      "schema": {
+       "title": "Item Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Queue Item Objects",
+    "tags": [
+     "queue"
+    ]
+   }
+  },
   "/api/v1/queue/{item_id}/preflight": {
    "get": {
     "description": "Which printers could take this item right now, and why each other one can't:\noffline, busy, plate not cleared, missing filament, hardware (nozzle size,\nhardened nozzle for abrasive filament, build plate) or a file sliced for an\nincompatible model. Uses the same checks as the dispatcher.",
@@ -86570,6 +87598,41 @@
      }
     ],
     "summary": "Get System Info",
+    "tags": [
+     "system"
+    ]
+   }
+  },
+  "/api/v1/system/live": {
+   "get": {
+    "description": "The machine's load now, cheap enough to ask every few seconds: processor, memory, disk and network.",
+    "operationId": "system_get_live_figures",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Live Figures",
     "tags": [
      "system"
     ]

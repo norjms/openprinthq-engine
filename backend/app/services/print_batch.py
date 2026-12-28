@@ -60,6 +60,7 @@ CLONED_SETTING_COLUMNS = (
     "ams_mapping",
     "filament_overrides",
     "plate_id",
+    "skip_objects",
     "print_time_seconds",
     "gcode_injection",
     "nozzle_mapping",

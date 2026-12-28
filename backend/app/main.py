@@ -5646,24 +5646,7 @@ async def on_print_start(printer_id: int, data: dict):
             # archive lookups below re-acquire a fresh connection on next execute.
             await db.commit()
             try:
-                from backend.app.services.plate_detection import check_plate_empty
-
-                # Build ROI tuple from printer settings if available
-                roi = None
-                if all(
-                    [
-                        printer.plate_detection_roi_x is not None,
-                        printer.plate_detection_roi_y is not None,
-                        printer.plate_detection_roi_w is not None,
-                        printer.plate_detection_roi_h is not None,
-                    ]
-                ):
-                    roi = (
-                        printer.plate_detection_roi_x,
-                        printer.plate_detection_roi_y,
-                        printer.plate_detection_roi_w,
-                        printer.plate_detection_roi_h,
-                    )
+                from backend.app.services.plate_detection import check_plate_empty, check_settings
 
                 # The light is held, not switched, so a live view opened
                 # meanwhile keeps it when the check lets go (SP-C11). Every
@@ -5673,18 +5656,7 @@ async def on_print_start(printer_id: int, data: dict):
                 check_failure: str | None = None
                 async with camera_light(printer, any_mode=True, settle=2.5):
                     logger.info("[PLATE CHECK] Running plate detection for printer %s", printer_id)
-                    plate_result = await check_plate_empty(
-                        printer_id=printer_id,
-                        ip_address=printer.ip_address,
-                        access_code=printer.access_code,
-                        model=printer.model,
-                        include_debug_image=False,
-                        external_camera_url=printer.external_camera_url,
-                        external_camera_type=printer.external_camera_type,
-                        use_external=printer.external_camera_enabled,
-                        roi=roi,
-                        external_camera_snapshot_url=printer.external_camera_snapshot_url,
-                    )
+                    plate_result = await check_plate_empty(**check_settings(printer))
 
                     # No reference to compare against is a check that did not
                     # run either: say so rather than call the plate empty.
@@ -9221,6 +9193,14 @@ async def on_finish_photo_moment(printer_id: int, data: dict):
                 logger.info("[FINISH-PHOTO-MOMENT] capture_finish_photo disabled — skipping pre-capture")
                 return
 
+            from backend.app.services.finish_photo_setting import finish_photo_moment
+
+            moment, _wait = await finish_photo_moment(db)
+            if moment != "best":
+                # The completion path takes it: from the in-print bank, or after the wait.
+                logger.info("[FINISH-PHOTO-MOMENT] the photo is set to %s: no pre-capture", moment)
+                return
+
             restore_setting = await get_setting(db, "finish_photo_restore_plate")
             restore_plate_enabled = restore_setting is None or restore_setting.lower() == "true"
 
@@ -9614,6 +9594,12 @@ async def _cleanup_sd_card_after_print(
                     fallback = f"/{subtask_name}{ext}"
                     if fallback not in candidate_paths:
                         candidate_paths.append(fallback)
+
+                from backend.app.services.upload_reuse import keep_after_print
+
+                async with async_session() as db:
+                    if await keep_after_print(db, printer_id, candidate_paths):
+                        return
 
                 # Three outcomes track across all candidates so the final log
                 # line reflects what actually happened. The A1 in #1721 always
@@ -10139,6 +10125,18 @@ async def _close_out_print(printer_id: int, data: dict):
                 archive = result.scalar_one_or_none()
                 if archive:
                     archive_id = archive.id
+
+    # What was left out or given up, so that it can be printed again on its own (OPHQ-93)
+    ended = printer_manager.get_client(printer_id)
+    left_out = list(getattr(ended.state, "skipped_objects", None) or []) if ended else []
+    if archive_id and left_out:
+        async with async_session() as db:
+            from backend.app.models.archive import PrintArchive
+
+            row = await db.get(PrintArchive, archive_id)
+            if row is not None:
+                row.extra_data = {**(row.extra_data or {}), "skipped_objects": left_out}
+                await db.commit()
 
     # Bounded: a printer whose FTP hangs on DELE took up to 3 candidates x 3
     # attempts x a 60 s timeout, about nine minutes, before the queue item was
@@ -11005,6 +11003,10 @@ async def _close_out_print(printer_id: int, data: dict):
                 if not archive_id:
                     return None
 
+                from backend.app.services.finish_photo_setting import finish_photo_moment
+
+                moment, photo_delay = await finish_photo_moment(db)
+
                 printer = (await db.execute(select(Printer).where(Printer.id == printer_id))).scalar_one_or_none()
                 archive = (
                     await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
@@ -11032,8 +11034,10 @@ async def _close_out_print(printer_id: int, data: dict):
             # print — #1721 removed Bambuddy's force-on at dispatch
             # because it caused per-layer nozzle parking on Smooth-mode
             # slicer profiles.
-            prefer_timelapse_source = bool(data.get("timelapse_was_active")) and not (
-                printer.external_camera_enabled and printer.external_camera_url
+            prefer_timelapse_source = (
+                moment == "best"
+                and bool(data.get("timelapse_was_active"))
+                and not (printer.external_camera_enabled and printer.external_camera_url)
             )
 
             timelapse_still_pending = False
@@ -11075,6 +11079,12 @@ async def _close_out_print(printer_id: int, data: dict):
                             printer_id,
                         )
                 cached_frame = _stage22_finish_frames.pop(printer_id, None)
+                if moment == "last_layer":
+                    # Rotated when it was banked, like the cached frame.
+                    cached_frame = _inprint_frame_bank.get(printer_id)
+                elif moment == "after":
+                    cached_frame = None
+                    await asyncio.sleep(photo_delay)
                 if cached_frame:
                     # Already rotated by the producer (#2708) — rotating again
                     # here would undo the fix on the banked-frame path, whose
@@ -11106,6 +11116,7 @@ async def _close_out_print(printer_id: int, data: dict):
             # would be a second pointless round trip.
             if (
                 not photo_filename
+                and moment == "best"
                 and data.get("timelapse_was_active")
                 and not print_dispatch_context.end_gcode_injected(printer_id)
             ):
@@ -11475,6 +11486,13 @@ async def _close_out_print(printer_id: int, data: dict):
         if data.get("timelapse_was_active")
         else _FINISH_PHOTO_PRODUCER_WAIT_SECONDS + 15
     )
+    try:
+        async with async_session() as db:
+            from backend.app.services.finish_photo_setting import finish_photo_moment
+
+            photo_wait_timeout += (await finish_photo_moment(db))[1]
+    except Exception as e:
+        logger.warning("[PHOTO-NOTIFY] the photo's wait could not be read: %s", e)
 
     async def _photo_then_notify():
         """Wait for photo capture, then send notification with photo URL."""
@@ -12878,6 +12896,17 @@ async def lifespan(app: FastAPI):
         # stops firing once the final layer begins.
         await _maybe_bank_inprint_frame(printer_id, layer_num)
 
+        # Objects this job leaves out: the firmware takes them from the second layer on (OPHQ-81).
+        if layer_num >= 2:
+            skipping = printer_manager.get_client(printer_id)
+            if skipping and skipping.state.state == "RUNNING" and skipping.state.mc_print_sub_stage in (None, 0):
+                from backend.app.services.plate_objects import tell_printer
+
+                try:
+                    await tell_printer(printer_id, skipping)
+                except Exception as e:
+                    logging.getLogger(__name__).warning("Leaving objects out failed on printer %s: %s", printer_id, e)
+
         # First layer complete notification (layer_num >= 2 means layer 1 is done).
         # Gate on actual printing state — Bambu firmware ticks layer_num during
         # the pre-print calibration sequence (homing / mesh-level / bed scan /
@@ -13099,6 +13128,7 @@ async def lifespan(app: FastAPI):
             "mqtt_password": await get_setting(db, "mqtt_password") or "",
             "mqtt_topic_prefix": await get_setting(db, "mqtt_topic_prefix") or "bambuddy",
             "mqtt_use_tls": (await get_setting(db, "mqtt_use_tls") or "false") == "true",
+            "mqtt_plate_clear_commands": (await get_setting(db, "mqtt_plate_clear_commands") or "false") == "true",
         }
         await mqtt_relay.configure(mqtt_settings)
 

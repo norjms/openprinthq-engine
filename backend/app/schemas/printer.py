@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_serializer, field_validator, model_validator
@@ -151,6 +152,7 @@ class PrinterBase(BaseModel):
     model: str | None = None  # Bambu model string, or KlipperProfile key for Klipper rows
     location: str | None = None  # Group/location name
     installed_plate: str | None = None  # Build plate fitted now; NULL = unknown
+    notes: str | None = Field(default=None, max_length=2000)  # For the people at the printers
     auto_archive: bool = True
     # Klipper/Moonraker connection detail (ignored for Bambu rows). The API key
     # is NOT here — it's a secret and must never be serialised in
@@ -250,6 +252,16 @@ class PrinterCreate(PrinterBase):
     _location = field_validator("location")(normalize_location_name)
 
 
+class PlateIgnoreZone(BaseModel):
+    """A part of the camera's picture the plate check doesn't look at, as fractions of the picture."""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
+    camera: Literal["built_in"] | None = None  # the camera inside a printer whose main camera is an external one
+
+
 class PlateDetectionROI(BaseModel):
     """Region of interest for plate detection (percentages 0.0-1.0)."""
 
@@ -271,6 +283,7 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     model: str | None = None
     location: str | None = None
     installed_plate: str | None = Field(default=None, max_length=60)
+    notes: str | None = Field(default=None, max_length=2000)
     _location = field_validator("location")(normalize_location_name)
     wled_config: WLEDConfig | None = None
     is_active: bool | None = None
@@ -305,6 +318,8 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     camera_light_auto: bool | None = None  # #1655
     plate_detection_enabled: bool | None = None
     plate_detection_roi: PlateDetectionROI | None = None
+    plate_check_ignore: list[PlateIgnoreZone] | None = Field(default=None, max_length=12)
+    plate_check_both_cameras: bool | None = None
     mac_address: str | None = None
     chamber_heater: bool | None = None
     show_filament_panel: bool | None = None
@@ -359,6 +374,8 @@ class PrinterResponse(PrinterBase):
     camera_light_auto: bool = False  # #1655
     plate_detection_enabled: bool = False
     plate_detection_roi: PlateDetectionROI | None = None
+    plate_check_ignore: list[PlateIgnoreZone] | None = None
+    plate_check_both_cameras: bool = False
     mac_address: str | None = None
     chamber_heater: bool = False
     show_filament_panel: bool = True

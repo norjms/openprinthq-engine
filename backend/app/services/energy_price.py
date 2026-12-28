@@ -1,6 +1,7 @@
 """The electricity price energy is costed at, and the cost of energy over time (#1251).
 
-The price is either the fixed ``energy_cost_per_kwh`` setting or, with
+The price is the fixed ``energy_cost_per_kwh`` setting, the price of the time
+of day (``"times"``, day_times.py) or, with
 ``energy_price_source = "homeassistant"``, a Home Assistant sensor. A sensor
 reading is written back into ``energy_cost_per_kwh``, so that setting always
 holds the last price known: the Settings page shows it, and it is what is used
@@ -19,13 +20,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.smart_plug_energy_snapshot import SmartPlugEnergySnapshot
+from backend.app.services.day_times import price_at
 from backend.app.utils.local_time import to_naive_utc
 
 logger = logging.getLogger(__name__)
@@ -34,6 +36,7 @@ DEFAULT_PRICE = 0.15
 _HA_TIMEOUT = 5.0
 PRICE_SOURCE_FIXED = "fixed"
 PRICE_SOURCE_HOMEASSISTANT = "homeassistant"
+PRICE_SOURCE_TIMES = "times"
 
 # A sensor's unit, after the currency, scaled to per kWh. Day-ahead market
 # sensors (Nord Pool, ENTSO-E) are often per MWh.
@@ -83,7 +86,12 @@ async def current_price(db: AsyncSession, *, remember: bool = False) -> float:
     from backend.app.api.routes.settings import get_homeassistant_settings, get_setting, set_setting
 
     fallback = await stored_price(db)
-    if (await get_setting(db, "energy_price_source") or PRICE_SOURCE_FIXED) != PRICE_SOURCE_HOMEASSISTANT:
+    source = await get_setting(db, "energy_price_source") or PRICE_SOURCE_FIXED
+    if source == PRICE_SOURCE_TIMES:
+        # Never written back: energy_cost_per_kwh is the price outside the times.
+        now_price = price_at(await get_setting(db, "energy_price_times"), datetime.now(timezone.utc))
+        return fallback if now_price is None else now_price
+    if source != PRICE_SOURCE_HOMEASSISTANT:
         return fallback
     entity_id = (await get_setting(db, "energy_price_ha_entity") or "").strip()
     if not entity_id:
@@ -267,7 +275,7 @@ async def snapshot_cost(
     dt_from = to_naive_utc(dt_from)
     dt_to = to_naive_utc(dt_to)
     result = SnapshotCost()
-    for plug_id in (await db.execute(select(SmartPlug.id))).scalars().all():
+    for plug_id in (await db.execute(select(SmartPlug.id).where(SmartPlug.count_energy.is_(True)))).scalars().all():
         end = await _snapshot_at_or_before(db, plug_id, dt_to)
         if end is None:
             continue
