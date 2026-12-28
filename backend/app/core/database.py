@@ -6263,7 +6263,9 @@ async def _run_migrations(conn):
     if is_sqlite():
         await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN plate_check_both_cameras BOOLEAN DEFAULT 0 NOT NULL")
     else:
-        await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN plate_check_both_cameras BOOLEAN DEFAULT FALSE NOT NULL")
+        await _safe_execute(
+            conn, "ALTER TABLE printers ADD COLUMN plate_check_both_cameras BOOLEAN DEFAULT FALSE NOT NULL"
+        )
     await _safe_execute(conn, "ALTER TABLE ejection_profiles ADD COLUMN before_url VARCHAR(500)")
     await _safe_execute(conn, "ALTER TABLE ejection_profiles ADD COLUMN after_url VARCHAR(500)")
 
