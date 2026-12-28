@@ -26,7 +26,9 @@ a new alarm is inserted, one still reported has ``last_seen`` refreshed (at most
 once a minute), and one no longer reported is cleared after a short grace, so a
 code that flaps on and off (Bambu chamber temperature warnings do) stays one
 row. An alarm dismissed during a print stays dismissed until that print ends,
-however often the printer drops it and reports it again. Nothing is cleared
+however often the printer drops it and reports it again. One somebody lets the
+printer clear by itself although it stops nothing (auto_clear.STANDING) is
+dismissed the moment it comes. Nothing is cleared
 while the printer is disconnected: no news is not good
 news. Rows are kept for ``RETENTION_DAYS`` after they clear.
 
@@ -247,6 +249,8 @@ _print_began: dict[int, datetime | None] = {}
 _paused_at: dict[int, float] = {}
 # printer_id -> {(source, code): when a dismissed alarm came back dismissed (monotonic)}, for _PAUSED_BY_S
 _held: dict[int, dict[tuple[str, str], float]] = {}
+# printer_id -> {(source, code): full code} of the open alarms auto_clear keeps off the list
+_filed: dict[int, dict[tuple[str, str], str]] = {}
 _last_prune = 0.0
 
 
@@ -264,14 +268,19 @@ async def _load(printer_id: int) -> dict[tuple[str, str], list]:
                 .order_by(PrinterAlarm.first_seen, PrinterAlarm.id)
             )
         ).scalars()
+        from backend.app.services import auto_clear
+
         now = _clock()
         out: dict[tuple[str, str], list] = {}
         extra: list[int] = []
+        filed = _filed[printer_id] = {}
         for r in rows:
             if (r.source, r.code) in out:
                 extra.append(r.id)
             else:
                 out[(r.source, r.code)] = [r.id, now, None, r.message]
+                if r.dismissed_by == auto_clear.BY and (r.source, r.full_code) in auto_clear.STANDING:
+                    filed[(r.source, r.code)] = r.full_code
         if extra:
             await db.execute(update(PrinterAlarm).where(PrinterAlarm.id.in_(extra)).values(cleared_at=_now()))
             await db.commit()
@@ -334,6 +343,35 @@ def _stops_print(printer_id: int, a: Alarm) -> bool:
     return paused is not None and (len(a.full_code or "") != 16 or _clock() - paused <= _PAUSED_BY_S)
 
 
+def filed_by_itself(printer_id: int) -> set[tuple[str, str]]:
+    """The (source, full code) pairs auto_clear keeps off this printer's list now."""
+    return {(source, full) for (source, _), full in _filed.get(printer_id, {}).items()}
+
+
+async def _file(printer_id: int, state, client, current: dict[tuple[str, str], Alarm]) -> set[tuple[str, str]]:
+    """Which current alarms auto_clear keeps off the list.
+
+    Codes that share a short code share a row, so another one that is up beside
+    a filed one takes its place in ``current`` and shows.
+    """
+    from backend.app.services import auto_clear
+
+    off = await auto_clear.hidden(printer_id, state, client)
+    if not off:
+        return set()
+    errors = getattr(state, "hms_errors", None) or []
+    rest = [e for e in errors if str(getattr(e, "full_code", "") or "").upper() not in off]
+    others = {a.key: a for a in _hms_alarms(SimpleNamespace(hms_errors=rest))}
+    out = set()
+    for k, a in current.items():
+        if a.full_code in off:
+            if k in others:
+                current[k] = others[k]
+            else:
+                out.add(k)
+    return out
+
+
 async def observe(printer_id: int, state, client=None) -> list[Alarm]:
     """Diff the printer's active alarms against the open rows. Returns new alarms."""
     loop = asyncio.get_running_loop()
@@ -345,7 +383,14 @@ async def observe(printer_id: int, state, client=None) -> list[Alarm]:
         return await _observe(printer_id, state, client)
 
 
+def _dismiss_row(row: PrinterAlarm, now: datetime, who: str) -> None:
+    row.dismissed_at = row.acknowledged_at = now
+    row.dismissed_by = row.acknowledged_by = who
+
+
 async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
+    from backend.app.services import auto_clear
+
     if client is None:
         from backend.app.services.printer_manager import printer_manager
 
@@ -370,6 +415,7 @@ async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
     if current:
         muted = await suppressed(printer_id)
         current = {k: a for k, a in current.items() if k not in muted}
+    off = await _file(printer_id, state, client, current) if current and source == "bambu" else set()
     if not current and not known:
         return []
 
@@ -391,13 +437,18 @@ async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
     held = _held.get(printer_id, {})
     for k in [k for k, since in held.items() if mono - since > _PAUSED_BY_S]:
         held.pop(k)
-    shown = [k for k in held if k in current and k in known] if printer_id in _paused_at else []
+    shown = [k for k in held if k in current and k in known and k not in off] if printer_id in _paused_at else []
+    # Kept off the list by auto_clear, and back on it when it may be why the print stopped or nobody wants that any more.
+    filed = _filed.setdefault(printer_id, {})
+    hide = [k for k in off if k in known and k not in filed]
+    back = [k for k in filed if k in current and k in known and k not in off]
 
-    if new or touch or gone or retext or shown:
+    if new or touch or gone or retext or shown or hide or back:
         now = _now()
         async with database.async_session() as db:
             rows = []
             reopened: list[Alarm] = []
+            newly_off = [current[k] for k in hide]
             for a in new:
                 row = await _recently_cleared(db, printer_id, a, now)
                 if row is not None:
@@ -408,6 +459,13 @@ async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
                     row.full_code = a.full_code
                     rows.append((a.key, row))
                     reopened.append(a)
+                    if a.key in off:
+                        if row.dismissed_at is None:
+                            _dismiss_row(row, now, auto_clear.BY)
+                            newly_off.append(a)
+                        continue
+                    if row.dismissed_by == auto_clear.BY and (a.source, a.full_code) in auto_clear.STANDING:
+                        row.dismissed_at = row.dismissed_by = row.acknowledged_at = row.acknowledged_by = None
                     if row.dismissed_at is not None and printer_id not in _paused_at:
                         _held.setdefault(printer_id, {})[a.key] = mono
                     continue
@@ -421,6 +479,9 @@ async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
                     first_seen=now,
                     last_seen=now,
                 )
+                if a.key in off:
+                    _dismiss_row(row, now, auto_clear.BY)
+                    newly_off.append(a)
                 db.add(row)
                 rows.append((a.key, row))
             if touch:
@@ -440,6 +501,18 @@ async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
                     .where(PrinterAlarm.id.in_([known[k][0] for k in shown]))
                     .values(dismissed_at=None, dismissed_by=None, acknowledged_at=None, acknowledged_by=None)
                 )
+            if hide:
+                await db.execute(
+                    update(PrinterAlarm)
+                    .where(PrinterAlarm.id.in_([known[k][0] for k in hide]), PrinterAlarm.dismissed_at.is_(None))
+                    .values(dismissed_at=now, dismissed_by=auto_clear.BY)
+                )
+            if back:
+                await db.execute(
+                    update(PrinterAlarm)
+                    .where(PrinterAlarm.id.in_([known[k][0] for k in back]), PrinterAlarm.dismissed_by == auto_clear.BY)
+                    .values(dismissed_at=None, dismissed_by=None, acknowledged_at=None, acknowledged_by=None)
+                )
             if gone:
                 await db.execute(
                     update(PrinterAlarm).where(PrinterAlarm.id.in_([known[k][0] for k in gone])).values(cleared_at=now)
@@ -447,7 +520,17 @@ async def _observe(printer_id: int, state, client=None) -> list[Alarm]:
             await db.commit()
             for key, row in rows:
                 known[key] = [row.id, mono, None, row.message]
-        new = [a for a in new if a not in reopened]
+        for k in back:
+            filed.pop(k, None)
+        for k in off:
+            filed[k] = current[k].full_code or k[1]
+        for k in gone:
+            filed.pop(k, None)
+        if newly_off:
+            await auto_clear.filed(printer_id, state, newly_off)
+        if back:
+            await auto_clear.shown(printer_id, state, [current[k] for k in back])
+        new = [a for a in new if a not in reopened and a.key not in off]
         for k in touch:
             known[k][1] = mono
         for k in retext:
@@ -738,7 +821,7 @@ async def unsuppress(suppression_id: int) -> AlarmSuppression | None:
 def forget(printer_id: int) -> None:
     """Drop a printer's cached open alarms (printer deleted or reconfigured)."""
     _open.pop(printer_id, None)
-    for kept in (_suppressed, _notes, _print_began, _paused_at, _held):
+    for kept in (_suppressed, _notes, _print_began, _paused_at, _held, _filed):
         kept.pop(printer_id, None)
 
 
@@ -751,5 +834,6 @@ def reset() -> None:
     _print_began.clear()
     _paused_at.clear()
     _held.clear()
+    _filed.clear()
     _locks.clear()
     _last_prune = 0.0

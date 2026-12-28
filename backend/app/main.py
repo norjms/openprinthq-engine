@@ -2724,7 +2724,7 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
                 )
 
                 # Codes someone suppressed for this printer in the alarm feed are not sent, nor one that is
-                # about to be cleared by itself (auto_clear sends it if the alert stays up).
+                # cleared by itself (auto_clear sends it if the alert stays up).
                 from backend.app.services import alarm_feed, auto_clear
 
                 try:
@@ -2752,6 +2752,7 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
                             or short_code in _HMS_NOTIFICATION_SUPPRESS
                             or ("bambu", short_code) in muted
                             or auto_clear.expects(printer_id, "bambu", short_code)
+                            or auto_clear.hides(printer_id, error.full_code)
                         ):
                             continue
 

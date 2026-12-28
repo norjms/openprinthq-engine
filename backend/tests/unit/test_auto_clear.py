@@ -352,6 +352,144 @@ class TestStandingAlerts:
         assert farm.client.sent == ["resume"]
 
 
+CUTTING_BASE = "0C00040000010014"  # Cutting Protection Base not detected: the same short code as the nozzle camera's
+
+
+class TestAlertsThatStopNothing:
+    """The nozzle camera alert: up from the first minute of every H2C print to its end, which prints on."""
+
+    @pytest.fixture
+    async def quiet(self, farm):
+        await ac.pick(10, "bambu", NOZZLE_CAMERA, True, "James")
+        return farm
+
+    async def rows(self, farm, code="0C00_0014") -> list[PrinterAlarm]:
+        async with farm.maker() as db:
+            q = select(PrinterAlarm).where(PrinterAlarm.code == code).order_by(PrinterAlarm.id)
+            return list((await db.execute(q)).scalars())
+
+    def test_what_is_offered_is_about_a_camera_and_has_a_text(self):
+        for (source, code), note in ac.STANDING.items():
+            assert source == "bambu" and len(code) == 16 and code[8:12] in ("0002", "0003") and note
+            assert "camera" in describe_fault(code).lower() and not ac._NEVER_WITH.search(describe_fault(code))
+        assert not set(ac.STANDING) & set(ac.OFFERED)
+
+    def test_by_model(self):
+        assert NOZZLE_CAMERA in ac.offered_on("bambu", "31B8") and NOZZLE_CAMERA not in ac.offered_on("bambu", "0398")
+
+    async def test_a_whole_print(self, quiet):
+        farm = quiet
+        await farm.to_the_pause()
+        assert ac.hides(10, NOZZLE_CAMERA) and not ac.hides(10, CAMERA)
+        await farm.look(after=5)
+        await farm.report("RUNNING", [*SILENT, DRYING, NOZZLE_CAMERA], after=9)
+        for _ in range(5):
+            await farm.report(after=300)
+        # The H2C drops it now and then, and it is the same alert again.
+        await farm.report(codes=[*SILENT], after=5)
+        await farm.report(codes=[*SILENT], after=40)
+        await farm.report(codes=[*SILENT, NOZZLE_CAMERA], after=400)
+        [row] = await self.rows(farm)
+        assert row.dismissed_by == ac.BY and row.acknowledged_at and row.cleared_at is None
+        assert farm.client.sent == ["resume"] and farm.told == []  # the one for the toolhead camera
+        assert [(e.code, e.result) for e in await events(farm)] == [
+            (NOZZLE_CAMERA, "cleared"),
+            ("0500_8092", "went_on"),
+        ]
+        # The next print: a new alert, off the list again.
+        await farm.report("FINISH", [], after=60)
+        await farm.report(after=40)
+        await farm.report("RUNNING", [NOZZLE_CAMERA], after=1000)
+        assert [r.dismissed_by for r in await self.rows(farm)] == [ac.BY, ac.BY]
+        assert [e.result for e in await events(farm)] == ["cleared", "went_on", "cleared"]
+
+    async def test_not_picked_it_shows(self, farm):
+        await farm.to_the_pause()
+        [row] = await self.rows(farm)
+        assert row.dismissed_at is None and not ac.hides(10, NOZZLE_CAMERA)
+
+    async def test_picked_while_it_is_up_and_turned_off_again(self, farm):
+        await farm.report("RUNNING", [NOZZLE_CAMERA])
+        await ac.pick(10, "bambu", NOZZLE_CAMERA, True, "James")
+        assert (await self.rows(farm))[0].dismissed_by == ac.BY
+        await ac.pick(10, "bambu", NOZZLE_CAMERA, False, "James")
+        assert (await self.rows(farm))[0].dismissed_at is None
+        assert farm.client.sent == [] and farm.told == []
+
+    async def test_somebody_cleared_it_first(self, farm):
+        await farm.report("RUNNING", [NOZZLE_CAMERA])
+        await af.dismiss([(await self.rows(farm))[0].id], "James")
+        await ac.pick(10, "bambu", NOZZLE_CAMERA, True, "James")
+        await ac.pick(10, "bambu", NOZZLE_CAMERA, False, "James")
+        assert (await self.rows(farm))[0].dismissed_by == "James"
+
+    async def test_another_alert_at_the_same_time_shows(self, quiet):
+        await quiet.report("RUNNING", [NOZZLE_CAMERA, DRYING, DOOR])
+        for code in ("0702_0001", "0300_0001"):
+            assert (await self.rows(quiet, code))[0].dismissed_at is None
+
+    async def test_an_alert_with_the_same_short_code_shows(self, quiet):
+        await quiet.report("RUNNING", [CUTTING_BASE])
+        assert not ac.hides(10, CUTTING_BASE)
+        await quiet.report("FINISH", [], after=5)
+        await quiet.report(after=40)
+        await quiet.report("RUNNING", [NOZZLE_CAMERA], after=1000)
+        await quiet.report(codes=[NOZZLE_CAMERA, CUTTING_BASE], after=60)  # beside it
+        row = (await self.rows(quiet))[-1]
+        assert row.dismissed_at is None and row.full_code == CUTTING_BASE and "Cutting" in row.message
+        await quiet.report(codes=[NOZZLE_CAMERA], after=60)
+        row = (await self.rows(quiet))[-1]
+        assert row.dismissed_by == ac.BY and row.full_code == NOZZLE_CAMERA
+        assert [e.result for e in await events(quiet)] == ["cleared"]
+
+    async def test_a_pause_nothing_else_explains_shows_it(self, quiet):
+        await quiet.report("RUNNING", [])
+        await quiet.report(codes=[NOZZLE_CAMERA], after=80)
+        await quiet.report("PAUSE", after=40)
+        assert (await self.rows(quiet))[0].dismissed_at is not None  # the reason can come a moment later
+        await quiet.report(after=11)
+        assert (await self.rows(quiet))[0].dismissed_at is None and not ac.hides(10, NOZZLE_CAMERA)
+        assert len(quiet.told) == 1 and quiet.client.sent == []
+        await quiet.report(after=60)
+        assert (await events(quiet))[-1].result == "left_alone" and len(await events(quiet)) == 2
+        await quiet.report("RUNNING", after=60)
+        assert (await self.rows(quiet))[0].dismissed_by == ac.BY and len(await events(quiet)) == 2
+
+    async def test_a_pause_with_a_reason_of_its_own_does_not(self, quiet):
+        await quiet.report("RUNNING", [NOZZLE_CAMERA])
+        await quiet.report("PAUSE", after=30)
+        await quiet.report(codes=[NOZZLE_CAMERA, RUNOUT], after=2)
+        await quiet.report(after=60)
+        await quiet.report(codes=[NOZZLE_CAMERA], after=5)  # its alert cleared from the list, the print still stands
+        await quiet.report(after=60)
+        assert (await self.rows(quiet))[0].dismissed_by == ac.BY and quiet.told == []
+
+    async def test_a_pause_somebody_pressed_or_long_after_does_not(self, quiet):
+        await quiet.report("RUNNING", [NOZZLE_CAMERA])
+        quiet.client.control_sent["pause"] = quiet.t + 30
+        await quiet.report("PAUSE", after=31)
+        await quiet.report(after=60)
+        assert (await self.rows(quiet))[0].dismissed_by == ac.BY
+        quiet.client.control_sent.clear()
+        await quiet.report("RUNNING", after=60)
+        await quiet.report("PAUSE", after=600)
+        await quiet.report(after=60)
+        assert (await self.rows(quiet))[0].dismissed_by == ac.BY and quiet.told == []
+
+    async def test_after_a_restart_of_the_engine(self, quiet):
+        await quiet.report("RUNNING", [NOZZLE_CAMERA])
+        af.reset()
+        ac.reset()
+        await quiet.report(after=60)
+        assert (await self.rows(quiet))[0].dismissed_by == ac.BY and ac.hides(10, NOZZLE_CAMERA)
+        assert len(await events(quiet)) == 1
+
+    async def test_it_does_not_change_how_the_toolhead_camera_is_judged(self, quiet):
+        await quiet.to_the_pause("0702200000020021")
+        await quiet.look(after=5)
+        assert quiet.client.sent == [] and (await events(quiet))[-1].why.startswith("Another alert came with it")
+
+
 class TestRoutes:
     @pytest.fixture
     async def h2c(self, async_client, printer_factory, test_engine, monkeypatch):
@@ -384,6 +522,33 @@ class TestRoutes:
         assert (await async_client.get("/api/v1/alarms")).json()[0]["clears_itself"] is True
         r = await async_client.put(url, json={"source": "bambu", "code": "0500_8092", "on": False})
         assert not any(c["on"] for c in r.json()["choices"])
+
+    async def test_one_that_stops_nothing(self, async_client, h2c, db_session):
+        for full in (NOZZLE_CAMERA, CUTTING_BASE):
+            db_session.add(
+                PrinterAlarm(
+                    printer_id=h2c.id,
+                    source="bambu",
+                    code="0C00_0014",
+                    severity="serious",
+                    message=full,
+                    full_code=full,
+                )
+            )
+        await db_session.commit()
+        url = f"/api/v1/printers/{h2c.id}/auto-clear"
+        top = (await async_client.get(url)).json()["choices"][0]
+        assert (top["code"], top["pauses"], top["seen"]) == (NOZZLE_CAMERA, False, 1)
+        assert top["message"].startswith("Nozzle Camera is malfunctioning")
+        alarms = {a["full_code"]: a for a in (await async_client.get("/api/v1/alarms")).json()}
+        assert alarms[NOZZLE_CAMERA]["clears_itself"] is False
+        assert alarms[NOZZLE_CAMERA]["auto_clear_code"] == NOZZLE_CAMERA
+        assert alarms[CUTTING_BASE]["clears_itself"] is None and alarms[CUTTING_BASE]["auto_clear_code"] is None
+        assert (
+            await async_client.put(url, json={"source": "bambu", "code": "0C00_0014", "on": True})
+        ).status_code == 422
+        r = await async_client.put(url, json={"source": "bambu", "code": NOZZLE_CAMERA, "on": True, "by": "James"})
+        assert [c["code"] for c in r.json()["choices"] if c["on"]] == [NOZZLE_CAMERA]
 
     async def test_refusals(self, async_client, h2c):
         url = f"/api/v1/printers/{h2c.id}/auto-clear"

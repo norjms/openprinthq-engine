@@ -24,6 +24,13 @@ A wrong resume can ruin a print or a printer, so all of this has to hold:
 It looks ``FIRST_LOOK_S`` after a pause and then every ``CHECK_EVERY_S``. Every
 pause it acted on, or left alone although the alert was picked, is one row in
 ``alarm_auto_clear_events``.
+
+``STANDING`` are alerts that stop nothing and stay up for the whole print: the
+H2C reports its nozzle camera about 80 seconds into every print, and prints on.
+A picked one is only taken off the list. The alarm feed files it as dismissed
+the moment it comes (``hidden()``), so it never shows and nobody is told; the
+printer is sent nothing, since it would report the alert again seconds later. It
+shows after all when the print stands still and nothing else says why.
 """
 
 from __future__ import annotations
@@ -33,7 +40,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, select, update
 
@@ -60,6 +67,11 @@ RETENTION_DAYS = 90
 # Who the alarm feed says dismissed an alert that was cleared this way.
 BY = "Cleared by itself"
 
+# A standing alert may be why a print stopped when it came this shortly before the pause.
+PAUSED_BY_S = 60.0
+# The printer's reason for a pause can come a report later than the pause (1.3 seconds on an H2C).
+REASON_WITHIN_S = 10.0
+
 _CAMERA = "The print goes on without the checks that camera makes."
 _PLATE = "Check that the plate is on and straight: this alert can also mean that it isn't."
 
@@ -81,6 +93,14 @@ OFFERED: dict[tuple[str, str], str] = {
     ("anycubic", "11401"): _CAMERA,
     ("anycubic", "11403"): _CAMERA,
 }
+
+# The same for alerts that don't stop a print. By the full code: 0C00_0014 is also a missing cutting base.
+STANDING: dict[tuple[str, str], str] = {
+    ("bambu", "0C00010000020014"): "It doesn't stop the print. OpenPrintHQ takes it off the list each time it comes, "
+    "and you see it only if the print stops and nothing else says why.",  # nozzle camera malfunctioning
+}
+# A model has the nozzle camera when Bambu's list has this for it (nozzle camera dirty).
+_NOZZLE_CAMERA = "0500_808F"
 
 KEPT_OUT: list[dict[str, str]] = [
     {"what": "Heat, fans and fire", "why": "going on could overheat the printer"},
@@ -158,6 +178,10 @@ class _Print:
     trying: bool = False
     # This pause is left to a person, whatever the printer reports later.
     left: bool = False
+    # The printer gave a reason for this pause (it can leave the list again while the print still stands).
+    explained: bool = False
+    # The standing alerts taken off the list in this print, so each is recorded once.
+    filed: set[str] = field(default_factory=set)
     seen: dict[str, _Seen] = field(default_factory=dict)
 
 
@@ -287,6 +311,77 @@ def decide(
     return Verdict(act=target)
 
 
+# ---------------------------------------------------------------- alerts that stop nothing
+
+
+def rule_key(source: str, code: str, full_code: str | None) -> tuple[str, str] | None:
+    """What an alert of the feed is picked by, or None when it can't be: its code, or the full one of a standing alert."""
+    full = (source, (full_code or "").upper())
+    return full if full in STANDING else (source, code) if (source, code) in OFFERED else None
+
+
+def _may_be_why(p: _Print | None, f: Fault, now: list[Fault], mono: float, person: str | None) -> bool:
+    """Whether a standing alert could be what the print stopped for: it came with the pause, the printer gives no
+    other reason, and nobody pressed Pause or Stop. Pure."""
+    if p is None or not p.paused or p.explained or person or any(x.stopped_for for x in now):
+        return False
+    if p.paused_at is None:
+        return True  # paused before the engine was there: nobody knows what came first
+    first = p.seen[f.id].first if f.id in p.seen else mono
+    return -PAUSED_BY_S < first - p.paused_at <= REASON_WITHIN_S < mono - p.paused_at
+
+
+async def hidden(printer_id: int, state, client) -> frozenset[str]:
+    """The full codes of the picked standing alerts the printer reports now and that nobody has to see."""
+    source = alarm_feed.source_of(client)
+    mine = {code for s, code in await picks(printer_id) if s == source and (s, code) in STANDING}
+    if not mine:
+        return frozenset()
+    now = faults(state, source)
+    up = [f for f in now if f.full in mine and not f.fatal]
+    if not up:
+        return frozenset()
+    p = _prints.get(printer_id)
+    if str(getattr(state, "state", "") or "").upper() != "PAUSE":
+        p = None
+    person = _person(printer_id, client, p)[0] if p is not None else None
+    mono = _clock()
+    return frozenset(f.full for f in up if not _may_be_why(p, f, now, mono, person))
+
+
+def hides(printer_id: int, full_code: str | None) -> bool:
+    """Whether this alert is off the list by itself, so its notification stays out too. The feed looked just before."""
+    return ("bambu", (full_code or "").upper()) in alarm_feed.filed_by_itself(printer_id)
+
+
+async def filed(printer_id: int, state, alarms: list[alarm_feed.Alarm]) -> None:
+    """The feed took these off the list by itself: one row for each in a print."""
+    p = _prints.get(printer_id)
+    for a in alarms:
+        code = a.full_code or a.code
+        if p is not None and code in p.filed:
+            continue
+        if p is not None:
+            p.filed.add(code)
+        logger.info("[AUTO-CLEAR] printer %s: %s stops nothing, off the list: %s", printer_id, code, a.message)
+        f = Fault(a.source, code, code, a.message, False, False)
+        await _record(printer_id, state, f, tries=0, result="cleared")
+
+
+async def shown(printer_id: int, state, alarms: list[alarm_feed.Alarm]) -> None:
+    """The feed put these back on the list. Says so, unless somebody turned them off here."""
+    mine = await picks(printer_id)
+    for a in alarms:
+        code = a.full_code or a.code
+        if (a.source, code) not in mine:
+            continue
+        why = "The print stands still, and the printer gives no other reason"
+        logger.info("[AUTO-CLEAR] printer %s: %s shows after all. %s", printer_id, code, why)
+        f = Fault(a.source, code, code, a.message, False, False)
+        await _record(printer_id, state, f, tries=0, result="left_alone", why=why)
+        await _notify(printer_id, a.message)
+
+
 # ---------------------------------------------------------------- following the print
 
 
@@ -323,8 +418,10 @@ async def observe(printer_id: int, state, client=None) -> None:
     first = p is None
     if p is None:
         p = _prints[printer_id] = _Print()
-    _track(p, faults(state, source), mono)
+    reported = faults(state, source)
+    _track(p, reported, mono)
     if now == "PAUSE":
+        p.explained = any(f.stopped_for for f in reported) or (p.paused and p.explained)
         if p.paused:
             return
         p.paused, p.paused_at = True, None if first else mono
@@ -337,6 +434,7 @@ async def observe(printer_id: int, state, client=None) -> None:
     p.paused, p.paused_at, p.trying = False, None, False
     if not went_on:
         p.tries, p.tried, p.tried_at = 0, None, None
+        p.filed.clear()
     if trying and tried is not None:
         await _save(event_id, result="went_on" if went_on else "ended")
         if went_on:
@@ -471,6 +569,10 @@ async def _leave(printer_id: int, p: _Print, state, v: Verdict) -> None:
     if f.source != "bambu" or f.key in await alarm_feed.suppressed(printer_id):
         return
     # Its notification was held back while this looked after it (expects()).
+    await _notify(printer_id, f.text or _says(f))
+
+
+async def _notify(printer_id: int, text: str) -> None:
     from backend.app.models.printer import Printer
     from backend.app.services.notification_service import notification_service
 
@@ -478,7 +580,7 @@ async def _leave(printer_id: int, p: _Print, state, v: Verdict) -> None:
         async with database.async_session() as db:
             printer = await db.get(Printer, printer_id)
             name = printer.name if printer else f"Printer {printer_id}"
-            await notification_service.on_printer_error(printer_id, name, "Printer alarm", db, f.text or _says(f))
+            await notification_service.on_printer_error(printer_id, name, "Printer alarm", db, text)
     except Exception as e:  # noqa: BLE001
         logger.warning("[AUTO-CLEAR] notification failed for printer %s: %s", printer_id, e)
 
@@ -580,7 +682,7 @@ async def picks(printer_id: int) -> frozenset[tuple[str, str]]:
 
 async def pick(printer_id: int, source: str, code: str, on: bool, who: str | None = None) -> None:
     """Clear this alert by itself on this printer from now on, or stop doing that. ValueError for one not offered."""
-    if on and (source, code) not in OFFERED:
+    if on and (source, code) not in OFFERED and (source, code) not in STANDING:
         raise ValueError("This alert always waits for somebody")
     async with database.async_session() as db:
         mine = (
@@ -612,11 +714,18 @@ async def pick(printer_id: int, source: str, code: str, on: bool, who: str | Non
         "on" if on else "off",
         who or "someone",
     )
+    if (source, code) in STANDING:
+        # One that is up now leaves the list, or comes back to it, at once.
+        from backend.app.services.printer_manager import printer_manager
+
+        state, client = printer_manager.get_status(printer_id), printer_manager.get_client(printer_id)
+        if state is not None and client is not None:
+            await alarm_feed.observe(printer_id, state, client)
 
 
 def offered_on(source: str, serial: str | None) -> list[str]:
     """The codes that can be picked for a printer: the ones its model can report."""
-    codes = [c for s, c in OFFERED if s == source]
+    codes = [c for s, c in (*OFFERED, *STANDING) if s == source]
     if source != "bambu":
         return codes
     model = (serial or "")[:3].upper()
@@ -631,24 +740,28 @@ def offered_on(source: str, serial: str | None) -> list[str]:
 
         return [] if model in hms_actions._actions else codes
     # The camera alert that stops the H2C is on Bambu's list for every model; it needs a toolhead camera.
-    return [c for c in codes if knows(c) or (c == "0500_8092" and knows("0500_8085"))]
+    also = {"0500_8092": "0500_8085", **{c: _NOZZLE_CAMERA for _, c in STANDING}}
+    return [c for c in codes if knows(c) or (c in also and knows(also[c]))]
 
 
 async def overview(db, printer_id: int, source: str, serial: str | None) -> dict:
     """What can be picked for a printer, what is, and what was done lately."""
     mine = await picks(printer_id)
-    seen = {
-        code: (int(n), last)
-        for code, n, last in (
-            await db.execute(
-                select(PrinterAlarm.code, func.count(), func.max(PrinterAlarm.first_seen))
-                .where(PrinterAlarm.printer_id == printer_id, PrinterAlarm.source == source)
-                .group_by(PrinterAlarm.code)
-            )
-        ).all()
-    }
+    notes = {**OFFERED, **STANDING}
+    seen: dict[str, tuple[int, datetime | None]] = {}
+    for code, full_code, n, last in (
+        await db.execute(
+            select(PrinterAlarm.code, PrinterAlarm.full_code, func.count(), func.max(PrinterAlarm.first_seen))
+            .where(PrinterAlarm.printer_id == printer_id, PrinterAlarm.source == source)
+            .group_by(PrinterAlarm.code, PrinterAlarm.full_code)
+        )
+    ).all():
+        key = rule_key(source, code, full_code)
+        if key is not None:
+            had = seen.get(key[1], (0, None))
+            seen[key[1]] = (had[0] + int(n), max(filter(None, (had[1], last)), default=None))
     codes = offered_on(source, serial)
-    codes += [c for s, c in OFFERED if s == source and c not in codes and (c in seen or (s, c) in mine)]
+    codes += [c for s, c in notes if s == source and c not in codes and (c in seen or (s, c) in mine)]
     choices = []
     for code in codes:
         full = code.replace("_", "")
@@ -659,20 +772,21 @@ async def overview(db, printer_id: int, source: str, serial: str | None) -> dict
                 "source": source,
                 "code": code,
                 "message": text or f"Printer error {code}",
-                "note": OFFERED[(source, code)],
+                "note": notes[(source, code)],
+                "pauses": (source, code) in OFFERED,
                 "on": (source, code) in mine,
                 "seen": n,
                 "last_seen": last,
             }
         )
-    order = {c: i for i, (_, c) in enumerate(OFFERED)}
+    order = {c: i for i, (_, c) in enumerate(notes)}
     choices.sort(key=lambda c: (not c["on"], -c["seen"], order[c["code"]]))
     rows = (
         await db.execute(
             select(AlarmAutoClearEvent)
             .where(AlarmAutoClearEvent.printer_id == printer_id)
             .order_by(AlarmAutoClearEvent.id.desc())
-            .limit(10)
+            .limit(20)
         )
     ).scalars()
     return {
