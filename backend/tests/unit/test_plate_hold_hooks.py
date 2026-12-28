@@ -37,7 +37,7 @@ async def _file(db, name, bed=None, sliced_for="H2D"):
     meta = {"sliced_for_model": sliced_for}
     if bed:
         meta["bed_type"] = bed
-    f = LibraryFile(filename=name, file_path=f"/tmp/{name}", file_type="3mf", file_size=10, file_metadata=meta)
+    f = LibraryFile(filename=name, file_path=f"/tmp/{name}", file_type="3mf", file_size=10, file_metadata=meta)  # nosec B108 -- a stored path, never opened
     db.add(f)
     await db.flush()
     return f

@@ -245,7 +245,7 @@ class TestRoutes:
         archive = PrintArchive(
             filename="a.3mf",
             print_name="A",
-            file_path="/tmp/a.3mf",
+            file_path="/tmp/a.3mf",  # nosec B108 -- a stored path, never opened
             file_size=1,
             content_hash="h-farm",
             status="completed",

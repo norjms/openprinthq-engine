@@ -24,7 +24,7 @@ WORKDIR /app
 ENV DEBIAN_FRONTEND=noninteractive
 # The system's own updates. A new date here is what brings newer ones in: the
 # release pipeline's scan for known vulnerabilities says when there is a reason.
-ARG OS_UPDATES=2026-12-23
+ARG OS_UPDATES=2026-12-28
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     curl \
     ffmpeg \
