@@ -766,7 +766,7 @@ def _filaments_of(item: PrintQueueItem) -> list[QueueFilament]:
     if path.suffix.lower() != ".3mf" or not path.exists():
         return []
     return [
-        QueueFilament(**{k: f.get(k) for k in ("slot_id", "type", "color", "used_g", "name")})
+        QueueFilament(slot_id=f["slot_id"], type=f["type"], color=f["color"], used_g=f["used_g"], name=f.get("name"))
         for f in extract_plate_metadata_from_3mf(path, item.plate_id).filament_usage
         if f["used_g"] > 0
     ]

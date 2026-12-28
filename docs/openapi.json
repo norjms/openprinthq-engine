@@ -24690,6 +24690,18 @@
       "title": "Max Retries",
       "type": "integer"
      },
+     "note": {
+      "anyOf": [
+       {
+        "maxLength": 1000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
+     },
      "nozzle_offset_cali": {
       "default": "auto",
       "enum": [
@@ -25188,6 +25200,14 @@
       ],
       "title": "Filament Used Grams"
      },
+     "filaments": {
+      "default": [],
+      "items": {
+       "$ref": "#/components/schemas/QueueFilament"
+      },
+      "title": "Filaments",
+      "type": "array"
+     },
      "flow_cali": {
       "default": "auto",
       "enum": [
@@ -25275,6 +25295,17 @@
       "default": 0,
       "title": "Max Retries",
       "type": "integer"
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
      },
      "nozzle_diameter": {
       "anyOf": [
@@ -25561,6 +25592,25 @@
       "title": "Vibration Cali",
       "type": "boolean"
      },
+     "waiting_on": {
+      "anyOf": [
+       {
+        "enum": [
+         "filament",
+         "hardware",
+         "service",
+         "offline",
+         "busy",
+         "other"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Waiting On"
+     },
      "waiting_reason": {
       "anyOf": [
        {
@@ -25772,6 +25822,18 @@
        }
       ],
       "title": "Max Retries"
+     },
+     "note": {
+      "anyOf": [
+       {
+        "maxLength": 1000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
      },
      "nozzle_mapping": {
       "anyOf": [
@@ -30391,6 +30453,46 @@
      "message"
     ],
     "title": "QueueAddResponse",
+    "type": "object"
+   },
+   "QueueFilament": {
+    "description": "One filament of the file a job prints, by the name it has in the slicer.",
+    "properties": {
+     "color": {
+      "default": "",
+      "title": "Color",
+      "type": "string"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "slot_id": {
+      "title": "Slot Id",
+      "type": "integer"
+     },
+     "type": {
+      "default": "",
+      "title": "Type",
+      "type": "string"
+     },
+     "used_g": {
+      "default": 0,
+      "title": "Used G",
+      "type": "number"
+     }
+    },
+    "required": [
+     "slot_id"
+    ],
+    "title": "QueueFilament",
     "type": "object"
    },
    "QueueItemMark": {
