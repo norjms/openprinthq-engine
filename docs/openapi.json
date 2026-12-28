@@ -1227,6 +1227,17 @@
       "title": "Active",
       "type": "boolean"
      },
+     "auto_clear_code": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Auto Clear Code"
+     },
      "cleared_at": {
       "anyOf": [
        {
@@ -5867,6 +5878,10 @@
       "title": "On",
       "type": "boolean"
      },
+     "pauses": {
+      "title": "Pauses",
+      "type": "boolean"
+     },
      "seen": {
       "title": "Seen",
       "type": "integer"
@@ -5881,6 +5896,7 @@
      "code",
      "message",
      "note",
+     "pauses",
      "on",
      "seen",
      "last_seen"
@@ -5924,7 +5940,8 @@
        "went_on",
        "gave_up",
        "left_alone",
-       "ended"
+       "ended",
+       "cleared"
       ],
       "title": "Result",
       "type": "string"
@@ -70838,7 +70855,7 @@
     ]
    },
    "put": {
-    "description": "Turn one of them on or off. When it pauses a print near its start, the engine tells the printer to go on.",
+    "description": "Turn one of them on or off. When it pauses a print near its start, the engine tells the printer to go on. One\nthat pauses nothing is taken off the list when it comes, and the printer is sent nothing.",
     "operationId": "alarms_set_auto_clear",
     "parameters": [
      {
