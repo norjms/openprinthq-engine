@@ -179,7 +179,8 @@ describe('EmbeddedCameraProvider', () => {
     // mounts anew while the cache holds a list under a minute old.
     function renderWithCache(cached: Array<{ id: number; name: string }>) {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
-      queryClient.setQueryData(['printers'], cached);
+      // Dated back: written in the same millisecond as the mount it would count as fetched now.
+      queryClient.setQueryData(['printers'], cached, { updatedAt: Date.now() - 30_000 });
       return rtlRender(
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>
