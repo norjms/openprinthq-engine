@@ -7,12 +7,14 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.api.routes._url_safety import assert_safe_lan_service_url
 from backend.app.core.auth import RequirePermissionIfAuthEnabled
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
@@ -25,6 +27,17 @@ from backend.app.services.printer_manager import printer_manager
 router = APIRouter(tags=["ejection"])
 
 
+def _step_url(v: str | None) -> str | None:
+    v = (v or "").strip()
+    if not v:
+        return None
+    assert_safe_lan_service_url(v, label="The address")
+    return v
+
+
+StepUrl = Annotated[str | None, Field(max_length=500), AfterValidator(_step_url)]
+
+
 class EjectionProfileIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     gcode: str = Field(..., min_length=1, max_length=20000)
@@ -34,6 +47,8 @@ class EjectionProfileIn(BaseModel):
     max_consecutive: int = Field(default=5, ge=0, le=1000)
     allowed_plates: list[str] | None = None
     verify_with_camera: bool = False
+    before_url: StepUrl = None
+    after_url: StepUrl = None
 
 
 class EjectionProfilePatch(IgnoresNullForRequiredColumns):
@@ -47,6 +62,8 @@ class EjectionProfilePatch(IgnoresNullForRequiredColumns):
     max_consecutive: int | None = Field(default=None, ge=0, le=1000)
     allowed_plates: list[str] | None = None
     verify_with_camera: bool | None = None
+    before_url: StepUrl = None
+    after_url: StepUrl = None
 
 
 class EjectionProfileOut(EjectionProfileIn):

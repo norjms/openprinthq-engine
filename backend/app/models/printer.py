@@ -106,6 +106,10 @@ class Printer(Base):
     plate_detection_roi_y: Mapped[float | None] = mapped_column(Float, nullable=True)  # Y start %
     plate_detection_roi_w: Mapped[float | None] = mapped_column(Float, nullable=True)  # Width %
     plate_detection_roi_h: Mapped[float | None] = mapped_column(Float, nullable=True)  # Height %
+    # Parts of the picture the check doesn't look at: [{x, y, w, h, camera}], fractions of the picture (OPHQ-103)
+    plate_check_ignore: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Look through the camera inside the printer too when an external one is the main one (OPHQ-117)
+    plate_check_both_cameras: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # Queue: True after a print finishes/fails, until user acknowledges the plate is cleared.
     # Persisted so the gate survives crashes and power cycles (issue #961).
     awaiting_plate_clear: Mapped[bool] = mapped_column(Boolean, default=False)

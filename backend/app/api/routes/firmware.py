@@ -23,6 +23,7 @@ from backend.app.core.printer_scope import PrinterScope, get_printer_scope
 from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
 from backend.app.models.user import User
+from backend.app.services import prusa_firmware
 from backend.app.services.firmware_check import get_firmware_service
 from backend.app.services.firmware_update import (
     FirmwareUploadStatus,
@@ -136,7 +137,9 @@ async def _firmware_info_for(printer, current_version, firmware_service) -> dict
         return await _moonraker_firmware(printer)
     if ct == "bambu":
         return await firmware_service.check_for_update(printer.model or "Unknown", current_version or "")
-    # PrusaLink / OctoPrint / Duet / etc.: no update feed wired yet — show the
+    if ct == "prusalink":
+        return await prusa_firmware.check(printer.model, current_version)
+    # OctoPrint / Duet / etc.: no update feed wired yet — show the
     # running version but don't claim an update is (un)available.
     return {
         "latest_version": None,
@@ -213,7 +216,7 @@ async def check_firmware_updates(
         if mqtt_client and mqtt_client.state:
             current_version = mqtt_client.state.firmware_version
 
-        # Check for update (transport-aware: Bambu wiki / Moonraker / none)
+        # Check for update (transport-aware: Bambu wiki / Moonraker / Prusa releases / none)
         model = printer.model or "Unknown"
         update_info = await _firmware_info_for(printer, current_version, firmware_service)
 

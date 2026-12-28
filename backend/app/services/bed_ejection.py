@@ -8,10 +8,11 @@ plate-clear gate so the queue can start the next job unattended:
    may have left a mess the macro would plough into), the printer's installed
    plate is one the profile allows, and the consecutive-eject limit is not hit;
 2. wait for the bed to cool to the profile's temperature (parts release cold);
-3. send the profile's G-code through the printer client;
-4. wait for the printer to report idle again;
-5. optionally confirm with the camera plate detector that the bed is empty;
-6. clear the gate and count the eject.
+3. call the address the profile names for before the eject, if any (a door, a conveyor), and go on when it says it worked;
+4. send the profile's G-code through the printer client;
+5. wait for the printer to report idle again;
+6. optionally confirm with the camera plate detector that the bed is empty, then call the address for after it;
+7. clear the gate and count the eject.
 
 Any failure, timeout or refusal leaves the gate raised, so the printer waits for
 a person exactly as it would without auto-eject. While an eject is running the
@@ -31,6 +32,8 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+import httpx
+
 from backend.app.core.database import async_session
 from backend.app.models.ejection_profile import EjectionProfile
 from backend.app.models.printer import Printer
@@ -41,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 IDLE_STATES = ("IDLE", "FINISH", "FAILED")
 POLL_S = 5.0
+CALL_TIMEOUT_S = 60.0  # a step before or after may move something: it answers when it is done
 
 # printer_id -> True while an eject runs. Set synchronously by start() so the
 # scheduler sees it before the completion callback returns.
@@ -112,35 +116,42 @@ async def _wait_until(pred, timeout_s: float, sleep=asyncio.sleep, clock=time.mo
 
 
 async def _verify_empty(printer) -> tuple[bool, str]:
-    from backend.app.services.plate_detection import check_plate_empty
+    from backend.app.services.camera_light import camera_light
+    from backend.app.services.plate_detection import check_plate_empty, check_settings
 
-    roi = None
-    if all(
-        getattr(printer, k, None) is not None
-        for k in ("plate_detection_roi_x", "plate_detection_roi_y", "plate_detection_roi_w", "plate_detection_roi_h")
-    ):
-        roi = (
-            printer.plate_detection_roi_x,
-            printer.plate_detection_roi_y,
-            printer.plate_detection_roi_w,
-            printer.plate_detection_roi_h,
-        )
-    res = await check_plate_empty(
-        printer_id=printer.id,
-        ip_address=printer.ip_address,
-        access_code=printer.access_code,
-        model=printer.model,
-        external_camera_url=printer.external_camera_url,
-        external_camera_type=printer.external_camera_type,
-        use_external=printer.external_camera_enabled,
-        roi=roi,
-        external_camera_snapshot_url=printer.external_camera_snapshot_url,
-    )
+    async with camera_light(printer, any_mode=True, settle=2.5):
+        res = await check_plate_empty(**check_settings(printer))
     if res.needs_calibration:
         return False, "camera check needs plate-detection calibration"
+    # A check that could not run says "empty" so that no print is held up; here it must not open the plate.
+    if res.failure_reason:
+        return False, f"the camera check could not run: {res.message}"
     if not res.is_empty:
         return False, f"camera still sees something on the bed ({res.difference_percent:.1f}% different)"
     return True, "camera confirms the bed is empty"
+
+
+async def _call(url: str | None, when: str, printer, profile) -> str | None:
+    """POST to the address a profile names, and answer what went wrong, or None. The body says which printer it is."""
+    if not url:
+        return None
+    from backend.app.api.routes._url_safety import assert_safe_lan_service_url
+
+    try:
+        assert_safe_lan_service_url(url, label="The eject step's address")
+        async with httpx.AsyncClient(timeout=CALL_TIMEOUT_S, follow_redirects=False) as http:
+            r = await http.post(
+                url,
+                json={
+                    "event": f"eject_{when}",
+                    "printer_id": printer.id,
+                    "printer": printer.name,
+                    "profile": profile.name,
+                },
+            )
+        return None if r.is_success else f"it answered {r.status_code}"
+    except (httpx.HTTPError, ValueError) as e:
+        return str(e) or type(e).__name__
 
 
 async def run_eject(printer_id: int, profile_id: int, *, sleep=asyncio.sleep, clock=time.monotonic) -> EjectResult:
@@ -168,6 +179,9 @@ async def run_eject(printer_id: int, profile_id: int, *, sleep=asyncio.sleep, cl
                 return _done(printer_id, False, "printer not connected")
             if not hasattr(client, "send_gcode"):
                 return _done(printer_id, False, "this printer type can't run G-code")
+            fault = await _call(profile.before_url, "before", printer, profile)
+            if fault:
+                return _done(printer_id, False, f"the step before the eject failed: {fault}")
             if not client.send_gcode(profile.gcode):
                 return _done(printer_id, False, "the printer refused the eject G-code")
             logger.info("[EJECT] printer %s: eject sequence sent (profile %s)", printer_id, profile.name)
@@ -180,6 +194,10 @@ async def run_eject(printer_id: int, profile_id: int, *, sleep=asyncio.sleep, cl
                 ok, why = await _verify_empty(printer)
                 if not ok:
                     return _done(printer_id, False, why)
+
+            fault = await _call(profile.after_url, "after", printer, profile)
+            if fault:
+                return _done(printer_id, False, f"the step after the eject failed: {fault}")
 
             printer.consecutive_ejects = (printer.consecutive_ejects or 0) + 1
             await db.commit()

@@ -167,6 +167,11 @@ async def _turn_off_later(printer_id: int) -> None:
         logger.warning("[CAMERA-LIGHT] Failed to turn chamber light off for printer %s: %s", printer_id, e)
 
 
+def is_lit_for_camera(printer_id: int) -> bool:
+    """Whether the light is on because a camera asked for it, which the printer may not have reported yet."""
+    return printer_id in _lit_at
+
+
 def hand_back(printer_id: int) -> None:
     """The user switched the light: it is theirs now, so never turn it off."""
     _lit_at.pop(printer_id, None)

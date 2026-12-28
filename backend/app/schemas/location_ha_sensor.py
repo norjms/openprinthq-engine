@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.schemas.printer_ha_sensor import HADisplayEntity  # noqa: F401
+from backend.app.services.sensor_source import ENTITY_PATTERN, check_kind
 
 
 class LocationHASensorBase(BaseModel):
@@ -17,7 +18,7 @@ class LocationHASensorBase(BaseModel):
     # Home Assistant ids — could send a longer one: SQLite stores it, but
     # PostgreSQL raises DataError, and the create/update routes only map
     # IntegrityError, so it would surface as a 500 instead of a 422.
-    entity_id: str = Field(..., max_length=255, pattern=r"^(binary_sensor|sensor)\.[a-z0-9_]+$")
+    entity_id: str = Field(..., max_length=255, pattern=ENTITY_PATTERN)
     kind: Literal["binary", "numeric"] = "binary"
     device_class: str | None = Field(default=None, max_length=32)
     unit: str | None = Field(default=None, max_length=16)
@@ -38,10 +39,7 @@ class LocationHASensorBase(BaseModel):
 
     @model_validator(mode="after")
     def validate_kind_matches_entity(self) -> "LocationHASensorBase":
-        domain = self.entity_id.split(".")[0]
-        expected = "binary" if domain == "binary_sensor" else "numeric"
-        if self.kind != expected:
-            raise ValueError(f"kind must be '{expected}' for a {domain} entity")
+        check_kind(self.entity_id, self.kind)
 
         # Alert fields are per-kind: a threshold on a battery sensor and an
         # on/off alert on a temperature reading are both configuration the
@@ -75,7 +73,7 @@ class LocationHASensorUpdate(IgnoresNullForRequiredColumns):
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
     # Same column-width bound as the base schema; PATCH reaches the same row.
-    entity_id: str | None = Field(default=None, max_length=255, pattern=r"^(binary_sensor|sensor)\.[a-z0-9_]+$")
+    entity_id: str | None = Field(default=None, max_length=255, pattern=ENTITY_PATTERN)
     kind: Literal["binary", "numeric"] | None = None
     device_class: str | None = Field(default=None, max_length=32)
     unit: str | None = Field(default=None, max_length=16)

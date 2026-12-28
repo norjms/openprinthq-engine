@@ -68,6 +68,8 @@ class OctoPrintClient:
         self._task: asyncio.Task | None = None
         self._stop = False
 
+        #: Called when someone closes a finished print on the printer itself (PrusaLink only).
+        self.on_plate_ready: Callable[[], None] | None = None
         self._prev_state: str | None = None
         self._prev_bed_temp: float | None = None
 
@@ -293,6 +295,26 @@ class PrusaLinkClient(OctoPrintClient):
 
     def home(self, axes: list[str] | None = None) -> bool:
         return self._unsupported("home")
+
+    async def _poll_once(self, client: httpx.AsyncClient) -> None:
+        before = self._link_state if self.state.connected else None
+        self._link_state = None  # a poll that fails says nothing: after a restart the printer is idle by itself
+        await super()._poll_once(client)
+        if not self.state.connected:  # the first poll, also after new firmware restarted the printer
+            await self._read_firmware_version(client)
+        # Buddy firmware stays in FINISHED or STOPPED until someone leaves that screen on the printer. Its "Set ready"
+        # is for Prusa Connect and never shows here (the firmware's StatusRenderer leaves it out).
+        if before in ("FINISHED", "STOPPED") and self._link_state in ("IDLE", "READY") and self.on_plate_ready:
+            self.on_plate_ready()
+
+    async def _read_firmware_version(self, client: httpx.AsyncClient) -> None:
+        try:
+            answer = await client.get(f"{self.base_url}/api/version")
+            told = answer.json().get("firmware") if answer.status_code == 200 else None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return  # a badge on a card is no reason to call the printer unreachable
+        if told:
+            self.state.firmware_version = str(told).split("+")[0]  # the rest is Prusa's build number
 
     def _finish_status(self, mapped: str) -> str:
         # PrusaLink says how a print ended: FINISHED after the last line,

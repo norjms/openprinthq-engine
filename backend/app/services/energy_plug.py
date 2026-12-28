@@ -83,7 +83,9 @@ async def energy_plug_candidates(db: AsyncSession, printer_id: int | None) -> li
         # one happened to answer. Callers are typed `int`, so this is a guard
         # against a future one rather than a live path.
         return []
-    result = await db.execute(select(SmartPlug).where(SmartPlug.printer_id == printer_id))
+    result = await db.execute(
+        select(SmartPlug).where(SmartPlug.printer_id == printer_id, SmartPlug.count_energy.is_(True))
+    )
     return sorted(result.scalars().all(), key=_rank)
 
 

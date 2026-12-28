@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
+from backend.app.services.sensor_source import ENTITY_PATTERN, check_kind
 
 
 class PrinterHASensorBase(BaseModel):
@@ -15,7 +16,7 @@ class PrinterHASensorBase(BaseModel):
     # unbounded, so a direct API caller could send a longer id: SQLite stores
     # it, PostgreSQL raises DataError, and it would surface as a 500 rather
     # than a 422. Same bound as the location sibling.
-    entity_id: str = Field(..., max_length=255, pattern=r"^(binary_sensor|sensor)\.[a-z0-9_]+$")
+    entity_id: str = Field(..., max_length=255, pattern=ENTITY_PATTERN)
     kind: Literal["binary", "numeric"] = "binary"
     device_class: str | None = Field(default=None, max_length=32)
     unit: str | None = Field(default=None, max_length=16)
@@ -31,10 +32,7 @@ class PrinterHASensorBase(BaseModel):
 
     @model_validator(mode="after")
     def validate_kind_matches_entity(self) -> "PrinterHASensorBase":
-        domain = self.entity_id.split(".")[0]
-        expected = "binary" if domain == "binary_sensor" else "numeric"
-        if self.kind != expected:
-            raise ValueError(f"kind must be '{expected}' for a {domain} entity")
+        check_kind(self.entity_id, self.kind)
 
         # Alert fields are per-kind: a threshold on a door contact and an
         # on/off alert on a thermometer are both configuration the poller
@@ -68,7 +66,7 @@ class PrinterHASensorUpdate(IgnoresNullForRequiredColumns):
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
     # Same column-width bound as the base schema; PATCH reaches the same row.
-    entity_id: str | None = Field(default=None, max_length=255, pattern=r"^(binary_sensor|sensor)\.[a-z0-9_]+$")
+    entity_id: str | None = Field(default=None, max_length=255, pattern=ENTITY_PATTERN)
     kind: Literal["binary", "numeric"] | None = None
     device_class: str | None = Field(default=None, max_length=32)
     unit: str | None = Field(default=None, max_length=16)

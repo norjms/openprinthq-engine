@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.models.location import Location
 from backend.app.models.location_ha_sensor import LAST_STATE_MAX_LENGTH, LocationHASensor
 from backend.app.models.settings import Settings
+from backend.app.services import sensor_source
 from backend.app.services.ha_sensor_manager import SensorReading, describe_state, evaluate, persistable_state
 from backend.app.services.homeassistant import homeassistant_service
 from backend.app.utils.local_time import utcnow_naive
@@ -114,14 +115,15 @@ class LocationHASensorManager:
                 self.forget(stale)
 
             if not sensors:
+                await self._read(db, [])
                 return
 
-            if not await self._configure(db):
+            states = await self._read(db, [s.entity_id for s in sensors])
+            if states is None:
                 for sensor in sensors:
                     self._readings[sensor.id] = SensorReading(None, None, False, False)
                 return
 
-            states = await homeassistant_service.fetch_states(sorted({s.entity_id for s in sensors}))
             await self._apply(db, sensors, states)
 
     async def refresh_one(self, db: AsyncSession, sensor: LocationHASensor):
@@ -134,11 +136,11 @@ class LocationHASensorManager:
         of this one saving a form.
         """
         self.forget(sensor.id)
-        if not await self._configure(db):
+        states = await self._read(db, [sensor.entity_id], wait=True)
+        if states is None:
             self._readings[sensor.id] = SensorReading(None, None, False, False)
             return
 
-        states = await homeassistant_service.fetch_states([sensor.entity_id])
         reading = evaluate(sensor, states.get(sensor.entity_id))
         self._readings[sensor.id] = reading
         if reading.reachable:
@@ -151,6 +153,13 @@ class LocationHASensorManager:
             sensor.last_changed = sensor.last_checked
         await db.commit()
         await db.refresh(sensor)
+
+    async def _read(
+        self, db: AsyncSession, entity_ids: list[str], *, wait: bool = False
+    ) -> dict[str, dict | None] | None:
+        return await sensor_source.read_states(
+            db, "locations", entity_ids, self._configure, homeassistant_service.fetch_states, wait=wait
+        )
 
     async def _configure(self, db: AsyncSession) -> bool:
         from backend.app.api.routes.settings import get_homeassistant_settings

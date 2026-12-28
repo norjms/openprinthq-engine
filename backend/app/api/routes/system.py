@@ -38,6 +38,70 @@ _storage_usage_cache_ts: float | None = None
 _storage_usage_lock = asyncio.Lock()
 
 
+# The network's counters at the last call, for a speed between two calls.
+_net_last: tuple[float, int, int] | None = None
+# What the sensors of common processors are called, best first.
+_CPU_SENSORS = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu-thermal", "soc_thermal", "acpitz")
+
+
+def cpu_temperature() -> float | None:
+    """The hottest processor sensor in Celsius. None on a machine that reports none, as most virtual machines do."""
+    read = getattr(psutil, "sensors_temperatures", None)
+    try:
+        found = read() if read else {}
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for name in _CPU_SENSORS:
+        values = [t.current for t in found.get(name, []) if t.current and 0 < t.current < 150]
+        if values:
+            return round(max(values), 1)
+    return None
+
+
+def network_speed(now: float | None = None) -> dict:
+    """Bytes a second in and out since the last call. In a container these are the container's own, not the
+    machine's: ``scope`` says which. The first call has no speed yet."""
+    global _net_last
+    now = time.monotonic() if now is None else now
+    counters = psutil.net_io_counters(nowrap=True)
+    speed: dict = {
+        "scope": "container" if Path("/.dockerenv").exists() else "machine",
+        "received_per_second": None,
+        "sent_per_second": None,
+    }
+    if counters is None:
+        return speed
+    if _net_last and (seconds := now - _net_last[0]) >= 1:
+        speed["received_per_second"] = max(0, round((counters.bytes_recv - _net_last[1]) / seconds))
+        speed["sent_per_second"] = max(0, round((counters.bytes_sent - _net_last[2]) / seconds))
+    if _net_last is None or now - _net_last[0] >= 1:
+        _net_last = (now, counters.bytes_recv, counters.bytes_sent)
+    return speed
+
+
+@router.get("/live")
+async def get_live_figures(_: User | None = RequirePermissionIfAuthEnabled(Permission.SYSTEM_READ)):
+    """The machine's load now, cheap enough to ask every few seconds: processor, memory, disk and network."""
+    disk, memory = psutil.disk_usage(str(settings.base_dir)), psutil.virtual_memory()
+    load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
+    return {
+        "cpu": {
+            "percent": await asyncio.to_thread(psutil.cpu_percent, 0.3),
+            "count": psutil.cpu_count(logical=True),
+            "load": round(load, 2) if load is not None else None,
+            "temperature_c": await asyncio.to_thread(cpu_temperature),
+        },
+        "memory": {"total_bytes": memory.total, "used_bytes": memory.used, "percent_used": memory.percent},
+        "disk": {
+            "total_bytes": disk.total,
+            "used_bytes": disk.used,
+            "free_bytes": disk.free,
+            "percent_used": disk.percent,
+        },
+        "network": network_speed(),
+    }
+
+
 def get_directory_size(path: Path) -> int:
     """Calculate total size of a directory in bytes."""
     total = 0

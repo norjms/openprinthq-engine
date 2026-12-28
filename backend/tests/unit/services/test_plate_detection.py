@@ -9,6 +9,17 @@ cv2_mock = MagicMock()
 np_mock = MagicMock()
 
 
+@pytest.fixture(autouse=True)
+def _module_as_it_was():
+    """These tests reload the module with a mocked OpenCV. Put the real one back, or what runs after them gets the mock."""
+    import backend.app.services.plate_detection as pd_module
+
+    before = dict(vars(pd_module))
+    yield
+    vars(pd_module).clear()
+    vars(pd_module).update(before)
+
+
 class TestPlateDetectionResult:
     """Tests for PlateDetectionResult class."""
 

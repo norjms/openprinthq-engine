@@ -87,11 +87,27 @@ class AppSettings(BaseModel):
         default="fixed",
         description=(
             "Where the electricity price comes from: 'fixed' uses energy_cost_per_kwh, "
-            "'homeassistant' reads energy_price_ha_entity hourly and at print start and end (#1251)"
+            "'homeassistant' reads energy_price_ha_entity hourly and at print start and end (#1251), "
+            "'times' uses energy_price_times, and energy_cost_per_kwh outside those"
         ),
     )
     energy_price_ha_entity: str = Field(
         default="", description="Home Assistant sensor holding the electricity price per kWh"
+    )
+    energy_price_times: str = Field(
+        default="",
+        description=(
+            'Prices by time of day, as JSON: {"tz": "America/Chicago", "slots": [{"from": "23:00", "to": "07:00", '
+            "\"price\": 0.12}]}. Used when energy_price_source is 'times'."
+        ),
+    )
+    queue_no_new_jobs: str = Field(
+        default="",
+        description=(
+            'Hours in which no job starts, as JSON: {"on": true, "from": "22:00", "to": "07:00", '
+            '"tz": "America/Chicago"}. A job that would still print when they begin waits until they end; '
+            "a print that runs is left alone."
+        ),
     )
 
     # Spoolman integration
@@ -283,6 +299,11 @@ class AppSettings(BaseModel):
     mqtt_password: str = Field(default="", description="MQTT password for authentication (optional)")
     mqtt_topic_prefix: str = Field(default="bambuddy", description="Topic prefix for all published messages")
     mqtt_use_tls: bool = Field(default=False, description="Use TLS/SSL encryption for MQTT connection")
+    mqtt_plate_clear_commands: bool = Field(
+        default=False,
+        description="Let messages on {prefix}/printers/{serial}/plate_clear/set say that a plate is cleared. "
+        "Anyone who may write to the broker can then start the next job",
+    )
 
     # External URL for notifications
     external_url: str = Field(
@@ -500,6 +521,19 @@ class AppSettings(BaseModel):
     require_plate_clear: bool = Field(
         default=False,
         description="Require per-printer plate-clear confirmation before starting queued prints on finished printers",
+    )
+    prusa_screen_clears_plate: bool = Field(
+        default=False,
+        description="Prusa printers over PrusaLink: closing the finished print on the printer's screen counts as "
+        "clearing the plate, so the next job may start",
+    )
+    queue_fewer_swaps: bool = Field(
+        default=False,
+        description="Of jobs with the same priority, the one whose filaments are most like the last print's goes first",
+    )
+    keep_file_for_next_copy: bool = Field(
+        default=False,
+        description="Bambu printers: leave the file on the printer while the next job is another copy of it",
     )
     queue_shortest_first: bool = Field(
         default=False,
@@ -779,8 +813,10 @@ class AppSettingsUpdate(BaseModel):
     currency: str | None = None
     energy_cost_per_kwh: float | None = None
     energy_tracking_mode: str | None = None
-    energy_price_source: Literal["fixed", "homeassistant"] | None = None
+    energy_price_source: Literal["fixed", "homeassistant", "times"] | None = None
     energy_price_ha_entity: str | None = Field(default=None, max_length=255)
+    energy_price_times: str | None = Field(default=None, max_length=4000)
+    queue_no_new_jobs: str | None = Field(default=None, max_length=300)
     spoolman_enabled: bool | None = None
     spoolman_url: str | None = None
     spoolman_sync_mode: str | None = None
@@ -837,6 +873,7 @@ class AppSettingsUpdate(BaseModel):
     mqtt_password: str | None = None
     mqtt_topic_prefix: str | None = None
     mqtt_use_tls: bool | None = None
+    mqtt_plate_clear_commands: bool | None = None
     external_url: str | None = None
     docker_compose_dir: str | None = None
     ha_enabled: bool | None = None
@@ -878,6 +915,9 @@ class AppSettingsUpdate(BaseModel):
     finance_budget_reset_timezone: str | None = None
     require_plate_clear: bool | None = None
     queue_shortest_first: bool | None = None
+    prusa_screen_clears_plate: bool | None = None
+    queue_fewer_swaps: bool | None = None
+    keep_file_for_next_copy: bool | None = None
     queue_max_concurrent_uploads: int | None = Field(default=None, ge=1, le=16)
     preheat_enabled: bool | None = None
     preheat_filament_targets: str | None = None
@@ -1133,6 +1173,20 @@ class AppSettingsUpdate(BaseModel):
         if v not in ("lowest", "low", "medium", "high", "highest"):
             raise ValueError("octoeverywhere_confidence must be 'lowest', 'low', 'medium', 'high', or 'highest'")
         return v
+
+    @field_validator("energy_price_times")
+    @classmethod
+    def _price_times(cls, v: str | None) -> str | None:
+        from backend.app.services.day_times import clean_price_times
+
+        return clean_price_times(v) if v else v
+
+    @field_validator("queue_no_new_jobs")
+    @classmethod
+    def _no_new_jobs(cls, v: str | None) -> str | None:
+        from backend.app.services.day_times import clean_no_new_jobs
+
+        return clean_no_new_jobs(v) if v else v
 
     @field_validator("obico_action", "octoeverywhere_action")
     @classmethod

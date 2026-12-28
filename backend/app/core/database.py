@@ -6249,6 +6249,26 @@ async def _run_migrations(conn):
     # Migration: a note on each printer.
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN notes TEXT")
 
+    # Migration: plugs left out of the energy figures (OPHQ-63).
+    if is_sqlite():
+        await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN count_energy BOOLEAN DEFAULT 1 NOT NULL")
+    else:
+        await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN count_energy BOOLEAN DEFAULT TRUE NOT NULL")
+
+    # Migration: objects a queued job leaves out.
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN skip_objects JSON")
+
+    # Migration: zones the plate check doesn't look at, both cameras, and calls before and after an eject.
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN plate_check_ignore JSON")
+    if is_sqlite():
+        await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN plate_check_both_cameras BOOLEAN DEFAULT 0 NOT NULL")
+    else:
+        await _safe_execute(
+            conn, "ALTER TABLE printers ADD COLUMN plate_check_both_cameras BOOLEAN DEFAULT FALSE NOT NULL"
+        )
+    await _safe_execute(conn, "ALTER TABLE ejection_profiles ADD COLUMN before_url VARCHAR(500)")
+    await _safe_execute(conn, "ALTER TABLE ejection_profiles ADD COLUMN after_url VARCHAR(500)")
+
     # Migration: server-side bed ejection. The ejection_profiles table itself is
     # made by create_all; existing printers get the three new columns (auto-eject
     # off, no profile, count 0). BOOLEAN default dialect-split as above.

@@ -1975,7 +1975,7 @@ async def _sum_live_plug_totals(db: AsyncSession) -> float:
     from backend.app.services.rest_smart_plug import rest_smart_plug_service
     from backend.app.services.tasmota import tasmota_service
 
-    plugs_result = await db.execute(select(SmartPlug))
+    plugs_result = await db.execute(select(SmartPlug).where(SmartPlug.count_energy.is_(True)))
     plugs = list(plugs_result.scalars().all())
 
     ha_settings = await get_homeassistant_settings(db)
@@ -2044,7 +2044,7 @@ async def _sum_snapshot_deltas(
     dt_from = to_naive_utc(dt_from)
     dt_to = to_naive_utc(dt_to)
 
-    plug_ids_result = await db.execute(select(SmartPlug.id))
+    plug_ids_result = await db.execute(select(SmartPlug.id).where(SmartPlug.count_energy.is_(True)))
     plug_ids = [row[0] for row in plug_ids_result.all()]
     if not plug_ids:
         return 0.0, False
@@ -5149,6 +5149,36 @@ async def upload_archives_bulk(
         "results": results,
         "errors": errors,
     }
+
+
+@router.get("/{archive_id}/objects")
+async def get_archive_objects(
+    archive_id: int,
+    plate_id: int | None = None,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.ARCHIVES_READ_ALL,
+            Permission.ARCHIVES_READ_OWN,
+        )
+    ),
+    printer_scope: PrinterScope = RequestPrinterScope,
+):
+    """The objects on the plate that was printed. ``skipped`` marks the ones left out of or given up in that print, so
+    they can be printed again on their own: queue the archive with ``skip_objects`` naming all the others."""
+    import asyncio
+
+    from backend.app.services import plate_objects
+
+    user, can_read_all = auth_result
+    archive = await _ensure_archive_visible(
+        await ArchiveService(db).get_archive(archive_id), user, can_read_all, printer_scope
+    )
+    extra = archive.extra_data if isinstance(archive.extra_data, dict) else {}
+    plate = plate_id if plate_id is not None else archive.plate_id
+    return await asyncio.to_thread(
+        plate_objects.answer, plate_objects.source_of(archive), plate, extra.get("skipped_objects") or ()
+    )
 
 
 @router.get("/{archive_id}/plates")

@@ -63,6 +63,22 @@ async def upload_gcode(
     return stored
 
 
+async def file_info(ip_address: str, name: str, *, port: int, api_key: str | None = None) -> dict | None:
+    """Size and date of a file in the printer's store. None when it isn't there or can't be asked."""
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                f"{_http_base(ip_address, port)}/server/files/metadata",
+                headers=_headers(api_key),
+                params={"filename": name},
+            )
+        body = resp.json() if resp.is_success else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    result = body.get("result") if isinstance(body, dict) else None
+    return result if isinstance(result, dict) else None
+
+
 async def list_gcodes(ip_address: str, port: int, *, api_key: str | None = None) -> list[dict]:
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.get(
