@@ -102,7 +102,8 @@ def source_of(item_or_file) -> tuple[Path, str] | None:
     if item_or_file is None or not item_or_file.file_path:
         return None
     path = Path(item_or_file.file_path)
-    path = path if path.is_absolute() else settings.base_dir / path
+    if not path.is_absolute():
+        path = settings.base_dir / path  # SEC-PATH-OK: file_path is DB-stored, internally generated
     if not path.is_file():
         return None
     name = item_or_file.filename or path.name

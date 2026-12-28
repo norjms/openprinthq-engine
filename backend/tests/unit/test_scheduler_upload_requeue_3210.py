@@ -50,7 +50,9 @@ HEALTHY_IP = "10.0.0.9"
 @pytest.fixture
 async def farm(tmp_path):
     """Two printers -- one whose file service refuses everything -- and an item factory."""
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    # A file, not :memory:. Two uploads run at once here, and in memory they would share one connection, so the rollback
+    # of one could undo what the other just saved.
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
