@@ -90,11 +90,14 @@ failure or a cancel, which may have left a mess on the bed):
    count, so a person looks at the bed every N parts.
 3. The engine waits until the bed is at or below `max_bed_temp_c` (parts release from a cold plate), up to
    `timeout_s`.
-4. It sends the profile's `gcode` (a Klipper macro name or G-code lines) through the printer client.
-5. After `settle_s` it waits for the printer to report idle again, up to `timeout_s`.
-6. With `verify_with_camera`, the camera plate detector must see an empty bed (needs plate detection
-   calibrated).
-7. Only then is the gate cleared, so the queue can start the next job.
+4. With a `before_url`, the engine sends it a `POST` (open a door, start a conveyor) and goes on when it answers
+   with success, within a minute.
+5. It sends the profile's `gcode` (a Klipper macro name or G-code lines) through the printer client.
+6. After `settle_s` it waits for the printer to report idle again, up to `timeout_s`.
+7. With `verify_with_camera`, the camera plate detector must see an empty bed (needs plate detection
+   calibrated). The chamber light is on for it. A camera that gives no picture counts as "not empty".
+8. With an `after_url`, that gets a `POST` too (close the door).
+9. Only then is the gate cleared, so the queue can start the next job.
 
 Any refusal, timeout or error leaves the gate up: the printer waits for a person exactly as without
 auto-eject, and `GET /api/v1/printers/{id}/eject` says why (`last.reason`). While an eject runs the printer
@@ -102,8 +105,48 @@ is busy to the scheduler whatever `require_plate_clear` says, so a job can never
 toolhead. `POST /api/v1/printers/{id}/eject` runs the profile by hand on an idle printer (needs
 `printers:control`; the plate and count limits don't apply because a person decided).
 
+The two addresses get `{"event": "eject_before" or "eject_after", "printer_id", "printer", "profile"}` as JSON. A
+Home Assistant webhook works (`http://<home assistant>:8123/api/webhook/<id>`), but it answers at once: when
+something must have finished moving first, let the address answer only then.
+
 Test a profile by hand before turning it on: a wrong sequence can drive the toolhead into the part. Bambu
 printers take the G-code over MQTT (`gcode_line`), which suits short sequences.
+
+## What the plate check looks at
+
+The check compares a camera picture with pictures of the empty plate (`POST
+/api/v1/printers/{id}/camera/plate-detection/calibrate`, up to 5). The chamber light is turned on for each picture
+and off again after it.
+
+- **Pictures of a plate that is not ready**: calibrate with `not_ready=true` while a part, a purge line or no plate
+  at all is there (up to 5 more). A later picture that looks more like one of these than like the empty plate is
+  not empty, also when the difference to the empty plate is small.
+- **Parts of the picture that don't count**: `plate_check_ignore` on the printer, a list of `{x, y, w, h}` as
+  fractions of the picture (a parked toolhead, a cable, a display). `camera: "built_in"` makes one count for the
+  camera inside a printer whose main camera is an external one.
+- **Both cameras**: with `plate_check_both_cameras`, a printer with an external camera is looked at through the one
+  inside it too. The plate is empty only when both say so. Calibrate again after turning it on, so that both have
+  a picture.
+
+## Telling it from outside that a plate is cleared
+
+A button, a voice assistant or an automation can do what **Mark plate as cleared** does:
+
+- **REST**: `POST /api/v1/printers/{id}/clear-plate` with an API key.
+- **MQTT**: turn on `mqtt_plate_clear_commands` in the settings and publish `ON` to
+  `{prefix}/printers/{serial}/plate_clear/set`. It counts only while the plate of that printer is waiting for it,
+  and a retained message is ignored. Off by default, since anyone who may write to the broker can then start the
+  next job.
+
+In Home Assistant:
+
+```yaml
+mqtt:
+  button:
+    - name: "Printer 1 plate cleared"
+      command_topic: "bambuddy/printers/SERIAL/plate_clear/set"
+      payload_press: "ON"
+```
 
 ## Failure detection
 

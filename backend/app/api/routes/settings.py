@@ -194,6 +194,7 @@ _BOOL_SETTING_KEYS = frozenset(
         "ftp_retry_enabled",
         "mqtt_enabled",
         "mqtt_use_tls",
+        "mqtt_plate_clear_commands",
         "ha_enabled",
         "per_printer_mapping_expanded",
         "prometheus_enabled",
@@ -486,6 +487,7 @@ async def update_settings(
         "mqtt_password",
         "mqtt_topic_prefix",
         "mqtt_use_tls",
+        "mqtt_plate_clear_commands",
     }
     mqtt_updated = bool(mqtt_keys & set(update_data.keys()))
 
@@ -544,6 +546,7 @@ async def update_settings(
                 "mqtt_password": await get_setting(db, "mqtt_password") or "",
                 "mqtt_topic_prefix": await get_setting(db, "mqtt_topic_prefix") or "bambuddy",
                 "mqtt_use_tls": (await get_setting(db, "mqtt_use_tls") or "false") == "true",
+                "mqtt_plate_clear_commands": (await get_setting(db, "mqtt_plate_clear_commands") or "false") == "true",
             }
             await mqtt_relay.configure(mqtt_settings)
         except Exception:

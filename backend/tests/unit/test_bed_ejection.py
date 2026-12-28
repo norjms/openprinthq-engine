@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -251,3 +252,48 @@ class TestRoutes:
         await db_session.commit()
         r = await async_client.post(f"/api/v1/printers/{printer.id}/eject")
         assert r.status_code == 400
+
+
+class TestSteps:
+    """The addresses a profile calls before and after the eject."""
+
+    async def _run(self, wired, db_session, monkeypatch, answers):
+        p, prof = await _setup(db_session)
+        prof.before_url, prof.after_url = "http://192.0.2.9/open", "http://192.0.2.9/close"
+        await db_session.commit()
+        m = wired.use(_FakeManager(_FakeClient()))
+        m.gate[p.id] = True
+        calls = []
+
+        def answer(request):
+            calls.append((request.url.path, len(m.client.sent)))
+            return httpx.Response(answers[request.url.path])
+
+        real = httpx.AsyncClient
+        monkeypatch.setattr(
+            bed_ejection.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw)
+        )
+        res = await bed_ejection.run_eject(p.id, prof.id, sleep=_no_sleep)
+        return res, calls, m, p
+
+    async def test_in_order_and_only_then_the_gate(self, wired, db_session, monkeypatch):
+        res, calls, m, p = await self._run(wired, db_session, monkeypatch, {"/open": 200, "/close": 204})
+        assert res.ok, res.reason
+        assert calls == [("/open", 0), ("/close", 1)] and m.gate[p.id] is False
+
+    async def test_a_failed_step_before_sends_nothing(self, wired, db_session, monkeypatch):
+        res, calls, m, p = await self._run(wired, db_session, monkeypatch, {"/open": 500, "/close": 200})
+        assert not res.ok and "before the eject failed" in res.reason
+        assert m.client.sent == [] and calls == [("/open", 0)] and m.gate[p.id] is True
+
+    async def test_a_failed_step_after_keeps_the_gate(self, wired, db_session, monkeypatch):
+        res, _calls, m, p = await self._run(wired, db_session, monkeypatch, {"/open": 200, "/close": 404})
+        assert not res.ok and m.client.sent == ["EJECT_PART"] and m.gate[p.id] is True
+
+
+async def test_a_step_address_is_checked(async_client):
+    body = {"name": "x", "gcode": "G28"}
+    bad = await async_client.post("/api/v1/ejection-profiles", json={**body, "before_url": "http://169.254.169.254/x"})
+    assert bad.status_code == 422
+    good = await async_client.post("/api/v1/ejection-profiles", json={**body, "before_url": " http://192.0.2.9/o "})
+    assert good.status_code in (200, 201) and good.json()["before_url"] == "http://192.0.2.9/o"

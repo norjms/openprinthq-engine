@@ -5646,24 +5646,7 @@ async def on_print_start(printer_id: int, data: dict):
             # archive lookups below re-acquire a fresh connection on next execute.
             await db.commit()
             try:
-                from backend.app.services.plate_detection import check_plate_empty
-
-                # Build ROI tuple from printer settings if available
-                roi = None
-                if all(
-                    [
-                        printer.plate_detection_roi_x is not None,
-                        printer.plate_detection_roi_y is not None,
-                        printer.plate_detection_roi_w is not None,
-                        printer.plate_detection_roi_h is not None,
-                    ]
-                ):
-                    roi = (
-                        printer.plate_detection_roi_x,
-                        printer.plate_detection_roi_y,
-                        printer.plate_detection_roi_w,
-                        printer.plate_detection_roi_h,
-                    )
+                from backend.app.services.plate_detection import check_plate_empty, check_settings
 
                 # The light is held, not switched, so a live view opened
                 # meanwhile keeps it when the check lets go (SP-C11). Every
@@ -5673,18 +5656,7 @@ async def on_print_start(printer_id: int, data: dict):
                 check_failure: str | None = None
                 async with camera_light(printer, any_mode=True, settle=2.5):
                     logger.info("[PLATE CHECK] Running plate detection for printer %s", printer_id)
-                    plate_result = await check_plate_empty(
-                        printer_id=printer_id,
-                        ip_address=printer.ip_address,
-                        access_code=printer.access_code,
-                        model=printer.model,
-                        include_debug_image=False,
-                        external_camera_url=printer.external_camera_url,
-                        external_camera_type=printer.external_camera_type,
-                        use_external=printer.external_camera_enabled,
-                        roi=roi,
-                        external_camera_snapshot_url=printer.external_camera_snapshot_url,
-                    )
+                    plate_result = await check_plate_empty(**check_settings(printer))
 
                     # No reference to compare against is a check that did not
                     # run either: say so rather than call the plate empty.
@@ -13127,6 +13099,7 @@ async def lifespan(app: FastAPI):
             "mqtt_password": await get_setting(db, "mqtt_password") or "",
             "mqtt_topic_prefix": await get_setting(db, "mqtt_topic_prefix") or "bambuddy",
             "mqtt_use_tls": (await get_setting(db, "mqtt_use_tls") or "false") == "true",
+            "mqtt_plate_clear_commands": (await get_setting(db, "mqtt_plate_clear_commands") or "false") == "true",
         }
         await mqtt_relay.configure(mqtt_settings)
 

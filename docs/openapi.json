@@ -2146,6 +2146,12 @@
       "title": "Mqtt Password",
       "type": "string"
      },
+     "mqtt_plate_clear_commands": {
+      "default": false,
+      "description": "Let messages on {prefix}/printers/{serial}/plate_clear/set say that a plate is cleared. Anyone who may write to the broker can then start the next job",
+      "title": "Mqtt Plate Clear Commands",
+      "type": "boolean"
+     },
      "mqtt_port": {
       "default": 1883,
       "description": "MQTT broker port (default 1883, TLS typically 8883)",
@@ -3640,6 +3646,17 @@
        }
       ],
       "title": "Mqtt Password"
+     },
+     "mqtt_plate_clear_commands": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mqtt Plate Clear Commands"
      },
      "mqtt_port": {
       "anyOf": [
@@ -9872,6 +9889,18 @@
    },
    "EjectionProfileIn": {
     "properties": {
+     "after_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After Url"
+     },
      "allowed_plates": {
       "anyOf": [
        {
@@ -9885,6 +9914,18 @@
        }
       ],
       "title": "Allowed Plates"
+     },
+     "before_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before Url"
      },
      "gcode": {
       "maxLength": 20000,
@@ -9947,6 +9988,18 @@
    },
    "EjectionProfileOut": {
     "properties": {
+     "after_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After Url"
+     },
      "allowed_plates": {
       "anyOf": [
        {
@@ -9960,6 +10013,18 @@
        }
       ],
       "title": "Allowed Plates"
+     },
+     "before_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before Url"
      },
      "created_at": {
       "anyOf": [
@@ -10051,6 +10116,18 @@
    },
    "EjectionProfilePatch": {
     "properties": {
+     "after_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After Url"
+     },
      "allowed_plates": {
       "anyOf": [
        {
@@ -10064,6 +10141,18 @@
        }
       ],
       "title": "Allowed Plates"
+     },
+     "before_url": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before Url"
      },
      "gcode": {
       "anyOf": [
@@ -23026,6 +23115,55 @@
     "title": "PlateDetectionROI",
     "type": "object"
    },
+   "PlateIgnoreZone": {
+    "description": "A part of the camera's picture the plate check doesn't look at, as fractions of the picture.",
+    "properties": {
+     "camera": {
+      "anyOf": [
+       {
+        "const": "built_in",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Camera"
+     },
+     "h": {
+      "exclusiveMinimum": 0.0,
+      "maximum": 1.0,
+      "title": "H",
+      "type": "number"
+     },
+     "w": {
+      "exclusiveMinimum": 0.0,
+      "maximum": 1.0,
+      "title": "W",
+      "type": "number"
+     },
+     "x": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "X",
+      "type": "number"
+     },
+     "y": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Y",
+      "type": "number"
+     }
+    },
+    "required": [
+     "x",
+     "y",
+     "w",
+     "h"
+    ],
+    "title": "PlateIgnoreZone",
+    "type": "object"
+   },
    "PlatformStatus": {
     "properties": {
      "error": {
@@ -28090,6 +28228,25 @@
       ],
       "title": "Out Of Service Since"
      },
+     "plate_check_both_cameras": {
+      "default": false,
+      "title": "Plate Check Both Cameras",
+      "type": "boolean"
+     },
+     "plate_check_ignore": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/PlateIgnoreZone"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plate Check Ignore"
+     },
      "plate_detection_enabled": {
       "default": false,
       "title": "Plate Detection Enabled",
@@ -29229,6 +29386,32 @@
        }
       ],
       "title": "Out Of Service Reason"
+     },
+     "plate_check_both_cameras": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plate Check Both Cameras"
+     },
+     "plate_check_ignore": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/PlateIgnoreZone"
+        },
+        "maxItems": 12,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plate Check Ignore"
      },
      "plate_detection_enabled": {
       "anyOf": [
@@ -71506,7 +71689,7 @@
   },
   "/api/v1/printers/{printer_id}/camera/check-plate": {
    "get": {
-    "description": "Check if the build plate is empty using camera vision.\n\nUses calibration-based difference detection - compares current frame\nto a reference image of the empty plate.\n\nIMPORTANT: Chamber light must be ON for reliable detection.\n\nArgs:\n    printer_id: Printer ID\n    plate_type: Type of build plate (e.g., \"High Temp Plate\") for calibration lookup\n    use_external: If True, prefer external camera over built-in. When omitted\n        (None), defaults to the printer's external_camera_enabled setting \u2014\n        mirroring the runtime auto-check at print start (main.py). Without\n        this default the UI's manual check would always use the built-in\n        camera, mismatching the reference saved during calibration (#1359).\n    include_debug_image: If True, return URL to annotated debug image\n\nReturns:\n    Dict with detection results:\n    - is_empty: bool - Whether plate appears empty\n    - confidence: float - Confidence level (0.0 to 1.0)\n    - difference_percent: float - How different from calibration reference\n    - message: str - Human-readable result message\n    - needs_calibration: bool - True if calibration is required\n    - failure_reason: str | None - why the check could not run, None when it ran\n    - light_warning: bool - True if chamber light is off",
+    "description": "Check if the build plate is empty using camera vision.\n\nUses calibration-based difference detection - compares current frame\nto a reference image of the empty plate.\n\nThe chamber light is turned on for the picture and back off after it.\n\nArgs:\n    printer_id: Printer ID\n    plate_type: Type of build plate (e.g., \"High Temp Plate\") for calibration lookup\n    use_external: If True, prefer external camera over built-in. When omitted\n        (None), defaults to the printer's external_camera_enabled setting \u2014\n        mirroring the runtime auto-check at print start (main.py). Without\n        this default the UI's manual check would always use the built-in\n        camera, mismatching the reference saved during calibration (#1359).\n    include_debug_image: If True, return URL to annotated debug image\n\nReturns:\n    Dict with detection results:\n    - is_empty: bool - Whether plate appears empty\n    - confidence: float - Confidence level (0.0 to 1.0)\n    - difference_percent: float - How different from calibration reference\n    - message: str - Human-readable result message\n    - needs_calibration: bool - True if calibration is required\n    - failure_reason: str | None - why the check could not run, None when it ran\n    - light_warning: bool - True if chamber light is off",
     "operationId": "camera_check_plate_empty",
     "parameters": [
      {
@@ -71735,7 +71918,7 @@
   },
   "/api/v1/printers/{printer_id}/camera/plate-detection/calibrate": {
    "post": {
-    "description": "Calibrate plate detection by capturing a reference image of the empty plate.\n\nThe plate MUST be empty when calling this endpoint. The captured image\nwill be used as the reference for future detection comparisons.\n\nSupports up to 5 reference images per printer. When adding a 6th, the oldest\nis automatically removed.\n\nIMPORTANT: Chamber light should be ON for calibration.\n\nArgs:\n    printer_id: Printer ID\n    label: Optional label for this reference (e.g., \"High Temp Plate\", \"Wham Bam\")\n    use_external: If True, prefer external camera over built-in. When omitted\n        (None), defaults to the printer's external_camera_enabled setting so\n        calibration captures from the same source the runtime auto-check\n        uses at print start (#1359).\n\nReturns:\n    Dict with:\n    - success: bool - Whether calibration succeeded\n    - message: str - Status message\n    - index: int - The reference slot used (0-4)",
+    "description": "Calibrate plate detection by capturing a reference image of the empty plate.\n\nThe plate MUST be empty when calling this endpoint. The captured image\nwill be used as the reference for future detection comparisons.\n\nSupports up to 5 reference images per printer. When adding a 6th, the oldest\nis automatically removed.\n\nThe chamber light is turned on for the picture and back off after it.\n\nArgs:\n    printer_id: Printer ID\n    label: Optional label for this reference (e.g., \"High Temp Plate\", \"Wham Bam\")\n    use_external: If True, prefer external camera over built-in. When omitted\n        (None), defaults to the printer's external_camera_enabled setting so\n        calibration captures from the same source the runtime auto-check\n        uses at print start (#1359).\n    not_ready: The plate is *not* ready in this picture (a part, a purge line, no plate). A later check that\n        looks more like it than like the empty plate says \"not empty\". 5 of these are kept beside the others.\n\nReturns:\n    Dict with:\n    - success: bool - Whether calibration succeeded\n    - message: str - Status message\n    - index: int - The reference slot used (0-4)",
     "operationId": "camera_calibrate_plate_detection",
     "parameters": [
      {
@@ -71777,6 +71960,16 @@
         }
        ],
        "title": "Use External"
+      }
+     },
+     {
+      "in": "query",
+      "name": "not_ready",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "Not Ready",
+       "type": "boolean"
       }
      }
     ],

@@ -41,5 +41,9 @@ class EjectionProfile(Base):
     # Check the bed with the camera plate detector after ejecting, and keep the
     # gate raised if anything is still on it. Needs plate detection calibrated.
     verify_with_camera: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Addresses called right before the G-code is sent and after the bed is seen empty (a door, a conveyor). One that
+    # doesn't answer with success stops the eject and keeps the gate raised.
+    before_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    after_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())

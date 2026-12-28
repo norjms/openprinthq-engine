@@ -299,6 +299,11 @@ class AppSettings(BaseModel):
     mqtt_password: str = Field(default="", description="MQTT password for authentication (optional)")
     mqtt_topic_prefix: str = Field(default="bambuddy", description="Topic prefix for all published messages")
     mqtt_use_tls: bool = Field(default=False, description="Use TLS/SSL encryption for MQTT connection")
+    mqtt_plate_clear_commands: bool = Field(
+        default=False,
+        description="Let messages on {prefix}/printers/{serial}/plate_clear/set say that a plate is cleared. "
+        "Anyone who may write to the broker can then start the next job",
+    )
 
     # External URL for notifications
     external_url: str = Field(
@@ -855,6 +860,7 @@ class AppSettingsUpdate(BaseModel):
     mqtt_password: str | None = None
     mqtt_topic_prefix: str | None = None
     mqtt_use_tls: bool | None = None
+    mqtt_plate_clear_commands: bool | None = None
     external_url: str | None = None
     docker_compose_dir: str | None = None
     ha_enabled: bool | None = None
