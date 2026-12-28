@@ -17132,7 +17132,7 @@
      },
      "entity_id": {
       "maxLength": 255,
-      "pattern": "^(binary_sensor|sensor)\\.[a-z0-9_]+$",
+      "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
       "title": "Entity Id",
       "type": "string"
      },
@@ -17546,7 +17546,7 @@
       "anyOf": [
        {
         "maxLength": 255,
-        "pattern": "^(binary_sensor|sensor)\\.[a-z0-9_]+$",
+        "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
         "type": "string"
        },
        {
@@ -19711,6 +19711,31 @@
      "spoolman_url"
     ],
     "title": "MigrationRequest",
+    "type": "object"
+   },
+   "MqttTopicReading": {
+    "description": "What a topic says now, to choose a value from.",
+    "properties": {
+     "fields": {
+      "default": [],
+      "items": {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      "title": "Fields",
+      "type": "array"
+     },
+     "received": {
+      "title": "Received",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "received"
+    ],
+    "title": "MqttTopicReading",
     "type": "object"
    },
    "NextPause": {
@@ -27121,7 +27146,7 @@
      },
      "entity_id": {
       "maxLength": 255,
-      "pattern": "^(binary_sensor|sensor)\\.[a-z0-9_]+$",
+      "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
       "title": "Entity Id",
       "type": "string"
      },
@@ -27518,7 +27543,7 @@
       "anyOf": [
        {
         "maxLength": 255,
-        "pattern": "^(binary_sensor|sensor)\\.[a-z0-9_]+$",
+        "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
         "type": "string"
        },
        {
@@ -31625,6 +31650,171 @@
      "completed_at"
     ],
     "title": "ScheduledDryingResponse",
+    "type": "object"
+   },
+   "SensorOverviewRow": {
+    "description": "One sensor with its reading and what it belongs to: a printer or a storage location.",
+    "properties": {
+     "alert_above": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Alert Above"
+     },
+     "alert_below": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Alert Below"
+     },
+     "alert_state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Alert State"
+     },
+     "alerting": {
+      "default": false,
+      "title": "Alerting",
+      "type": "boolean"
+     },
+     "block_print": {
+      "default": false,
+      "title": "Block Print",
+      "type": "boolean"
+     },
+     "device_class": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Device Class"
+     },
+     "entity_id": {
+      "title": "Entity Id",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "kind": {
+      "title": "Kind",
+      "type": "string"
+     },
+     "last_changed": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Changed"
+     },
+     "location_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Location Id"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "notify_on_alert": {
+      "default": false,
+      "title": "Notify On Alert",
+      "type": "boolean"
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Printer Id"
+     },
+     "reachable": {
+      "default": true,
+      "title": "Reachable",
+      "type": "boolean"
+     },
+     "shown": {
+      "default": true,
+      "title": "Shown",
+      "type": "boolean"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "State"
+     },
+     "unit": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Unit"
+     },
+     "value": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Value"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "entity_id",
+     "kind"
+    ],
+    "title": "SensorOverviewRow",
     "type": "object"
    },
    "SessionOut": {
@@ -56446,6 +56636,98 @@
      }
     ],
     "summary": "List Bindable Entities",
+    "tags": [
+     "ha-sensors"
+    ]
+   }
+  },
+  "/api/v1/ha-sensors/mqtt-topic": {
+   "get": {
+    "description": "Waits up to 5 seconds for a message on a topic, and lists the values in it.",
+    "operationId": "ha_sensors_read_mqtt_topic",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "topic",
+      "required": true,
+      "schema": {
+       "maxLength": 200,
+       "minLength": 1,
+       "pattern": "^[^+#\\x00]+$",
+       "title": "Topic",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MqttTopicReading"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Read Mqtt Topic",
+    "tags": [
+     "ha-sensors"
+    ]
+   }
+  },
+  "/api/v1/ha-sensors/overview": {
+   "get": {
+    "description": "Every sensor of the farm with what it reads now: the printers' and the storage locations'. From the pollers'\nmemory, so asking often costs Home Assistant nothing.",
+    "operationId": "ha_sensors_sensor_overview",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/SensorOverviewRow"
+         },
+         "title": "Response Sensor Overview Api V1 Ha Sensors Overview Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Sensor Overview",
     "tags": [
      "ha-sensors"
     ]
@@ -87299,6 +87581,41 @@
      }
     ],
     "summary": "Get System Info",
+    "tags": [
+     "system"
+    ]
+   }
+  },
+  "/api/v1/system/live": {
+   "get": {
+    "description": "The machine's load now, cheap enough to ask every few seconds: processor, memory, disk and network.",
+    "operationId": "system_get_live_figures",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Live Figures",
     "tags": [
      "system"
     ]

@@ -5,6 +5,8 @@ All notable changes to Bambuddy will be documented in this file.
 ## [Unreleased] - OpenPrintHQ engine
 
 ### Added
+- **Sensors from an MQTT topic** - A sensor on a printer or a storage location can read a topic on the farm's broker as well as an entity in Home Assistant: `entity_id` `mqtt:TOPIC` or `mqtt:TOPIC#path.to.value`. Alerts and holding prints work the same. `GET /ha-sensors/overview` answers every sensor with its reading, and `GET /ha-sensors/mqtt-topic` lists the values in a topic. See `docs/sensors.md`.
+- **The machine's figures now** - `GET /system/live`: processor load and temperature, memory, disk, and the network speed.
 - **Leave objects out of a queued job, and print one again** - `skip_objects` on a queue item, with `GET /queue/{id}/objects` and `GET /archives/{id}/objects` to choose from. A Klipper printer gets it in the file, a Bambu printer is told at the second layer. See `docs/farm-queue.md`.
 - **Fewer filament swaps** - `queue_fewer_swaps`: among jobs with the same priority, the one with the filaments of the last print goes first. Off by default.
 - **The same file isn't sent twice** - A Klipper printer that still has the file prints it from there. For Bambu printers `keep_file_for_next_copy` leaves the file on the card while the next job is another copy of it, and takes it off when it isn't. Off by default.

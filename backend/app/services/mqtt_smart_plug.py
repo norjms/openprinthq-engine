@@ -59,6 +59,9 @@ class MQTTSmartPlugService:
         self.plug_configs: dict[int, dict[str, MQTTDataSourceConfig]] = {}
         # plug_id -> latest data
         self.plug_data: dict[int, SmartPlugMQTTData] = {}
+        # Topics that sensors read (services/sensor_source.py), by who asked, and the last payload of each.
+        self._sensor_topics: dict[str, set[str]] = {}
+        self._payloads: dict[str, Any] = {}
         self._disconnection_event: threading.Event | None = None
         self._configured = False
         self._broker = ""
@@ -222,7 +225,8 @@ class MQTTSmartPlugService:
 
         with self._lock:
             subscriptions = self.subscriptions.get(topic, [])
-            if not subscriptions:
+            watched = self._watched(topic)
+            if not subscriptions and not watched:
                 return
 
             # Parse JSON payload (or treat as raw value)
@@ -233,6 +237,9 @@ class MQTTSmartPlugService:
                 # Not JSON - treat the whole payload as a raw value
                 payload = msg.payload.decode("utf-8").strip()
                 is_json = False
+
+            if watched:
+                self._payloads[topic] = payload
 
             # Process for each subscribed (plug_id, data_type)
             for plug_id, data_type in subscriptions:
@@ -333,8 +340,8 @@ class MQTTSmartPlugService:
             return
 
         with self._lock:
-            for topic in self.subscriptions:
-                if self.subscriptions[topic]:  # Only if there are subscribers
+            for topic in set(self.subscriptions).union(*self._sensor_topics.values()):
+                if self.subscriptions.get(topic) or self._watched(topic):  # Only if there are subscribers
                     try:
                         self.client.subscribe(topic, qos=1)
                         logger.debug("MQTT smart plug: resubscribed to %s", topic)
@@ -475,7 +482,7 @@ class MQTTSmartPlugService:
             for topic in topics_to_check:
                 if topic in self.subscriptions and not self.subscriptions[topic]:
                     del self.subscriptions[topic]
-                    if self.client and self.connected:
+                    if self.client and self.connected and not self._watched(topic):
                         try:
                             self.client.unsubscribe(topic)
                             logger.info("MQTT smart plug: unsubscribed from %s", topic)
@@ -484,6 +491,38 @@ class MQTTSmartPlugService:
 
             # Remove data
             self.plug_data.pop(plug_id, None)
+
+    # -- topics that sensors read ------------------------------------------
+
+    def _watched(self, topic: str) -> bool:
+        return any(topic in topics for topics in self._sensor_topics.values())
+
+    def watch_topics(self, owner: str, topics: set[str], *, keep: bool = False) -> None:
+        """The topics *owner* reads from now on; ``keep`` adds to those it has."""
+        with self._lock:
+            before = self._sensor_topics.get(owner, set())
+            now = before | topics if keep else set(topics)
+            if now == before:
+                return
+            new = [t for t in now - before if not self._watched(t) and not self.subscriptions.get(t)]
+            # A plug's topic that is subscribed already may have sent its retained message: ask for it again.
+            again = [t for t in now - before if t not in new and t not in self._payloads]
+            self._sensor_topics[owner] = now
+            gone = [t for t in before - now if not self._watched(t)]
+            for topic in gone:
+                self._payloads.pop(topic, None)
+            if not (self.client and self.connected):
+                return
+            for topic in new + again:
+                self.client.subscribe(topic, qos=1)
+            for topic in gone:
+                if not self.subscriptions.get(topic):
+                    self.client.unsubscribe(topic)
+
+    def payload(self, topic: str) -> Any:
+        """The last payload of a watched topic; None before the first one, and while the broker is away."""
+        with self._lock:
+            return self._payloads.get(topic) if self.connected else None
 
     def get_plug_data(self, plug_id: int) -> SmartPlugMQTTData | None:
         """Get latest data for a plug (called by status endpoint)."""
