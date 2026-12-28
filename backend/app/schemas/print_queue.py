@@ -59,6 +59,12 @@ def _coerce_tristate(v: object) -> object:
 TriState = Annotated[Literal["off", "on", "auto"], BeforeValidator(_coerce_tristate)]
 
 
+NOTE_MAX = 1000
+
+# What a waiting job waits for, in one word (services/waiting.py).
+WaitingOn = Literal["filament", "hardware", "service", "offline", "busy", "other"]
+
+
 class QueueVariantCreate(BaseModel):
     """One candidate file for a cross-model queue item (#671).
 
@@ -99,6 +105,7 @@ class PrintQueueItemCreate(BaseModel):
     auto_off_after: bool = False  # Power off printer after print completes
     manual_start: bool = False  # Requires manual trigger to start (staged)
     max_retries: int = Field(default=0, ge=0, le=10)  # Requeue automatically after a failed print
+    note: str | None = Field(default=None, max_length=NOTE_MAX)  # For the people at the printers
     priority: int = Field(default=50, ge=0, le=100)  # 25 low, 50 normal, 75 high, 100 urgent; higher goes first
     # Filament matching level: exact | close | family | any; None = the farm default
     match_level: Literal["exact", "close", "family", "any"] | None = None
@@ -178,6 +185,7 @@ class PrintQueueItemUpdate(IgnoresNullForRequiredColumns):
     auto_off_after: bool | None = None
     manual_start: bool | None = None
     max_retries: int | None = Field(default=None, ge=0, le=10)
+    note: str | None = Field(default=None, max_length=NOTE_MAX)  # null or empty clears it
     priority: int | None = Field(default=None, ge=0, le=100)
     match_level: Literal["exact", "close", "family", "any"] | None = None
     # Set by the print dialog when the mapping deliberately puts a slot on a
@@ -229,6 +237,16 @@ class ColorSubstitution(BaseModel):
     tray: int
 
 
+class QueueFilament(BaseModel):
+    """One filament of the file a job prints, by the name it has in the slicer."""
+
+    slot_id: int
+    type: str = ""
+    color: str = ""
+    used_g: float = 0
+    name: str | None = None
+
+
 class PrintQueueItemResponse(BaseModel):
     id: int
     printer_id: int | None  # None = unassigned
@@ -239,6 +257,8 @@ class PrintQueueItemResponse(BaseModel):
     required_filament_types: list[str] | None = None  # Required filament types for model-based assignment
     filament_overrides: list[dict] | None = None  # Filament overrides for model-based assignment
     waiting_reason: str | None = None  # Why this job hasn't started yet (empty once it can)
+    waiting_on: WaitingOn | None = None  # The same in one word, so a client needn't read the sentence
+    note: str | None = None
     cancel_reason: str | None = None  # Why it was cancelled before it started
     cancelled_by: str | None = None
     archive_id: int | None  # None if library_file_id is set (archive created at print start)
@@ -303,6 +323,7 @@ class PrintQueueItemResponse(BaseModel):
     filament_used_grams: float | None = None  # Estimated print weight from archive or library file
     filament_type: str | None = None  # e.g. "PLA", "PETG" (from archive/library file)
     filament_color: str | None = None  # e.g. "#FFFFFF" (from archive/library file)
+    filaments: list[QueueFilament] = []  # What the plate prints with; empty when the file doesn't say
     layer_height: float | None = None  # e.g. 0.2 (from archive/library file)
     nozzle_diameter: float | None = None  # e.g. 0.4 (from archive/library file)
     sliced_for_model: str | None = None  # e.g. "P1S" (from archive/library file)
