@@ -76,7 +76,7 @@ class AlarmAutoClear(Base):
 
 
 class AlarmAutoClearEvent(Base):
-    """A pause such an alert caused, and what came of it."""
+    """A pause such an alert caused, and what came of it, or an alert that stops nothing and was taken off the list."""
 
     __tablename__ = "alarm_auto_clear_events"
 
@@ -89,7 +89,7 @@ class AlarmAutoClearEvent(Base):
     job: Mapped[str | None] = mapped_column(String(255), nullable=True)
     at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
     tries: Mapped[int] = mapped_column(Integer, default=0)
-    # trying | went_on | gave_up | left_alone | ended (the print stopped meanwhile)
+    # trying | went_on | gave_up | left_alone | ended (the print stopped meanwhile) | cleared (it stopped nothing)
     result: Mapped[str] = mapped_column(String(20))
     # Why it was left alone.
     why: Mapped[str | None] = mapped_column(Text, nullable=True)

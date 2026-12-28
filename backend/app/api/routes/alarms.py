@@ -53,8 +53,10 @@ class AlarmOut(BaseModel):
     hms_code: str | None = None
     dismissed_at: datetime | None = None
     dismissed_by: str | None = None
-    # Whether the engine clears it by itself and lets the print go on. None: it always waits for somebody.
+    # Whether the engine clears it by itself. None: it always waits for somebody.
     clears_itself: bool | None = None
+    # What PUT /printers/{id}/auto-clear calls it. The full code for an alert that doesn't stop a print.
+    auto_clear_code: str | None = None
 
 
 class SuppressionOut(BaseModel):
@@ -81,6 +83,8 @@ class AutoClearChoice(BaseModel):
     message: str
     # What to know before turning it on.
     note: str
+    # False: it stops no print, and is only taken off the list.
+    pauses: bool
     on: bool
     # How often this printer reported it in the last 90 days, and when last.
     seen: int
@@ -97,7 +101,7 @@ class AutoClearEventOut(BaseModel):
     job: str | None
     at: datetime
     tries: int
-    result: Literal["trying", "went_on", "gave_up", "left_alone", "ended"]
+    result: Literal["trying", "went_on", "gave_up", "left_alone", "ended", "cleared"]
     why: str | None
 
 
@@ -135,7 +139,7 @@ async def _picked(rows: list[PrinterAlarm]) -> dict[int, frozenset[tuple[str, st
 
 
 def _out(row: PrinterAlarm, names: dict[int, str], picked: dict[int, frozenset[tuple[str, str]]]) -> AlarmOut:
-    key = (row.source, row.code)
+    key = auto_clear.rule_key(row.source, row.code, row.full_code)
     return AlarmOut(
         id=row.id,
         printer_id=row.printer_id,
@@ -154,7 +158,8 @@ def _out(row: PrinterAlarm, names: dict[int, str], picked: dict[int, frozenset[t
         hms_code=hms_wiki_code(row.full_code),
         dismissed_at=row.dismissed_at,
         dismissed_by=row.dismissed_by,
-        clears_itself=key in picked.get(row.printer_id, frozenset()) if key in auto_clear.OFFERED else None,
+        clears_itself=key in picked.get(row.printer_id, frozenset()) if key else None,
+        auto_clear_code=key[1] if key else None,
     )
 
 
@@ -365,7 +370,8 @@ async def set_auto_clear(
     db: AsyncSession = Depends(get_db, scope="function"),
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
 ):
-    """Turn one of them on or off. When it pauses a print near its start, the engine tells the printer to go on."""
+    """Turn one of them on or off. When it pauses a print near its start, the engine tells the printer to go on. One
+    that pauses nothing is taken off the list when it comes, and the printer is sent nothing."""
     if await db.get(Printer, printer_id) is None:
         raise HTTPException(404, "Printer not found")
     try:
