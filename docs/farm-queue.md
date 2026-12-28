@@ -174,6 +174,12 @@ A button, a voice assistant or an automation can do what **Mark plate as cleared
   and a retained message is ignored. Off by default, since anyone who may write to the broker can then start the
   next job.
 
+- **On a Prusa printer's screen** (PrusaLink): with `prusa_screen_clears_plate` on, closing the finished or stopped print
+  on the printer counts as clearing the plate. The printer's own **Set ready** button is for Prusa Connect: PrusaLink
+  doesn't report it, so leaving that screen is what the engine can see. A printer that restarts, or that the engine
+  couldn't reach in between, doesn't count. Off by default, since people also close the screen with the part still on
+  the plate.
+
 In Home Assistant:
 
 ```yaml

@@ -2390,6 +2390,12 @@
       "title": "Prometheus Token",
       "type": "string"
      },
+     "prusa_screen_clears_plate": {
+      "default": false,
+      "description": "Prusa printers over PrusaLink: closing the finished print on the printer's screen counts as clearing the plate, so the next job may start",
+      "title": "Prusa Screen Clears Plate",
+      "type": "boolean"
+     },
      "queue_drying_block": {
       "default": false,
       "description": "Block queue until drying completes (when disabled, prints take priority over drying)",
@@ -4076,6 +4082,17 @@
        }
       ],
       "title": "Prometheus Token"
+     },
+     "prusa_screen_clears_plate": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Prusa Screen Clears Plate"
      },
      "queue_drying_block": {
       "anyOf": [

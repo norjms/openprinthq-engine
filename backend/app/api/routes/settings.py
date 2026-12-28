@@ -204,6 +204,7 @@ _BOOL_SETTING_KEYS = frozenset(
         "ambient_drying_enabled",
         "print_drying_enabled",
         "require_plate_clear",
+        "prusa_screen_clears_plate",
         "queue_fewer_swaps",
         "keep_file_for_next_copy",
         "queue_shortest_first",

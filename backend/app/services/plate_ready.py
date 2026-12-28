@@ -1,4 +1,5 @@
-"""Someone cleared the plate: the queue may start the next job. By a button in the app, an API key, or MQTT."""
+"""Someone cleared the plate: the queue may start the next job. By a button in the app, an API key, MQTT,
+or on a Prusa printer's screen."""
 
 from __future__ import annotations
 
@@ -55,4 +56,24 @@ async def from_mqtt(serial: str, payload: str) -> bool:
             return False
         await acknowledge(db, printer)
         logger.info("[MQTT] Plate of printer %s cleared by an MQTT message", printer.id)
+        return True
+
+
+async def from_screen(printer_id: int) -> bool:
+    """Someone closed the finished print on the printer's screen. Counts only when the owner chose so
+    (``prusa_screen_clears_plate``) and the plate waits for it."""
+    from backend.app.api.routes.settings import get_setting, setting_is_true
+    from backend.app.core.database import async_session
+    from backend.app.services.bed_ejection import is_ejecting
+
+    if not printer_manager.is_awaiting_plate_clear(printer_id) or is_ejecting(printer_id):
+        return False
+    async with async_session() as db:
+        if not setting_is_true(await get_setting(db, "prusa_screen_clears_plate")):
+            return False
+        printer = await db.get(Printer, printer_id)
+        if printer is None:
+            return False
+        await acknowledge(db, printer)
+        logger.info("Plate of printer %s cleared on its screen", printer_id)
         return True
