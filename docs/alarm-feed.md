@@ -103,7 +103,7 @@ pauses a print, the engine tells the printer to go on.
 
 ### Alerts that stop nothing
 
-An H2C with a broken nozzle camera says so about 80 seconds into every print
+An H2C with a broken nozzle camera says so about a minute into every print
 (`0C00010000020014`, "Nozzle Camera is malfunctioning") and prints on, with the
 alert up until the print ends. `STANDING` in `services/auto_clear.py` lists such
 alerts, by their full code: the short code `0C00_0014` is also a missing cutting

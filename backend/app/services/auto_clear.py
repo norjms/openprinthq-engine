@@ -26,7 +26,7 @@ pause it acted on, or left alone although the alert was picked, is one row in
 ``alarm_auto_clear_events``.
 
 ``STANDING`` are alerts that stop nothing and stay up for the whole print: the
-H2C reports its nozzle camera about 80 seconds into every print, and prints on.
+H2C reports its nozzle camera about a minute into every print, and prints on.
 A picked one is only taken off the list. The alarm feed files it as dismissed
 the moment it comes (``hidden()``), so it never shows and nobody is told; the
 printer is sent nothing, since it would report the alert again seconds later. It
