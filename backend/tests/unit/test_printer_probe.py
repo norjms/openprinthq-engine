@@ -117,3 +117,27 @@ async def test_tcp_transports_use_a_port_check():
 async def test_unknown_transport_is_not_probed():
     r = await _probe(_u1_handler, "192.168.1.58", "bambu", None)
     assert r["ok"] is False and r["suggestions"] == []
+
+
+async def test_other_programs_on_a_printer_s_port_are_no_printers():
+    """Found on a real network: a web app and a sync tool on 8080, and a Mac's AirPlay on 5000."""
+
+    def web_page(request):
+        return httpx.Response(200, text="<!doctype html>")
+
+    def other_status(request):
+        return httpx.Response(200, json={"syncRunning": False, "origin": {"status": "ok"}})
+
+    def airplay(request):
+        return httpx.Response(403, headers={"Server": "AirTunes/1005.13.5"})
+
+    for handler, kind, port in (
+        (web_page, "snapmaker", 8080),
+        (other_status, "snapmaker", 8080),
+        (airplay, "octoprint", 5000),
+    ):
+        r = await _probe(handler, "192.0.2.9", kind, port)
+        assert r["ok"] is False
+        assert {"connection_type": kind, "port": port} not in [
+            {k: s[k] for k in ("connection_type", "port")} for s in r["suggestions"]
+        ]
