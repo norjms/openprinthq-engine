@@ -9221,6 +9221,14 @@ async def on_finish_photo_moment(printer_id: int, data: dict):
                 logger.info("[FINISH-PHOTO-MOMENT] capture_finish_photo disabled — skipping pre-capture")
                 return
 
+            from backend.app.services.finish_photo_setting import finish_photo_moment
+
+            moment, _wait = await finish_photo_moment(db)
+            if moment != "best":
+                # The completion path takes it: from the in-print bank, or after the wait.
+                logger.info("[FINISH-PHOTO-MOMENT] the photo is set to %s: no pre-capture", moment)
+                return
+
             restore_setting = await get_setting(db, "finish_photo_restore_plate")
             restore_plate_enabled = restore_setting is None or restore_setting.lower() == "true"
 
@@ -11005,6 +11013,10 @@ async def _close_out_print(printer_id: int, data: dict):
                 if not archive_id:
                     return None
 
+                from backend.app.services.finish_photo_setting import finish_photo_moment
+
+                moment, photo_delay = await finish_photo_moment(db)
+
                 printer = (await db.execute(select(Printer).where(Printer.id == printer_id))).scalar_one_or_none()
                 archive = (
                     await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
@@ -11032,8 +11044,10 @@ async def _close_out_print(printer_id: int, data: dict):
             # print — #1721 removed Bambuddy's force-on at dispatch
             # because it caused per-layer nozzle parking on Smooth-mode
             # slicer profiles.
-            prefer_timelapse_source = bool(data.get("timelapse_was_active")) and not (
-                printer.external_camera_enabled and printer.external_camera_url
+            prefer_timelapse_source = (
+                moment == "best"
+                and bool(data.get("timelapse_was_active"))
+                and not (printer.external_camera_enabled and printer.external_camera_url)
             )
 
             timelapse_still_pending = False
@@ -11075,6 +11089,12 @@ async def _close_out_print(printer_id: int, data: dict):
                             printer_id,
                         )
                 cached_frame = _stage22_finish_frames.pop(printer_id, None)
+                if moment == "last_layer":
+                    # Rotated when it was banked, like the cached frame.
+                    cached_frame = _inprint_frame_bank.get(printer_id)
+                elif moment == "after":
+                    cached_frame = None
+                    await asyncio.sleep(photo_delay)
                 if cached_frame:
                     # Already rotated by the producer (#2708) — rotating again
                     # here would undo the fix on the banked-frame path, whose
@@ -11106,6 +11126,7 @@ async def _close_out_print(printer_id: int, data: dict):
             # would be a second pointless round trip.
             if (
                 not photo_filename
+                and moment == "best"
                 and data.get("timelapse_was_active")
                 and not print_dispatch_context.end_gcode_injected(printer_id)
             ):
@@ -11475,6 +11496,13 @@ async def _close_out_print(printer_id: int, data: dict):
         if data.get("timelapse_was_active")
         else _FINISH_PHOTO_PRODUCER_WAIT_SECONDS + 15
     )
+    try:
+        async with async_session() as db:
+            from backend.app.services.finish_photo_setting import finish_photo_moment
+
+            photo_wait_timeout += (await finish_photo_moment(db))[1]
+    except Exception as e:
+        logger.warning("[PHOTO-NOTIFY] the photo's wait could not be read: %s", e)
 
     async def _photo_then_notify():
         """Wait for photo capture, then send notification with photo URL."""

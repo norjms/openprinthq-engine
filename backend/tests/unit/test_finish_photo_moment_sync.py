@@ -1330,3 +1330,52 @@ def test_every_live_capture_in_main_holds_the_light():
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_capture_snapshot_frame"
     ]
     assert len(wrapper_callers) == 1, f"_capture_snapshot_frame is called from main.py:{wrapper_callers}"
+
+
+# --- when the photo is taken -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ({}, ("best", 0)),
+        ({"finish_photo_moment": "sometime"}, ("best", 0)),
+        ({"finish_photo_moment": "last_layer", "finish_photo_delay_seconds": "30"}, ("last_layer", 0)),
+        ({"finish_photo_moment": "after"}, ("after", 10)),
+        ({"finish_photo_moment": "after", "finish_photo_delay_seconds": "0"}, ("after", 0)),
+        ({"finish_photo_moment": "after", "finish_photo_delay_seconds": "900"}, ("after", 60)),
+        ({"finish_photo_moment": "after", "finish_photo_delay_seconds": "x"}, ("after", 10)),
+    ],
+)
+async def test_the_moment_setting(monkeypatch, stored, expected):
+    from backend.app.services.finish_photo_setting import finish_photo_moment
+
+    async def _get(_db, key):
+        return stored.get(key)
+
+    monkeypatch.setattr("backend.app.api.routes.settings.get_setting", _get)
+    assert await finish_photo_moment(None) == expected
+
+
+@pytest.mark.parametrize("moment", ["last_layer", "after"])
+async def test_no_pre_capture_and_no_plate_move_for_another_moment(patched_env, monkeypatch, moment):
+    """The completion path takes those two; the plate must stay where the printer left it."""
+    calls = []
+
+    async def _get(_db, key):
+        return {"capture_finish_photo": "true", "finish_photo_moment": moment}.get(key)
+
+    async def _restore(*args):
+        calls.append(args)
+        return True
+
+    async def _capture(**kwargs):
+        calls.append(kwargs)
+        return b"\xff\xd8frame"
+
+    monkeypatch.setattr("backend.app.api.routes.settings.get_setting", _get)
+    monkeypatch.setattr(main_module, "_restore_plate_for_finish_photo", _restore)
+    monkeypatch.setattr("backend.app.services.camera.capture_camera_frame_bytes", _capture)
+    await on_finish_photo_moment(patched_env.id, {"trigger": "stage_22"})
+    assert calls == []
+    assert patched_env.id not in main_module._stage22_finish_frames

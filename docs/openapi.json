@@ -1858,6 +1858,25 @@
       "title": "Finance Budget Reset Timezone",
       "type": "string"
      },
+     "finish_photo_delay_seconds": {
+      "default": 10,
+      "description": "How long after the end the photo is taken, for finish_photo_moment 'after'",
+      "maximum": 60.0,
+      "minimum": 0.0,
+      "title": "Finish Photo Delay Seconds",
+      "type": "integer"
+     },
+     "finish_photo_moment": {
+      "default": "best",
+      "description": "When the finish photo is taken. best: the toolhead parked and the plate still up, or raised again. last_layer: the last picture taken while it printed. after: finish_photo_delay_seconds after the end, with the plate where the printer left it.",
+      "enum": [
+       "best",
+       "last_layer",
+       "after"
+      ],
+      "title": "Finish Photo Moment",
+      "type": "string"
+     },
      "finish_photo_restore_plate": {
       "default": true,
       "description": "Raise the build plate back into camera framing before taking the finish photo. Bambu's end G-code drops the plate ~100mm as the last thing it does, leaving the finished print far below the camera's natural framing. Bambuddy moves it back to just above the last printed layer, takes the photo, then lowers it again. Skipped when the print height is unknown or another job is queued for the printer.",
@@ -3126,6 +3145,35 @@
        }
       ],
       "title": "Finance Budget Reset Timezone"
+     },
+     "finish_photo_delay_seconds": {
+      "anyOf": [
+       {
+        "maximum": 60.0,
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Finish Photo Delay Seconds"
+     },
+     "finish_photo_moment": {
+      "anyOf": [
+       {
+        "enum": [
+         "best",
+         "last_layer",
+         "after"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Finish Photo Moment"
      },
      "finish_photo_restore_plate": {
       "anyOf": [
@@ -22116,6 +22164,72 @@
     "title": "OrcaProfileMeta",
     "type": "object"
    },
+   "OtherDiscoveredPrinterResponse": {
+    "properties": {
+     "connection_type": {
+      "title": "Connection Type",
+      "type": "string"
+     },
+     "discovered_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Discovered At"
+     },
+     "ip_address": {
+      "title": "Ip Address",
+      "type": "string"
+     },
+     "mac": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mac"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Model"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "port": {
+      "title": "Port",
+      "type": "integer"
+     },
+     "serial": {
+      "title": "Serial",
+      "type": "string"
+     }
+    },
+    "required": [
+     "serial",
+     "name",
+     "ip_address",
+     "connection_type",
+     "port"
+    ],
+    "title": "OtherDiscoveredPrinterResponse",
+    "type": "object"
+   },
    "OutOfServiceEntry": {
     "properties": {
      "model": {
@@ -26296,6 +26410,18 @@
       "title": "Name",
       "type": "string"
      },
+     "notes": {
+      "anyOf": [
+       {
+        "maxLength": 2000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
+     },
      "serial_number": {
       "anyOf": [
        {
@@ -27882,6 +28008,18 @@
       "title": "Name",
       "type": "string"
      },
+     "notes": {
+      "anyOf": [
+       {
+        "maxLength": 2000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
+     },
      "nozzle_count": {
       "default": 1,
       "title": "Nozzle Count",
@@ -29019,6 +29157,18 @@
        }
       ],
       "title": "Name"
+     },
+     "notes": {
+      "anyOf": [
+       {
+        "maxLength": 2000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
      },
      "out_of_service": {
       "anyOf": [
@@ -51351,6 +51501,131 @@
      }
     ],
     "summary": "Stop Klipper Scan",
+    "tags": [
+     "discovery"
+    ]
+   }
+  },
+  "/api/v1/discovery/others/printers": {
+   "get": {
+    "description": "The printers the last scan for other kinds found, each with how to connect to it.",
+    "operationId": "discovery_get_others_discovered_printers",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/OtherDiscoveredPrinterResponse"
+         },
+         "title": "Response Get Others Discovered Printers Api V1 Discovery Others Printers Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Others Discovered Printers",
+    "tags": [
+     "discovery"
+    ]
+   }
+  },
+  "/api/v1/discovery/others/scan": {
+   "post": {
+    "description": "Start a subnet scan for printers that are neither Bambu Lab's nor Klipper's.",
+    "operationId": "discovery_start_others_scan",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SubnetScanRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SubnetScanStatus"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Start Others Scan",
+    "tags": [
+     "discovery"
+    ]
+   }
+  },
+  "/api/v1/discovery/others/scan/status": {
+   "get": {
+    "description": "How far the scan for other printers is.",
+    "operationId": "discovery_get_others_scan_status",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SubnetScanStatus"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Others Scan Status",
     "tags": [
      "discovery"
     ]
