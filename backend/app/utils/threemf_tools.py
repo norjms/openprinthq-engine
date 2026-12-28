@@ -960,6 +960,19 @@ def clear_plate_metadata_cache() -> None:
         _PLATE_METADATA_CACHE.clear()
 
 
+def _filament_preset_names(zf: zipfile.ZipFile) -> dict[int, str]:
+    """The slicer's name of the filament in each project slot ("Bambu PLA Basic"), without the printer it is
+    for ("@BBL X1C"). Empty when the file doesn't say."""
+    try:
+        presets = json.loads(zf.read("Metadata/project_settings.config").decode()).get("filament_settings_id")
+    except (KeyError, ValueError, AttributeError):
+        return {}
+    if not isinstance(presets, list):
+        return {}
+    named = {i + 1: p.split("@")[0].strip() for i, p in enumerate(presets) if isinstance(p, str)}
+    return {slot: name for slot, name in named.items() if name}
+
+
 def _parse_plate_metadata_uncached(file_path: Path, plate_id: int | None) -> PlateMetadata:
     """Open the 3MF once and pull print time, filament usage and bed type.
 
@@ -973,6 +986,7 @@ def _parse_plate_metadata_uncached(file_path: Path, plate_id: int | None) -> Pla
                 return _EMPTY_PLATE_METADATA
             content = zf.read("Metadata/slice_info.config").decode()
             root = ET.fromstring(content)
+            names = _filament_preset_names(zf)
     except Exception as e:
         logger.warning("Failed to read plate metadata from %s: %s", file_path, e)
         return _EMPTY_PLATE_METADATA
@@ -1054,6 +1068,10 @@ def _parse_plate_metadata_uncached(file_path: Path, plate_id: int | None) -> Pla
                     )
             except (ValueError, TypeError):
                 continue
+
+    for f in filament_usage:
+        if f["slot_id"] in names:
+            f["name"] = names[f["slot_id"]]
 
     return PlateMetadata(
         print_time_seconds=print_time,
