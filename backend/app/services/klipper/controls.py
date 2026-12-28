@@ -14,7 +14,8 @@ list and ``configfile.settings`` and this module works out, for *that* printer:
 - the extruders (``extruder``, ``extruder1``, …), so each tool's heater is set
   by name rather than whichever tool happens to be active;
 - the levelling command, only when its Klipper module is configured;
-- whether bed mesh, input shaper calibration and a Z offset save exist.
+- whether bed mesh, input shaper calibration and a Z offset save exist;
+- the macro that resumes a print after a power cut, when its config has one.
 
 A light or chamber sensor is only chosen without asking when exactly one
 candidate fits. With several, or none, nothing is chosen and the printer's
@@ -103,6 +104,7 @@ class KlipperControls:
     bed_mesh: bool = False
     input_shaper: bool = False
     z_offset_apply: str | None = None
+    power_loss_resume: str | None = None
 
     def as_status(self) -> dict[str, Any]:
         """The ``klipper_controls`` block of the printer status response."""
@@ -123,6 +125,7 @@ class KlipperControls:
             "bed_mesh": self.bed_mesh,
             "input_shaper": self.input_shaper,
             "z_offset_apply": self.z_offset_apply,
+            "power_loss_resume": self.power_loss_resume,
         }
 
 
@@ -271,6 +274,19 @@ def _z_offset_apply(settings: dict) -> str | None:
     return None
 
 
+_AFTER_POWER_LOSS = re.compile(
+    r"(?=.*(?:RESUME|RESTORE|RECOVER|CONTINUE))(?=.*(?:INTERRUPT|OUTAGE|PLR|POWER_?(?:LOSS|LOST|FAIL|CUT)))"
+    r"(?!.*(?:CLEAR|SAVE|ENABLE|DISABLE|TEST|CHECK|CANCEL|SETUP|CONFIG))[A-Z]"
+)
+
+
+def _power_loss_resume(objects: list[str]) -> str | None:
+    """The macro whose name says it resumes a print after a power cut (``RESUME_INTERRUPTED``). None when there are
+    several: which one is right is not for a program to guess."""
+    found = [n for k, n in map(_split, objects) if k == "gcode_macro" and _AFTER_POWER_LOSS.match(n.upper())]
+    return found[0] if len(found) == 1 else None
+
+
 def _pick(choice: str | None, candidates: list, key_of, auto_from: list | None = None) -> tuple[Any, str]:
     """Apply the user's pick, else auto-pick only when exactly one fits.
 
@@ -328,6 +344,7 @@ def discover(objects: list[str], settings: dict | None, overrides: dict | None =
         bed_mesh="bed_mesh" in names,
         input_shaper="resonance_tester" in names or "resonance_tester" in settings,
         z_offset_apply=_z_offset_apply(settings),
+        power_loss_resume=_power_loss_resume(objects),
     )
 
 

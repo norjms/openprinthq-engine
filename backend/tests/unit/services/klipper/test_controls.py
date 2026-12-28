@@ -123,3 +123,17 @@ def test_light_state_readback():
     assert light_is_on({"value": 0.5}) is True
     assert light_is_on({"value": 0}) is False
     assert light_is_on(None) is None
+
+
+def test_the_macro_that_resumes_after_a_power_cut_is_found_by_its_name():
+    def found(*names):
+        return discover([f"gcode_macro {n}" for n in names], {}).as_status()["power_loss_resume"]
+
+    assert found("RESUME", "PAUSE", "RESUME_INTERRUPTED", "clear_last_file") == "RESUME_INTERRUPTED"
+    assert found("Resume_after_power_loss") == "Resume_after_power_loss"
+    assert found("PLR_RESUME", "PLR_RESUME_CLEAR", "PLR_SAVE") == "PLR_RESUME"
+    # No such macro, a hidden one, one that only prepares it, and two that could both be meant.
+    for names in (("RESUME", "POWER_OFF_PRINTER"), ("_RESUME_INTERRUPTED",), ("SAVE_POWER_LOSS_RESUME",),
+                  ("RESUME_INTERRUPTED", "POWER_LOSS_RESUME")):
+        assert found(*names) is None
+    assert discover(["output_pin resume_power_loss"], {}).power_loss_resume is None
