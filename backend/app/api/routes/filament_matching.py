@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from backend.app.api.routes.print_queue import refuse_external_with_switch
 from backend.app.core.auth import RequirePermissionIfAuthEnabled
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
@@ -218,7 +219,8 @@ async def options(
             continue
         status = printer_manager.get_status(p.id)
         loaded = scheduler._build_loaded_filaments(status) if status is not None else []  # noqa: SLF001
-        res = fm.match(reqs, loaded, level, fctx["groups"], fctx["aliases"]) if reqs and loaded else None
+        ctx = {**fctx, "requirements": reqs, "level": level}
+        res = scheduler._match_loaded(ctx, loaded, status) if reqs and loaded else None  # noqa: SLF001
         same_model = sliced_for is None or is_gcode_compatible(sliced_for, p.model)
         out.append(
             {
@@ -279,6 +281,7 @@ async def set_mapping(
     mapping = [-1] * max(s.slot_id for s in body.slots)
     for s in body.slots:
         mapping[s.slot_id - 1] = s.global_tray_id
+    refuse_external_with_switch(mapping, printer.id)
     if body.remember:
         reqs = {int(r.get("slot_id") or 0): r for r in (await scheduler._get_filament_requirements(db, item) or [])}  # noqa: SLF001
         status = printer_manager.get_status(printer.id)

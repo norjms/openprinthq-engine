@@ -4,8 +4,9 @@ import logging
 import math
 import re
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -466,6 +467,7 @@ class PrinterManager:
         self._on_finish_photo_moment: Callable[[int, dict], None] | None = None
         self._on_status_change: Callable[[int, PrinterState], None] | None = None
         self._on_ams_change: Callable[[int, list], None] | None = None
+        self._on_toolhead_filament_change: Callable[[int, list], Coroutine[Any, Any, None]] | None = None
         self._on_fts_inlet_change: Callable[[int, int, str], None] | None = None
         self._on_layer_change: Callable[[int, int], None] | None = None
         self._on_print_progress: Callable[[int, int], None] | None = None
@@ -743,6 +745,10 @@ class PrinterManager:
         """Set callback for AMS data change events."""
         self._on_ams_change = callback
 
+    def set_toolhead_filament_change_callback(self, callback: Callable[[int, list], Coroutine[Any, Any, None]]):
+        """Set callback for a Klipper printer's per-toolhead filament changes (OpenPrintHQ)."""
+        self._on_toolhead_filament_change = callback
+
     def set_fts_inlet_change_callback(self, callback: Callable[[int, int, str], None]):
         """Set callback for Filament Track Switch inlet moves.
 
@@ -881,6 +887,10 @@ class PrinterManager:
             if self._on_ams_change:
                 self._schedule_async(self._on_ams_change(printer_id, ams_data))
 
+        def on_toolhead_filament_change(trays: list):
+            if self._on_toolhead_filament_change:
+                self._schedule_async(self._on_toolhead_filament_change(printer_id, trays))
+
         def on_fts_inlet_change(ams_id: int, inlet: str):
             if self._on_fts_inlet_change:
                 self._schedule_async(self._on_fts_inlet_change(printer_id, ams_id, inlet))
@@ -932,8 +942,17 @@ class PrinterManager:
                 on_print_running_observed=on_print_running_observed,
                 on_layer_change=on_layer_change,
                 on_bed_temp_update=on_bed_temp_update,
+                on_filament_change=on_toolhead_filament_change,
+                overrides=getattr(printer, "klipper_overrides", None),
             )
             client.connect(loop=self._loop or asyncio.get_event_loop())
+            # A printer on the camera/monitor.jpg still (stock U1 firmware)
+            # moves to a live stream once the printer serves one, as after a
+            # firmware update. Only that fallback is touched.
+            if (printer.external_camera_url or "").endswith("/server/files/camera/monitor.jpg"):
+                from backend.app.services.klipper.webcam_detect import upgrade_monitor_fallback
+
+                self._schedule_async(upgrade_monitor_fallback(printer_id))
         elif transport == TRANSPORT_OCTOPRINT:
             # OctoPrint / PrusaLink (REST). moonraker_port/moonraker_api_key are
             # reused as the generic external host port + API key.
@@ -1886,6 +1905,31 @@ def vt_trays_to_dicts(raw: object, resolve_slot_k: Callable) -> list[dict]:
     return vt_tray
 
 
+def control_is_signed(printer_id: int | None, state: PrinterState | None) -> bool:
+    """True when the printer's control commands go to it signed (Developer Mode off).
+
+    A Bambu printer with Developer Mode off refuses unsigned control commands,
+    but BambuMQTTClient signs them through OBN when the signer is installed, so
+    for such a printer "Developer Mode is off" no longer means moves,
+    temperatures and prints are ignored. Status consumers use this to drop the
+    Developer Mode warning where it no longer applies.
+    """
+    if printer_id is None or state is None or state.developer_mode is not False:
+        return False
+    client = printer_manager.get_client(printer_id)
+    if not isinstance(client, BambuMQTTClient):
+        return False
+    return client.control_is_signed()
+
+
+def _remembered_hotend(state: PrinterState, printer_id: int | None) -> int | None:
+    if printer_id is None:
+        return None
+    from backend.app.services import toolhead_hotend
+
+    return toolhead_hotend.remembered(printer_id) if toolhead_hotend.is_direct_rack(state) else None
+
+
 def printer_state_to_dict(
     state: PrinterState,
     printer_id: int | None = None,
@@ -2007,6 +2051,8 @@ def printer_state_to_dict(
         ],
         "firmware_version": state.firmware_version,
         "developer_mode": state.developer_mode,
+        # Developer Mode off but commands signed through OBN, so control works.
+        "signed_control": control_is_signed(printer_id, state),
         # Filament Track Switch. Both fields have to travel on the WebSocket, not
         # only on the REST status: the frontend shallow-merges each push over its
         # cached status, so a field that is absent here keeps whatever the last
@@ -2112,6 +2158,9 @@ def printer_state_to_dict(
             }
             for n in (state.nozzle_rack or [])
         ],
+        # H3C / P3C: the hotend last seen on the toolhead, which Home picks up
+        # when the toolhead is empty (in memory; REST loads the saved value).
+        "last_hotend_addr": _remembered_hotend(state, printer_id),
         # AMS drying support
         "supports_drying": supports_drying(model, state.firmware_version),
         "supports_drying_while_printing": supports_drying_while_printing(model, state.firmware_version),

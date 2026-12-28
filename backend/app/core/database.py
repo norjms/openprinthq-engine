@@ -409,6 +409,8 @@ NON_FK_ID_REFERENCES: dict[str, tuple[tuple[str, str], ...]] = {
         # printer's id as history; a location keeps the printer it was bound to.
         ("printer_alarms", "printer_id"),
         ("alarm_suppressions", "printer_id"),
+        ("alarm_auto_clears", "printer_id"),
+        ("alarm_auto_clear_events", "printer_id"),
         ("print_failure_events", "printer_id"),
         ("printer_state_intervals", "printer_id"),
         ("locations", "printer_id"),
@@ -6001,6 +6003,8 @@ async def _run_migrations(conn):
         )
     # Migration: optional per-printer WLED preset configuration (#1528).
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN wled_config JSON")
+    # Migration: a Klipper printer's light / chamber sensor picks (null = discover).
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN klipper_overrides JSON")
 
     # Migration: printer-scoped groups (#1727). Defaults off, so no existing
     # group narrows anyone's printers on upgrade; the group_printers table
@@ -8924,6 +8928,12 @@ async def repair_wallet_ledger_internal(session: AsyncSession):
 
 # The ON DELETE rules SQLite doesn't apply itself: hooks on every ORM delete.
 from backend.app.core import sqlite_fk  # noqa: E402, F401
+
+# Open runs stay out of every ORM read of the print log: a hook on every
+# statement. Registered with the others at import: loaded later, it would join
+# the hook list while SQLAlchemy walks it (the first bulk delete loads every
+# model), and that statement fails with "deque mutated during iteration".
+from backend.app.models import print_log as _print_log_hooks  # noqa: E402, F401
 
 # A pipeline job stores its queue entry's final status: hooks on every flush.
 from backend.app.services import pipeline_job_status  # noqa: E402, F401

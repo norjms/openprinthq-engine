@@ -32,8 +32,8 @@ others:
     extended Klipper/Moonraker, Prusa (PrusaLink), OctoPrint, Duet/RepRap,
     FlashForge and MKS connection types.
   - Integration of OrcaSlicer as the built-in slicer via a sidecar service.
-  - Use as the print engine of the OpenPrintHQ farm (openprinthq-farm), which
-    runs it behind its own control plane and web frontend. Each farm is a
+  - Use as the print engine of the OpenPrintHQ farm (farm/ in norjms/openprinthq),
+    which runs it behind its own control plane and web frontend. Each farm is a
     single installation for one team.
   - Product rebranding of user-facing strings (API metadata, notification and
     email sender name, MFA issuer) from "Bambuddy" to "OpenPrintHQ".

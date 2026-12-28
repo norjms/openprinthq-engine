@@ -59,6 +59,7 @@ def apply_status_objects(
     state: PrinterState,
     objects: dict,
     chamber_object: str | None = None,
+    extruders: list[str] | None = None,
 ) -> str | None:
     """Apply one Moonraker status dict onto ``state`` in place.
 
@@ -66,6 +67,9 @@ def apply_status_objects(
     temperature (e.g. ``"temperature_sensor chamber"`` or
     ``"temperature_fan chamber"``), discovered per-printer by the client — the
     name varies by Klipper config. ``None`` skips chamber mapping.
+
+    ``extruders`` are the printer's extruder objects in tool order (discovered
+    from its config); tools after the first are reported as ``tool1``, ``tool2``…
 
     Returns the raw Klipper ``print_stats.state`` seen in this update (e.g.
     ``"printing"``), or ``None`` if this update didn't touch ``print_stats`` —
@@ -85,6 +89,18 @@ def apply_status_objects(
             target = float(extruder["target"])
             temps["nozzle_target"] = target
             temps["nozzle_heating"] = target > 0 and temps.get("nozzle", 0) < target
+
+    # Further tools on a multi-extruder / tool-changer printer: extruder1 is
+    # reported as tool1, extruder2 as tool2, ... (extruder itself stays nozzle).
+    for i, name in enumerate(extruders or []):
+        if i == 0:
+            continue
+        tool = objects.get(name)
+        if isinstance(tool, dict):
+            if "temperature" in tool:
+                temps[f"tool{i}"] = round(float(tool["temperature"]), 1)
+            if "target" in tool:
+                temps[f"tool{i}_target"] = float(tool["target"])
 
     bed = objects.get("heater_bed")
     if isinstance(bed, dict):

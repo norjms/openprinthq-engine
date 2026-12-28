@@ -1239,6 +1239,17 @@
       ],
       "title": "Cleared At"
      },
+     "clears_itself": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Clears Itself"
+     },
      "code": {
       "title": "Code",
       "type": "string"
@@ -5787,6 +5798,221 @@
      "duration_ms"
     ],
     "title": "AuditLogOut",
+    "type": "object"
+   },
+   "AutoClearBody": {
+    "properties": {
+     "by": {
+      "anyOf": [
+       {
+        "maxLength": 100,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "By"
+     },
+     "code": {
+      "maxLength": 40,
+      "title": "Code",
+      "type": "string"
+     },
+     "on": {
+      "title": "On",
+      "type": "boolean"
+     },
+     "source": {
+      "maxLength": 20,
+      "title": "Source",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "code",
+     "on"
+    ],
+    "title": "AutoClearBody",
+    "type": "object"
+   },
+   "AutoClearChoice": {
+    "properties": {
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "last_seen": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Seen"
+     },
+     "message": {
+      "title": "Message",
+      "type": "string"
+     },
+     "note": {
+      "title": "Note",
+      "type": "string"
+     },
+     "on": {
+      "title": "On",
+      "type": "boolean"
+     },
+     "seen": {
+      "title": "Seen",
+      "type": "integer"
+     },
+     "source": {
+      "title": "Source",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "code",
+     "message",
+     "note",
+     "on",
+     "seen",
+     "last_seen"
+    ],
+    "title": "AutoClearChoice",
+    "type": "object"
+   },
+   "AutoClearEventOut": {
+    "properties": {
+     "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+     },
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "job": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Job"
+     },
+     "message": {
+      "title": "Message",
+      "type": "string"
+     },
+     "result": {
+      "enum": [
+       "trying",
+       "went_on",
+       "gave_up",
+       "left_alone",
+       "ended"
+      ],
+      "title": "Result",
+      "type": "string"
+     },
+     "source": {
+      "title": "Source",
+      "type": "string"
+     },
+     "tries": {
+      "title": "Tries",
+      "type": "integer"
+     },
+     "why": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Why"
+     }
+    },
+    "required": [
+     "id",
+     "source",
+     "code",
+     "message",
+     "job",
+     "at",
+     "tries",
+     "result",
+     "why"
+    ],
+    "title": "AutoClearEventOut",
+    "type": "object"
+   },
+   "AutoClearOut": {
+    "properties": {
+     "choices": {
+      "items": {
+       "$ref": "#/components/schemas/AutoClearChoice"
+      },
+      "title": "Choices",
+      "type": "array"
+     },
+     "every_seconds": {
+      "title": "Every Seconds",
+      "type": "integer"
+     },
+     "kept_out": {
+      "items": {
+       "$ref": "#/components/schemas/KeptOut"
+      },
+      "title": "Kept Out",
+      "type": "array"
+     },
+     "max_tries": {
+      "title": "Max Tries",
+      "type": "integer"
+     },
+     "printer_id": {
+      "title": "Printer Id",
+      "type": "integer"
+     },
+     "recent": {
+      "items": {
+       "$ref": "#/components/schemas/AutoClearEventOut"
+      },
+      "title": "Recent",
+      "type": "array"
+     },
+     "window_minutes": {
+      "title": "Window Minutes",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "printer_id",
+     "window_minutes",
+     "every_seconds",
+     "max_tries",
+     "choices",
+     "kept_out",
+     "recent"
+    ],
+    "title": "AutoClearOut",
     "type": "object"
    },
    "AvailableFirmwareVersion": {
@@ -15167,6 +15393,24 @@
     "title": "KProfilesResponse",
     "type": "object"
    },
+   "KeptOut": {
+    "properties": {
+     "what": {
+      "title": "What",
+      "type": "string"
+     },
+     "why": {
+      "title": "Why",
+      "type": "string"
+     }
+    },
+    "required": [
+     "what",
+     "why"
+    ],
+    "title": "KeptOut",
+    "type": "object"
+   },
    "Keys": {
     "properties": {
      "auth": {
@@ -15187,6 +15431,37 @@
      "auth"
     ],
     "title": "Keys",
+    "type": "object"
+   },
+   "KlipperOverrides": {
+    "description": "A Klipper printer's light / chamber sensor picks (object names from its config).",
+    "properties": {
+     "chamber": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chamber"
+     },
+     "light": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Light"
+     }
+    },
+    "title": "KlipperOverrides",
     "type": "object"
    },
    "LDAPProvisionRequest": {
@@ -24296,6 +24571,17 @@
       ],
       "title": "Estimated Cost"
      },
+     "filament_confirmed": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Filament Confirmed"
+     },
      "filament_overrides": {
       "anyOf": [
        {
@@ -25095,6 +25381,17 @@
       "default": 50,
       "title": "Priority",
       "type": "integer"
+     },
+     "project_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project Id"
      },
      "require_previous_success": {
       "title": "Require Previous Success",
@@ -27448,6 +27745,18 @@
       "title": "Is Active",
       "type": "boolean"
      },
+     "klipper_overrides": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Klipper Overrides"
+     },
      "location": {
       "anyOf": [
        {
@@ -27731,9 +28040,16 @@
       "title": "Big Fan2 Speed"
      },
      "chamber_light": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
       "default": false,
-      "title": "Chamber Light",
-      "type": "boolean"
+      "title": "Chamber Light"
      },
      "connected": {
       "title": "Connected",
@@ -27909,10 +28225,33 @@
       "title": "Ipcam",
       "type": "boolean"
      },
+     "klipper_controls": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Klipper Controls"
+     },
      "last_ams_update": {
       "default": 0.0,
       "title": "Last Ams Update",
       "type": "number"
+     },
+     "last_hotend_addr": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Hotend Addr"
      },
      "layer_num": {
       "anyOf": [
@@ -28022,6 +28361,11 @@
      "sdcard": {
       "default": false,
       "title": "Sdcard",
+      "type": "boolean"
+     },
+     "signed_control": {
+      "default": false,
+      "title": "Signed Control",
       "type": "boolean"
      },
      "speed_level": {
@@ -28518,6 +28862,16 @@
        }
       ],
       "title": "Is Active"
+     },
+     "klipper_overrides": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/KlipperOverrides"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "location": {
       "anyOf": [
@@ -29826,6 +30180,24 @@
      }
     },
     "title": "ProjectUpdate",
+    "type": "object"
+   },
+   "ProjectVersionCreate": {
+    "properties": {
+     "label": {
+      "anyOf": [
+       {
+        "maxLength": 120,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     }
+    },
+    "title": "ProjectVersionCreate",
     "type": "object"
    },
    "ProviderType-Output": {
@@ -31286,6 +31658,24 @@
       },
       "title": "Filament Presets",
       "type": "array"
+     },
+     "fit_to_bed": {
+      "default": false,
+      "description": "Re-slice for another printer without changing any object's angle to the bed. The slice is first tried as laid out (the slicer centres the layout on the new bed); when an object then lies outside the print volume it is tried again with the objects arranged on X and Y only, and only when that still does not fit, with arrange also allowed to turn objects flat on the bed (about the vertical axis). Objects are never tipped, flipped or auto-oriented, so the supports a model needs stay the same. Cannot be combined with ``auto_orient``.",
+      "title": "Fit To Bed",
+      "type": "boolean"
+     },
+     "output_folder_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Library folder the sliced file goes into, instead of the source file's own folder: a project's new version, when a project is re-sliced for another printer. The caller must be able to add to it.",
+      "title": "Output Folder Id"
      },
      "plate": {
       "anyOf": [
@@ -70400,6 +70790,110 @@
     ]
    }
   },
+  "/api/v1/printers/{printer_id}/auto-clear": {
+   "get": {
+    "description": "The alerts this printer can clear by itself, which of them are on, what is never offered, and what was done.",
+    "operationId": "alarms_get_auto_clear",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "printer_id",
+      "required": true,
+      "schema": {
+       "title": "Printer Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AutoClearOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Auto Clear",
+    "tags": [
+     "alarms"
+    ]
+   },
+   "put": {
+    "description": "Turn one of them on or off. When it pauses a print near its start, the engine tells the printer to go on.",
+    "operationId": "alarms_set_auto_clear",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "printer_id",
+      "required": true,
+      "schema": {
+       "title": "Printer Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AutoClearBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AutoClearOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Set Auto Clear",
+    "tags": [
+     "alarms"
+    ]
+   }
+  },
   "/api/v1/printers/{printer_id}/bed-jog": {
    "post": {
     "description": "Adjust the nozzle-bed gap by a relative distance.\n\nEmits a short G-code sequence via MQTT.\n\nSoft-endstop policy (#2579). **Nothing clamps this move.** Bambu's firmware\ndoes not enforce its soft endstops on G-code arriving over MQTT \u2014 measured\nby logging the exact bytes to an H2D sitting at its Z limit: a clean\n``G91 / G1 Z-1.00 F600 / G90`` with no ``M211`` ran straight past, while the\nprinter's own touchscreen refuses the identical move, because the\ntouchscreen goes through the motion planner and ``gcode_line`` does not.\nPush-status carries no axis position either, so there is nothing to clamp\nagainst on this side. Treat every jog as unguarded; the jog popover says so\nto the user, and a dead-reckoning clamp (track Z from a home, refuse\nout-of-range moves) is the only real fix and is not built.\n\nWhat Bambuddy stopped doing is making it worse. The old code wrapped every\nmove in ``M211 S0`` / ``M211 S1`` and the UI sent ``force`` on every jog, so\nthe limits came off on every bed move \u2014 and ``M211 S0`` disables them\n*globally*, which broke the touchscreen's protection too until the printer\nwas power-cycled. That is the one genuine Bambuddy bug in #2579. This\nendpoint now emits a bare relative move and never touches ``M211`` at all,\nwhich leaves the touchscreen protected. It does not send ``M211 S1``\neither: that was an unverified attempt to re-enable a printer an older\nbuild had disabled, and on real hardware the jog moved past the limit\n*with* it. A printer left in that state is recovered with one power cycle.\n\nDirection (#1334, and the API half of it reported by @AQU4R1U5). ``Z``\nis the nozzle-to-bed gap on every Bambu model, by definition of the\ncoordinate system rather than by convention: ``G1 Z+`` opens the gap\nwhether the bed drops away (X1 / P1 / H2, where Bambu's end G-code\nparks with ``G1 Z{max_layer_z + 100}``) or the toolhead rises\n(A1 / A1 Mini / A2L). The finish-photo plate restore relies on exactly\nthat and needs no model branch \u2014 see ``_restore_plate_for_finish_photo``.\n\nSo ``distance`` goes onto the wire unchanged, and one API call means one\nphysical thing on every printer: positive is always the safe direction.\nThis endpoint used to invert the sign on A1 models, which made a\ndocumented model-independent parameter mean the opposite thing there \u2014\n``distance=5``, asking for clearance, drove the toolhead at the plate.\n\nWhat #1334 actually reported is a *label* problem, and it belongs to the\nUI: the arrow says \"move the plate up\", and on a bed-slinger the plate\ndoes not move in Z at all, so closing the gap shows up as the toolhead\ndiving. Which way an arrow points is a question about the machine in\nfront of the user, not about the G-code, so the printer card decides it\n(``isBedSlinger`` in ``frontend/src/utils/bedSlinger.ts``) and sends the\ngap it wants. Nothing here needs to know the model.",
@@ -73266,7 +73760,7 @@
   },
   "/api/v1/printers/{printer_id}/home-axes": {
    "post": {
-    "description": "Run the printer's full auto-home sequence via bare `G28`.\n\nBambu printers (H2C / H2D / H2S / X1 family) home the Z axis by moving\nthe BED UP toward an endstop at the top of travel. If the toolhead is\nnot already parked out of the way, a bare `G28 Z` will crash the bed\ninto the toolhead \u2014 #1052 reported exactly that on H2C: the bed rose\nwithout stopping at a safe height because `G28 Z` skipped the\ntoolhead-park step that a full `G28` runs first.\n\nThe endpoint therefore ignores the `axes` argument and always sends a\nbare `G28`, which the firmware expands into a safe multi-step sequence\n(park toolhead \u2192 home XY \u2192 home Z). The argument is kept only for\nbackward-compat with existing clients; sending an invalid value still\nreturns 400 so typos surface instead of silently proceeding.",
+    "description": "Run the printer's full auto-home sequence via bare `G28`.\n\nBambu printers (H2C / H2D / H2S / X1 family) home the Z axis by moving\nthe BED UP toward an endstop at the top of travel. If the toolhead is\nnot already parked out of the way, a bare `G28 Z` will crash the bed\ninto the toolhead \u2014 #1052 reported exactly that on H2C: the bed rose\nwithout stopping at a safe height because `G28 Z` skipped the\ntoolhead-park step that a full `G28` runs first.\n\nThe endpoint therefore ignores the `axes` argument and always sends a\nbare `G28`, which the firmware expands into a safe multi-step sequence\n(park toolhead \u2192 home XY \u2192 home Z). The argument is kept only for\nbackward-compat with existing clients; sending an invalid value still\nreturns 400 so typos surface instead of silently proceeding.\n\nThe H3C and P3C home Z on the hotend, and their print end G-code parks it\nin the rack, so a bare `G28` on an idle one fails with HMS 0300_0003 (\"No\nTool detected on the Toolhead\"). When the toolhead is empty the endpoint\nfirst picks up a hotend \u2014 ``hotend``, else the one last seen on the\ntoolhead \u2014 with Bambu Studio's ``nozzle_exchange``, the order Bambu's own\nstart G-code uses (pick the hotend, then home Z), and sends `G28` once the\nprinter reports it mounted. With no ``hotend`` and none remembered it\nanswers 409 ``hotend_needed`` with the rack's hotends, for the caller to\nask which one.",
     "operationId": "printers_home_axes",
     "parameters": [
      {
@@ -73288,6 +73782,26 @@
        "description": "Legacy; accepted values are 'z' | 'xy' | 'all'. Always runs the printer's full auto-home sequence \u2014 see below.",
        "title": "Axes",
        "type": "string"
+      }
+     },
+     {
+      "description": "H3C / P3C: rack position (addr_id) of the hotend to pick up first when the toolhead is empty. Defaults to the hotend last seen on the toolhead.",
+      "in": "query",
+      "name": "hotend",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maximum": 15,
+         "minimum": 0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "H3C / P3C: rack position (addr_id) of the hotend to pick up first when the toolhead is empty. Defaults to the hotend last seen on the toolhead.",
+       "title": "Hotend"
       }
      }
     ],
@@ -74052,7 +74566,7 @@
   },
   "/api/v1/printers/{printer_id}/loaded": {
    "get": {
-    "description": "What is installed: per slot the assigned spool, its extruder and live tray data.",
+    "description": "What is installed: per slot the assigned spool, its extruder and live tray data. With a Filament Track Switch\nthe external holder is left out: no print can use it while the switch is connected.",
     "operationId": "printers_get_printer_loaded",
     "parameters": [
      {
@@ -75899,14 +76413,14 @@
       }
      },
      {
-      "description": "Nozzle/extruder index (0=right/default, 1=left)",
+      "description": "Nozzle/extruder index. Bambu dual-nozzle: 0=right/default, 1=left. Klipper: the extruder index (0=extruder, 1=extruder1, ...)",
       "in": "query",
       "name": "nozzle",
       "required": false,
       "schema": {
        "default": 0,
-       "description": "Nozzle/extruder index (0=right/default, 1=left)",
-       "maximum": 1,
+       "description": "Nozzle/extruder index. Bambu dual-nozzle: 0=right/default, 1=left. Klipper: the extruder index (0=extruder, 1=extruder1, ...)",
+       "maximum": 15,
        "minimum": 0,
        "title": "Nozzle",
        "type": "integer"
@@ -77527,6 +78041,113 @@
      }
     ],
     "summary": "Get Project Timeline",
+    "tags": [
+     "projects"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/versions": {
+   "get": {
+    "description": "The project's versions, newest first, each with its files (the project file and the sliced plates).\n\nFiles straight in the project's top folder, or in other folders linked to it, come as one more entry named\nafter that folder, so files added before versions existed are listed too. Only files the caller may read.",
+    "operationId": "projects_list_project_versions",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "title": "Project Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Project Versions",
+    "tags": [
+     "projects"
+    ]
+   },
+   "post": {
+    "description": "Start a new version of a project: a folder for one send's files, under the project's own folder.\n\nAnswers the folder to upload into (``POST /library/files?folder_id=``). The slicer add-on makes one per\nedited project it sends; files uploaded there count toward the project like any file in its folders.",
+    "operationId": "projects_create_project_version",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "title": "Project Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/ProjectVersionCreate"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Data"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Create Project Version",
     "tags": [
      "projects"
     ]

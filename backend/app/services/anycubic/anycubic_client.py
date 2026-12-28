@@ -52,6 +52,12 @@ _ACTIVE = frozenset({"RUNNING", "PAUSE", "PREPARE"})
 LIGHT_CHAMBER = 2
 
 
+def _said(msg) -> str:
+    """The words of a report's msg, which is often only "done" or "success"."""
+    text = str(msg or "").strip()
+    return "" if text.lower() in ("done", "success", "ok", "failed", "error") else text[:2000]
+
+
 class AnycubicClient:
     """Anycubic LAN-mode MQTT client. Satisfies ``PrinterClient``."""
 
@@ -223,6 +229,16 @@ class AnycubicClient:
             return
         msg_type = topic.rsplit("/", 2)[-2]
         data = body.get("data")
+        if msg_type == "print":
+            # 200 is all well; other codes say what went wrong, sometimes with a message.
+            code = body.get("code")
+            bad = code not in (None, 0, 200, "0", "200") and str(body.get("state") or "").lower() not in (
+                "done",
+                "finished",
+            )
+            self.state.raw_data["printer_faults"] = (
+                [{"code": str(code), "message": _said(body.get("msg"))}] if bad else []
+            )
         mapped: str | None = None
         if msg_type == "info" and isinstance(data, dict):
             mapped = apply_info(self.state, data)

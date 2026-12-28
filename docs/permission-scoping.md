@@ -115,8 +115,8 @@ a route, depend on `get_printer_scope` and filter with `apply_printer_scope`
 (printer queries), `column_in_scope` (tables keyed by `printer_id`) or
 `ensure_printer_visible`.
 
-Artisan Hub talks to the engine with an API key whose owner is unlimited, so
-it keeps seeing the whole farm.
+The OpenPrintHQ hub talks to the engine with an API key whose owner is
+unlimited, so it keeps seeing the whole farm.
 
 The Slack / Discord chat agent acts as the linked engine user: its in-process API
 calls carry that user's token, so the scope guard applies, and it filters its printer

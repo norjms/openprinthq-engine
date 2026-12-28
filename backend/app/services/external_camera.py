@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import functools
 import ipaddress
+import json
 import logging
 import re
 import shutil
@@ -25,6 +26,7 @@ import aiohttp
 
 from backend.app.core.logging_filters import redact_url_credentials
 from backend.app.services.endpoint_backoff import EndpointBackoff
+from backend.app.utils.camera_url import proper_camera_url
 from backend.app.utils.ffmpeg_output import (
     FFMPEG_RTSP_LOGLEVEL,
     NO_FFMPEG_OUTPUT,
@@ -135,7 +137,8 @@ def _sanitize_camera_url(url: str, allowed_schemes: tuple[str, ...] = ("http", "
         Sanitized URL string if valid, None otherwise
     """
     try:
-        parsed = urlparse(url)
+        # One stored before logins were encoded on saving, or only tested, may hold a plain password.
+        parsed = urlparse(proper_camera_url(url) or "")
         if not parsed.scheme or not parsed.netloc:
             return None
 
@@ -870,6 +873,81 @@ def _log_snapshot_failure(safe_url: str, message: str, *args) -> None:
         logger.log(level, message, *args)
 
 
+# Snapmaker U1 on stock firmware: its camera writes camera/monitor.jpg in
+# Moonraker's camera file root only for a while after something asks for it,
+# with the JSON-RPC camera.start_monitor over Moonraker's websocket (Moonraker
+# refuses it over HTTP). The Snapmaker app sends it while it shows the camera.
+# A camera set up as a snapshot of that file is woken here before a poll when
+# the last wake is older than _MONITOR_WAKE_EVERY, so the picture stays live
+# with the app closed.
+_MONITOR_PATH = "/server/files/camera/monitor.jpg"
+_MONITOR_WAKE_EVERY = 20.0
+_MONITOR_FRESH_WAIT = 3.0
+_monitor_woken_at: dict[str, float] = {}
+
+
+def _monitor_ws_url(url: str) -> str | None:
+    """Moonraker websocket URL for a camera/monitor.jpg snapshot URL, else None."""
+    parsed = urlparse(url)
+    if parsed.scheme != "http" or parsed.path != _MONITOR_PATH or not parsed.hostname:
+        return None
+    netloc = parsed.netloc.rsplit("@", 1)[-1]
+    return f"ws://{netloc}/websocket"
+
+
+async def _wake_monitor(url: str) -> bool:
+    """Send camera.start_monitor when a wake is due. True when one was accepted now."""
+    ws_url = _monitor_ws_url(url)
+    if not ws_url:
+        return False
+    now = time.monotonic()
+    last = _monitor_woken_at.get(ws_url)
+    if last is not None and now - last < _MONITOR_WAKE_EVERY:
+        return False
+    _monitor_woken_at[ws_url] = now
+    from websockets.asyncio.client import connect as ws_connect
+
+    request = {"jsonrpc": "2.0", "method": "camera.start_monitor", "params": {"domain": "lan", "interval": 0}, "id": 1}
+    try:
+        async with asyncio.timeout(3), ws_connect(ws_url, open_timeout=3) as ws:
+            await ws.send(json.dumps(request))
+            while True:
+                reply = json.loads(await ws.recv())
+                if reply.get("id") == 1:
+                    break
+    except Exception as exc:  # noqa: BLE001 — best effort, the poll goes on
+        logger.debug("Camera monitor wake failed for %s: %s", ws_url, exc)
+        return False
+    if "error" in reply:
+        logger.debug("Camera monitor wake refused by %s: %s", ws_url, reply["error"])
+        return False
+    return True
+
+
+async def _await_fresh_monitor_frame(url: str) -> None:
+    """After a wake, wait (up to _MONITOR_FRESH_WAIT) until the still is rewritten.
+
+    Compares Last-Modified with the stale copy, not with the clock, so a
+    printer whose clock is off does not matter.
+    """
+    deadline = time.monotonic() + _MONITOR_FRESH_WAIT
+    first: str | None = None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_MONITOR_FRESH_WAIT)) as session:
+            while time.monotonic() < deadline:
+                async with session.head(url, allow_redirects=False) as response:
+                    stamp = response.headers.get("Last-Modified")
+                if stamp is None:
+                    return
+                if first is None:
+                    first = stamp
+                elif stamp != first:
+                    return
+                await asyncio.sleep(0.25)
+    except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+        logger.debug("Camera monitor freshness check failed: %s", exc)
+
+
 async def _capture_snapshot(url: str, timeout: int, force: bool = False) -> bytes | None:
     """Fetch snapshot from HTTP URL.
 
@@ -895,6 +973,9 @@ async def _capture_snapshot(url: str, timeout: int, force: bool = False) -> byte
         # the point: it is what stops an off printer from generating traffic.
         logger.debug("Snapshot skipped, endpoint backing off: %s...", safe_url[:50])
         return None
+
+    if await _wake_monitor(safe_url):
+        await _await_fresh_monitor_frame(safe_url)
 
     try:
         # One deadline for every redirect and the read, as the client's own
@@ -1041,7 +1122,6 @@ async def generate_mjpeg_stream(
         MJPEG frame data with HTTP multipart boundaries
     """
     frame_interval = 1.0 / max(fps, 1)
-    last_frame_time = 0.0
 
     def _publish(frame: bytes) -> bytes:
         """Hand the raw frame to on_frame, then format it for the wire."""
@@ -1087,11 +1167,10 @@ async def generate_mjpeg_stream(
 
     if camera_type == "mjpeg":
         # Proxy MJPEG stream directly, reconnecting after routine drops.
+        pace = _FramePacer(frame_interval)
         async with contextlib.aclosing(_reconnecting(lambda: _stream_mjpeg(url), "MJPEG")) as frames:
             async for frame in frames:
-                current_time = asyncio.get_event_loop().time()
-                if current_time - last_frame_time >= frame_interval:
-                    last_frame_time = current_time
+                if pace.take(asyncio.get_event_loop().time()):
                     yield _publish(frame)
 
     elif camera_type == "rtsp":
@@ -1123,6 +1202,31 @@ async def generate_mjpeg_stream(
             except (aiohttp.ClientError, OSError) as e:
                 logger.warning("Snapshot poll failed: %s", e)
                 await asyncio.sleep(frame_interval)
+
+
+class _FramePacer:
+    """Passes frames from a faster source at the asked rate.
+
+    Each pass is due one interval after the last one was due, not after the
+    frame that happened to pass, so jitter in when frames arrive no longer
+    costs frames: an 18 fps camera asked for 10 fps gave 7.7 fps when every
+    frame had to be a full interval after the last one sent (a frame 2 ms
+    early was dropped and the next was 55 ms late). After a gap longer than
+    an interval the schedule restarts, so no burst makes up for lost time.
+    """
+
+    def __init__(self, interval: float) -> None:
+        self.interval = interval
+        self.due: float | None = None
+
+    def take(self, now: float) -> bool:
+        if self.due is None or now - self.due > self.interval:
+            self.due = now + self.interval
+            return True
+        if now >= self.due:
+            self.due += self.interval
+            return True
+        return False
 
 
 def _format_mjpeg_frame(frame: bytes) -> bytes:

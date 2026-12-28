@@ -1,6 +1,7 @@
 """Print scheduler service - processes the print queue."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -39,6 +40,7 @@ from backend.app.services import (
     drying_preflight,
     filament_match as fm,
     kprofile_drift,
+    plate_gcode,
     print_dispatch_context,
     stock_forecast,
 )
@@ -90,6 +92,7 @@ from backend.app.utils.archive_paths import archive_photos_dir
 from backend.app.utils.color_utils import perceptual_color_distance
 from backend.app.utils.filament_types import canonical_filament_type
 from backend.app.utils.filename import InvalidFilenameError, derive_remote_filename, validate_print_filename
+from backend.app.utils.fts_routing import external_trays, switch_installed, usable_trays
 from backend.app.utils.library_paths import move_library_photos
 from backend.app.utils.local_time import utcnow_naive
 from backend.app.utils.printer_models import (
@@ -4306,10 +4309,26 @@ class PrintScheduler:
         if status is None:
             return None
         loaded = self._build_loaded_filaments(status)
-        if not loaded:
+        if not loaded and not self._external_left_out(status):
             return None
-        fts = bool(getattr(getattr(status, "fila_switch", None), "installed", False))
-        return fm.match(ctx["requirements"], loaded, ctx["level"], ctx["groups"], ctx["aliases"], fts)
+        return self._match_loaded(ctx, loaded, status)
+
+    @staticmethod
+    def _external_left_out(status) -> bool:
+        """Whether the printer has a spool on its external holder that a Filament Track Switch keeps it from using."""
+        raw = getattr(status, "raw_data", None) or {}
+        return switch_installed(status) and any(
+            isinstance(vt, dict) and vt.get("tray_type") for vt in raw.get("vt_tray") or []
+        )
+
+    def _match_loaded(self, ctx: dict, loaded: list[dict], status) -> fm.MatchResult:
+        """How what is loaded fits the item; a job that doesn't fit says so when the external spool is the reason."""
+        res = fm.match(
+            ctx["requirements"], loaded, ctx["level"], ctx["groups"], ctx["aliases"], switch_installed(status)
+        )
+        if not res.ok and self._external_left_out(status):
+            res.remark = "its external spool can't print while the Filament Track Switch is connected"
+        return res
 
     async def _hold_for_filament(self, db: AsyncSession, item: PrintQueueItem, printer_id: int, fctx: dict) -> bool:
         """Check the item's filament on the printer it is about to go to.
@@ -4326,7 +4345,7 @@ class PrintScheduler:
             return False
         status = printer_manager.get_status(printer_id)
         loaded = self._build_loaded_filaments(status) if status is not None else []
-        if not loaded:
+        if not loaded and not self._external_left_out(status):
             return False
         stored = None
         if item.ams_mapping:
@@ -4340,8 +4359,7 @@ class PrintScheduler:
                 item.filament_unmatched = None
                 await db.commit()
             return False
-        fts = bool(getattr(getattr(status, "fila_switch", None), "installed", False))
-        best = fm.match(ctx["requirements"], loaded, ctx["level"], ctx["groups"], ctx["aliases"], fts)
+        best = self._match_loaded(ctx, loaded, status)
         if best.ok:
             item.ams_mapping = json.dumps(best.mapping)
             item.filament_unmatched = None
@@ -4418,7 +4436,7 @@ class PrintScheduler:
             status = printer_manager.get_status(printer_id)
             if not status:
                 return [f"{o.get('type', '?')} ({o.get('color_name') or o.get('color', '?')})" for o in force_overrides]
-            raw_data = status.raw_data
+            raw_data = usable_trays(status)
 
         # Build loaded (type, colour, tray_info_idx) triples from AMS and external spool.
         loaded: list[tuple[str, str, str]] = []
@@ -4476,7 +4494,7 @@ class PrintScheduler:
             status = printer_manager.get_status(printer_id)
             if not status:
                 return required_types  # Can't determine, assume all missing
-            raw_data = status.raw_data
+            raw_data = usable_trays(status)
 
         # Collect all filament types loaded on this printer (AMS units + external spool)
         # Use canonical types so equivalence groups (e.g. PA-CF/PA12-CF/PAHT-CF) match.
@@ -4516,7 +4534,7 @@ class PrintScheduler:
             status = printer_manager.get_status(printer_id)
             if not status:
                 return 0
-            raw_data = status.raw_data
+            raw_data = usable_trays(status)
 
         # Collect loaded filaments' type+color pairs
         loaded: set[tuple[str, str]] = set()
@@ -4561,7 +4579,7 @@ class PrintScheduler:
         safe to act on.
         """
         status = printer_manager.get_status(printer_id)
-        raw = (status.raw_data if status else None) or {}
+        raw = usable_trays(status) if status else {}
         for ams_unit in raw.get("ams") or []:
             if any(tray.get("tray_type") for tray in ams_unit.get("tray", [])):
                 return raw
@@ -4982,6 +5000,17 @@ class PrintScheduler:
         if status is None:
             return None
 
+        if switch_installed(status):
+            # Before anything else: the printer stops such a print at its first
+            # filament, whatever is or isn't loaded elsewhere.
+            holders = TrayLayout.from_state(status)
+            for index, tray in enumerate(stored_mapping):
+                if _is_tray_id(tray) and tray >= 0 and (tray >= 254 or holders.is_external(tray)):
+                    return (
+                        f"slot {index + 1} points at the external spool, which can't print "
+                        "while the Filament Track Switch is connected"
+                    )
+
         loaded = self._build_loaded_filaments(status)
         if not loaded:
             # Nothing reported yet (reconnect, first push pending). Saying
@@ -5230,7 +5259,7 @@ class PrintScheduler:
         # an AMS on the *other* nozzle, and the matcher falls through to a
         # same-type wrong-colour spool on the target nozzle — the H2C + FTS
         # wrong-filament bug (#2186). Mirrors the frontend skip added for #1162.
-        fts_installed = bool(getattr(getattr(status, "fila_switch", None), "installed", False))
+        fts_installed = switch_installed(status)
 
         # Get filament requirements from source file
         filament_reqs = await self._get_filament_requirements(db, item)
@@ -5425,8 +5454,9 @@ class PrintScheduler:
         ams_extruder_map = status.raw_data.get("ams_extruder_map", {})
 
         # Routes external spools to an extruder (#2771). Mirrors
-        # `buildLoadedFilaments` in the frontend.
-        vt_trays = status.raw_data.get("vt_tray") or []
+        # `buildLoadedFilaments` in the frontend. None with a Filament Track
+        # Switch, which keeps the printer from printing from its external holder.
+        vt_trays = external_trays(status)
         is_dual_nozzle = reports_two_nozzles(status)
 
         # Parse AMS units from raw_data
@@ -9715,6 +9745,19 @@ class PrintScheduler:
         except Exception:
             pass  # toast is best-effort
 
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _plain_gcode(item: PrintQueueItem, filename: str, file_path: Path):
+        """The file as plain G-code: itself, or its plate's out of a sliced 3MF, gone again afterwards."""
+        if not plate_gcode.is_sliced_3mf(filename):
+            yield file_path
+            return
+        plain = await asyncio.to_thread(plate_gcode.extract, file_path, item.plate_id)
+        try:
+            yield plain
+        finally:
+            plain.unlink(missing_ok=True)
+
     async def _start_print_klipper(self, db: AsyncSession, item: PrintQueueItem, printer: Printer):
         """Dispatch a queued print to a Klipper/Moonraker printer (live-only).
 
@@ -9748,21 +9791,25 @@ class PrintScheduler:
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
 
-        if not filename.lower().endswith(".gcode"):
-            _fail("Klipper printers can only print plain .gcode files (a .gcode.3mf is a Bambu container)")
+        if not filename.lower().endswith((".gcode", ".gcode.3mf")):
+            _fail("Klipper printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         try:
-            await moonraker_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_port or 7125,
-                str(file_path),
-                remote_name=remote_name,
-                api_key=printer.moonraker_api_key,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await moonraker_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_port or 7125,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    api_key=printer.moonraker_api_key,
+                )
+                # Creality CFS / QIDI Box: slot-by-slot colour remap (#52), and the toolheads someone picked on a
+                # printer that takes a map. None when the printer has neither or the file declares nothing.
+                slot_mapping = await self._external_slot_mapping(item, gcode_path)
         except Exception as e:
             logger.error("Queue item %s: Moonraker upload failed: %s", item.id, e)
             _fail(f"Failed to upload to Moonraker: {e}")
@@ -9773,17 +9820,20 @@ class PrintScheduler:
         # Credit the owner so on_print_complete can attribute the PrintLogEntry.
         await self._propagate_owner_to_printer_manager(db, item)
 
-        # Creality CFS / QIDI Box: slot-by-slot colour remap (#52). None when
-        # the printer has no multi-material unit or the file declares nothing.
-        slot_mapping = await self._external_slot_mapping(item, file_path)
-
         # Mark printing BEFORE sending the command (crash-safety, mirrors the
         # Bambu path — a phantom "printing" is safer than a phantom reprint).
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
 
-        if not printer_manager.start_print(item.printer_id, remote_name, ams_mapping=slot_mapping):
+        if not printer_manager.start_print(
+            printer.id,
+            remote_name,
+            ams_mapping=slot_mapping,
+            bed_levelling=item.bed_levelling,
+            flow_cali=item.flow_cali,
+            timelapse=bool(item.timelapse),
+        ):
             _fail("Failed to start print on Klipper printer")
             await db.commit()
             await self._power_off_if_needed(db, item)
@@ -9810,7 +9860,10 @@ class PrintScheduler:
 
         status = printer_manager.get_status(item.printer_id)
         units = units_from_state(status) if status else []
-        if not units:
+        # Toolheads that take a map (Snapmaker U1) print as sliced unless someone picked the toolheads: the nozzle in
+        # each can differ, so nothing is moved on its own.
+        toolheads = bool(status and (getattr(status, "raw_data", None) or {}).get("toolhead_map"))
+        if not units and not (toolheads and item.ams_mapping):
             return None
 
         stored: list | None = None
@@ -9823,6 +9876,8 @@ class PrintScheduler:
             if all(isinstance(v, int) for v in stored):
                 logger.info("Queue item %s: using stored slot mapping %s", item.id, stored)
                 return stored
+        if not units:
+            return None
 
         required = await asyncio.to_thread(parse_gcode_filaments, file_path)
         if not required:
@@ -10014,18 +10069,18 @@ class PrintScheduler:
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
         # PrusaLink printers also take binary G-code (.bgcode, the MK4 default).
-        allowed = (".gcode", ".bgcode") if printer.connection_type == "prusalink" else (".gcode",)
+        allowed = (".gcode", ".gcode.3mf") + ((".bgcode",) if printer.connection_type == "prusalink" else ())
         if not filename.lower().endswith(allowed):
             _fail(
-                "PrusaLink printers can only print .gcode or .bgcode files"
+                "PrusaLink printers can only print sliced files (.gcode, .bgcode or .gcode.3mf)"
                 if printer.connection_type == "prusalink"
-                else "OctoPrint printers can only print plain .gcode files"
+                else "OctoPrint printers can only print sliced files (.gcode or .gcode.3mf)"
             )
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         flavor = "prusalink" if printer.connection_type == "prusalink" else "octoprint"
         await self._propagate_owner_to_printer_manager(db, item)
         item.status = "printing"
@@ -10034,15 +10089,16 @@ class PrintScheduler:
 
         try:
             # Upload with auto-print — OctoPrint selects+prints, PrusaLink prints.
-            await octoprint_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_port or 80,
-                str(file_path),
-                remote_name=remote_name,
-                api_key=printer.moonraker_api_key,
-                flavor=flavor,
-                start_print=True,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await octoprint_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_port or 80,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    api_key=printer.moonraker_api_key,
+                    flavor=flavor,
+                    start_print=True,
+                )
         except Exception as e:
             logger.error("Queue item %s: OctoPrint upload failed: %s", item.id, e)
             _fail(f"Failed to upload/start on OctoPrint: {e}")
@@ -11738,6 +11794,8 @@ class PrintScheduler:
         is for a printer that might still come good, which this one cannot
         (#2732). It fails the item on the spot with the actual reason instead.
         """
+        from backend.app.services import alarm_feed
+
         last_status = None
         landed_on_subtask = False
         # Latched, not level-tested: state.hms_errors is rebuilt from scratch on
@@ -11823,10 +11881,23 @@ class PrintScheduler:
                 landed_on_subtask = True
                 break
 
+        # On the printer's own status, not only on the queue item.
+        async def _say_not_started(stage: str) -> None:
+            try:
+                await alarm_feed.print_not_started(printer_id, stage)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Queue item %s: start alarm for printer %d: %s", queue_item_id, printer_id, e)
+
         if landed_on_subtask and not command_rejected:
             phase_b_deadline = time.monotonic() + phase_b_timeout
+            said_waiting = False
             while time.monotonic() < phase_b_deadline:
                 await asyncio.sleep(poll_interval)
+                # An H2D takes up to 50 seconds to start; past Phase A's own
+                # window something is wrong, minutes before the job goes back.
+                if not said_waiting and time.monotonic() - watch_started >= timeout:
+                    said_waiting = True
+                    await _say_not_started("waiting")
                 status = printer_manager.get_status(printer_id)
                 if not status:
                     scheduler._release_dispatch_hold(printer_id)
@@ -11980,6 +12051,11 @@ class PrintScheduler:
             scheduler._forget_unstarted_print(queue_item_id, unless_printing=True, keep_expected=True)
         elif revert_outcome == "already_moved_on":
             scheduler._sent_unstarted_print.pop(queue_item_id, None)
+
+        if revert_outcome in ("gave_up", "reverted"):
+            await _say_not_started("again" if revert_outcome == "reverted" else "stopped")
+        else:
+            alarm_feed.print_not_waited_for(printer_id)
 
         if revert_outcome == "already_moved_on":
             # Preserves the pre-#1370 early-return: if on_print_complete (or any

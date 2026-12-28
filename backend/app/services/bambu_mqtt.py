@@ -1313,8 +1313,10 @@ class PrinterState:
     airduct_mode: int = 0
     # Print speed level (1=silent, 2=standard, 3=sport, 4=ludicrous)
     speed_level: int = 2
-    # Chamber light on/off
-    chamber_light: bool = False
+    # Chamber light on/off. None = the printer has no light the engine can
+    # switch (a Klipper printer whose config defines none, or several and none
+    # picked yet), so UIs hide the light control.
+    chamber_light: bool | None = False
     # Active extruder for dual nozzle (0=right, 1=left) - from device.extruder.info[X].hnow
     active_extruder: int = 0
     # Currently loaded tray (global ID): 254/255 = external spools, 255 = no filament on legacy printers
@@ -1387,6 +1389,13 @@ class PrinterState:
     # live rather than derived from the queued job.
     nozzle_rack_src_id: int | None = None
     nozzle_rack_tar_id: int | None = None
+    # H3C / P3C hotend rack (device.holder): `stat` is what the rack is doing
+    # (0 idle, 9 picking a hotend, 8 placing one ... Bambu Studio
+    # DevNozzleRack::RackStatus) and `job` the rack job running (0 none).
+    # None until the printer has reported them. Home waits for both to read 0
+    # after it has a hotend picked up.
+    hotend_rack_status: int | None = None
+    hotend_rack_job: int | None = None
     # Timestamp of last AMS data update (for RFID refresh detection)
     last_ams_update: float = 0.0
     # Printable objects for skip object functionality: {identify_id: object_name}
@@ -1797,6 +1806,8 @@ class BambuMQTTClient:
         self._message_log: deque[MQTTLogEntry] = deque(maxlen=100)
         self._logging_enabled: bool = False
         self._last_message_time: float = 0.0  # Track when we last received a message
+        # command -> when one was last sent (monotonic): services/auto_clear.py leaves a pause somebody sent alone.
+        self.control_sent: dict[str, float] = {}
         # Bambuddy's own FTP uploads to this printer (#3538): an A1 publishes
         # nothing while it receives a large file, which is not a stale link.
         self._uploads_in_flight: int = 0
@@ -6046,6 +6057,15 @@ class BambuMQTTClient:
             device = data["device"]
             nozzle_data = device.get("nozzle", {})
 
+            # H3C / P3C hotend rack state (Bambu Studio ParseRackInfoV1_0).
+            # Pushed field by field, so an absent key keeps the last value.
+            holder = device.get("holder")
+            if isinstance(holder, dict):
+                for key, attr in (("stat", "hotend_rack_status"), ("job", "hotend_rack_job")):
+                    value = holder.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        setattr(self.state, attr, value)
+
             # H2C rack position (#2800). `tar_id` is where the carriage is
             # headed, `src_id` where it came from; mid-swap they differ, so
             # dispatch prefers tar_id and falls back to src_id. Both are
@@ -7005,6 +7025,8 @@ class BambuMQTTClient:
             # only for the explicit "on" state — for "auto" the bool is false and
             # the int carries the intent, exactly as BambuStudio's SelectMachine
             # sends it. Unknown values fall back to auto.
+            from backend.app.utils.printer_models import has_nozzle_offsets
+
             _tristate_wire = {"off": 0, "on": 1, "auto": 2}
             bed_level_int = _tristate_wire.get(bed_levelling, 2)
             flow_cali_int = _tristate_wire.get(flow_cali, 2)
@@ -7048,10 +7070,11 @@ class BambuMQTTClient:
                     # 0 = never, 1 = force, 2 = auto (skip if recent). #1721 saw
                     # stage 39 ("Nozzle offset calibration") still queued on 2 —
                     # again the auto contract, not a failure to suppress.
-                    # BambuStudio exposes the toggle only for dual-nozzle
-                    # (H2D/H2D Pro/H2C/X2D); single-nozzle prints resolve to 0 so
-                    # firmware never runs a calibration the head doesn't support.
-                    "nozzle_offset_cali": nozzle_cali_int if is_dual_nozzle else 0,
+                    # The slicers expose the toggle for dual-nozzle printers
+                    # (H2D/H2D Pro/H2C/X2D) and for those with a hotend per AMS
+                    # slot (H3C/P3C); the others resolve to 0 so firmware never
+                    # runs a calibration the head doesn't support.
+                    "nozzle_offset_cali": nozzle_cali_int if is_dual_nozzle or has_nozzle_offsets(self.model) else 0,
                     "subtask_name": filename.replace(".3mf", "").replace(".gcode", ""),
                     "profile_id": "0",
                     "project_id": submission_id,
@@ -8206,6 +8229,22 @@ class BambuMQTTClient:
 
         return True
 
+    def control_is_signed(self) -> bool:
+        """True when this printer's control commands reach it signed through OBN.
+
+        That is the case :meth:`_send_control` handles: Developer Mode is off, so
+        the firmware verifies every ``print`` command, and the OBN signer is
+        present with the printer's address and access code to sign them. Moves,
+        temperatures and prints then work, so a "turn on Developer Mode" warning
+        would be wrong; the status reports this so the UI can tell.
+        """
+        return (
+            self.state.developer_mode is False
+            and bool(self.ip_address)
+            and bool(self.access_code)
+            and bambu_signed_control.available()
+        )
+
     def _send_control(self, command: dict, qos: int = 1) -> bool:
         """Publish one command, signed through OBN when the printer requires it.
 
@@ -8223,6 +8262,8 @@ class BambuMQTTClient:
         milliseconds).
         """
         body = command.get("print")
+        if isinstance(body, dict) and body.get("command"):
+            self.control_sent[str(body["command"])] = time.monotonic()
         if self.state.developer_mode is False and isinstance(body, dict):
             signed_command = command
             seq = str(body.get("sequence_id", ""))
@@ -8449,6 +8490,39 @@ class BambuMQTTClient:
             }
             self._client.publish(self.topic_publish, json.dumps(command), qos=1)
         logger.info("[%s] Set chamber lights %s (seq=%s)", self.serial_number, "on" if on else "off", self._sequence_id)
+        return True
+
+    def exchange_hotend(self, from_pos: int, to_pos: int) -> bool:
+        """Move a hotend between the rack and the toolhead (H3C, P3C).
+
+        The command Bambu Studio's printer page sends for "take hotend" and
+        "place hotend" (DevNozzleRack::CtrlNozzleExchange): positions are the
+        rack's 0x10 + addr_id and 0 for the toolhead, so taking the hotend at
+        rack position N is ``from=0x10+N, to=0``. The printer checks the
+        chamber temperature itself when a hotend leaves the rack, so
+        ``temper_check`` is left at its default, as Studio does when it has not
+        asked the user first.
+
+        Returns True if the command was sent.
+        """
+        if not self._client or not self.state.connected:
+            logger.warning("[%s] Cannot exchange hotend: not connected", self.serial_number)
+            return False
+        for pos in (from_pos, to_pos):
+            if isinstance(pos, bool) or not isinstance(pos, int) or pos < 0 or pos > 0xFF:
+                logger.warning("[%s] Invalid hotend position: %r", self.serial_number, pos)
+                return False
+        self._sequence_id += 1
+        command = {
+            "print": {
+                "command": "nozzle_exchange",
+                "sequence_id": str(self._sequence_id),
+                "from": from_pos,
+                "to": to_pos,
+            }
+        }
+        self._send_control(command, qos=1)
+        logger.info("[%s] Sent nozzle_exchange from=%s to=%s", self.serial_number, from_pos, to_pos)
         return True
 
     def select_extruder(self, extruder: int) -> bool:

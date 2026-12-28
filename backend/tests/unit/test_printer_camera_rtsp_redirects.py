@@ -76,7 +76,16 @@ def _capture(process: _Proc):
 
 async def _capture_frame(process: _Proc):
     p1, p2, p3, p4, p5 = _capture(process)
-    with p1, p2, p3, p4, p5 as spawn:
+    # The port probe and the preview fallback are covered elsewhere; here the RTSP capture always runs.
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        p5 as spawn,
+        patch.object(camera_service, "rtsp_port_open", new=AsyncMock(return_value=True)),
+        patch.object(camera_service, "_capture_fallback_frame_bytes", new=AsyncMock(return_value=None)),
+    ):
         frame = await camera_service._capture_camera_frame_bytes_uncoalesced("192.168.1.20", "code", "X1C", 5)
     return frame, spawn
 

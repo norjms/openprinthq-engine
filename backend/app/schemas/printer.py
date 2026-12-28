@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, field_serializer, field_validator, model_
 
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.schemas.printer_location import normalize_location_name
+from backend.app.utils.camera_url import proper_camera_url
 
 
 def _mask_url_login(url: str | None) -> str | None:
@@ -104,6 +105,13 @@ class WLEDConnectionInfo(BaseModel):
     version: str | None = None
 
 
+class KlipperOverrides(BaseModel):
+    """A Klipper printer's light / chamber sensor picks (object names from its config)."""
+
+    light: str | None = Field(default=None, max_length=200)
+    chamber: str | None = Field(default=None, max_length=200)
+
+
 class PrinterBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     # "bambu" (MQTT) or "klipper" (Moonraker). Defaults to bambu so existing
@@ -199,6 +207,9 @@ class PrinterCreate(PrinterBase):
     go2rtc_url: str | None = Field(default=None, max_length=400)
     go2rtc_stream: str | None = Field(default=None, max_length=100)
 
+    # A password typed as it is (p@ss/word) is stored the way an address needs it.
+    _camera_login = field_validator("external_camera_url", "external_camera_snapshot_url")(proper_camera_url)
+
     @field_validator("camera_webrtc_url")
     @classmethod
     def _check_webrtc_url(cls, v: str | None) -> str | None:
@@ -272,6 +283,10 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     moonraker_port: int | None = Field(default=None, ge=1, le=65535)
     endpoint_overrides: dict | None = None
     moonraker_api_key: str | None = None
+    # Klipper only: the user's picks where a printer has several candidates
+    # (or the discovered one is wrong): {"light": "<object>", "chamber": "<object>"},
+    # "none" to say the printer has none. See services/klipper/controls.py.
+    klipper_overrides: KlipperOverrides | None = None
     # Wear cost per printing hour (#694); null or 0 turns it off.
     wear_cost_per_hour: float | None = Field(default=None, ge=0, le=100000)
     # Place in the pick order of "Any model" jobs when the order setting is "priority"
@@ -296,6 +311,9 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     show_bed_ejection: bool | None = None
     auto_eject: bool | None = None
     ejection_profile_id: int | None = None
+
+    # A password typed as it is (p@ss/word) is stored the way an address needs it.
+    _camera_login = field_validator("external_camera_url", "external_camera_snapshot_url")(proper_camera_url)
 
     @field_validator("camera_webrtc_url")
     @classmethod
@@ -322,6 +340,7 @@ class PrinterResponse(PrinterBase):
     id: int
     is_active: bool
     has_moonraker_api_key: bool = False  # whether a key is stored (never the key itself)
+    klipper_overrides: dict | None = None  # Klipper: the user's light / chamber sensor picks
     nozzle_count: int = 1  # 1 or 2, auto-detected from MQTT
     # Whether the model is sold with both Standard and High Flow nozzles, so a
     # K-profile's flow type is a real choice rather than a meaningless field.
@@ -638,6 +657,9 @@ class PrinterStatus(BaseModel):
     door_open: bool = False  # Enclosure door open (X1/P1S/P2S/H2*)
     nozzles: list[NozzleInfoResponse] = []  # Nozzle hardware info (index 0=left/primary, 1=right)
     nozzle_rack: list[NozzleRackSlot] = []  # H2C 6-nozzle tool-changer rack
+    # H3C / P3C: rack position (addr_id) of the hotend last seen on the
+    # toolhead, which Home picks up when the toolhead is empty. None = unknown.
+    last_hotend_addr: int | None = None
     print_options: PrintOptionsResponse | None = None  # AI detection and print options
     # Calibration stage tracking
     stg_cur: int = -1  # Current stage number (-1 = not calibrating)
@@ -647,8 +669,8 @@ class PrinterStatus(BaseModel):
     airduct_mode: int = 0
     # Print speed level (1=silent, 2=standard, 3=sport, 4=ludicrous)
     speed_level: int = 2
-    # Chamber light on/off
-    chamber_light: bool = False
+    # Chamber light on/off; None = no switchable light on this printer
+    chamber_light: bool | None = False
     # Active extruder for dual nozzle (0=right, 1=left)
     active_extruder: int = 0
     # AMS mapping for dual nozzle: which AMS is connected to which nozzle
@@ -716,6 +738,10 @@ class PrinterStatus(BaseModel):
     firmware_version: str | None = None
     # Developer LAN mode: True = enabled, False = disabled (MQTT encryption), None = unknown
     developer_mode: bool | None = None
+    # Developer Mode is off but the engine signs control commands through OBN,
+    # so moves, temperatures and prints still reach the printer. UIs show the
+    # Developer Mode warning only when this is False.
+    signed_control: bool = False
     # AMS Filament Backup ("auto-switch" to a second spool when one runs out).
     # True = ON, False = OFF, None = unknown / unsupported (A1 family — protocol field
     # not yet identified). UI treats None as "status unavailable", not as a hard disable.
@@ -736,6 +762,10 @@ class PrinterStatus(BaseModel):
     drying_screen_only: bool = False
     # Active chamber heater (responds to M141). True only for H2C/H2D/H2DPro/H2S/X2D.
     supports_chamber_heater: bool = False
+    # Klipper only: what this printer's own config offers to the controls (its
+    # light and the other candidates, chamber sensor, extruders, levelling
+    # command, bed mesh, ...). See services/klipper/controls.py. None otherwise.
+    klipper_controls: dict | None = None
     # Linked archive for the active print (resolved via subtask_id). Frontend uses
     # this to fetch plate metadata and show the plate name when the source 3MF is
     # multi-plate (#881 follow-up).

@@ -27,6 +27,11 @@ def test_formats_unknown_code_as_bare_short_code():
     assert summary == "[9999_9999]"
 
 
+def test_says_so_when_the_makers_list_has_no_text_for_the_code():
+    summary = _format([{"code": "0x20006", "attr": 0x05000600, "full_code": "0500060000020006", "description": None}])
+    assert summary.startswith("[0500-0600-0002-0006] The printer ended the print without saying why")
+
+
 def test_joins_multiple_errors_with_semicolons():
     summary = _format(
         [

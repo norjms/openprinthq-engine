@@ -62,7 +62,13 @@ from backend.app.schemas.printer import (
     WLEDPresetTestRequest,
     hms_error_responses,
 )
-from backend.app.services import camera_light as camera_light_service, drying_preflight, kprofile_drift
+from backend.app.services import (
+    bambu_cloud_cover,
+    camera_light as camera_light_service,
+    drying_preflight,
+    kprofile_drift,
+    toolhead_hotend,
+)
 from backend.app.services.bambu_cloud_access_code import CloudAccessCodeError, access_code_from_cloud
 from backend.app.services.bambu_ftp import (
     DownloadDeadlineExceeded,
@@ -80,10 +86,12 @@ from backend.app.services.bambu_ftp import (
 from backend.app.services.hms_actions import HMSAction
 from backend.app.services.pause_eta import next_pause
 from backend.app.services.print_storage import ftp_probe_paths, print_file_reachable_over_ftp
+from backend.app.services.printer_capabilities import is_bambu
 from backend.app.services.printer_diagnostic import run_connection_diagnostic
 from backend.app.services.printer_file_cache import printer_file_cache
 from backend.app.services.printer_manager import (
     ams_units_to_dicts,
+    control_is_signed,
     display_temperatures,
     drying_screen_only,
     get_derived_status_name,
@@ -124,7 +132,7 @@ from backend.app.utils.filament_ids import (
     setting_id_to_filament_id,
 )
 from backend.app.utils.filament_types import is_material_name, printer_filament_type, support_filament_type
-from backend.app.utils.fts_routing import slot_extruder
+from backend.app.utils.fts_routing import external_trays, slot_extruder
 from backend.app.utils.http import build_content_disposition, download_error_response, safe_download_filename
 from backend.app.utils.kprofile_lookup import build_slot_k_resolver
 from backend.app.utils.printer_models import MAX_CHAMBER_TEMP_C, aux_fan_sides, uses_exhaust_fan_label
@@ -172,6 +180,11 @@ def _set_heater(client, heater: str, target: int, nozzle: int = 0) -> bool:
     bambu_style = "set_nozzle_temperature" if heater == "nozzle" else "set_bed_temperature"
     generic = "set_nozzle_temp" if heater == "nozzle" else "set_bed_temp"
     unsupported = getattr(client, "UNSUPPORTED_METHODS", frozenset())
+    # Only a Klipper tool changer has more than two nozzles; everything else
+    # stops at Bambu's left/right pair.
+    tool_count = getattr(client, "tool_count", 2)
+    if heater == "nozzle" and nozzle >= max(int(tool_count) if isinstance(tool_count, int) else 2, 1):
+        raise HTTPException(400, f"This printer has no nozzle {nozzle}")
     if hasattr(client, bambu_style) and bambu_style not in unsupported:
         fn = getattr(client, bambu_style)
         return fn(target, nozzle) if heater == "nozzle" else fn(target)
@@ -363,16 +376,19 @@ async def create_printer(
     if printer.connection_type != "bambu" and not printer.external_camera_url:
         try:
             stream = snap = None
+            camera_type = "mjpeg"
             if printer.connection_type == "klipper":
-                from backend.app.services.klipper import moonraker_files
+                # A stream that really answers as MJPEG first, then the
+                # snapshot URL, then the printer's own camera/monitor.jpg still
+                # (stock Snapmaker U1). The listed stream URL may be a WebRTC
+                # player page, which is never saved as an MJPEG camera.
+                from backend.app.services.klipper.webcam_detect import detect_camera
 
-                webcams = await moonraker_files.get_webcams(
+                choice = await detect_camera(
                     printer.ip_address, printer.moonraker_port or 7125, api_key=printer.moonraker_api_key
                 )
-                if webcams:
-                    cam = webcams[0]
-                    stream = moonraker_files.absolutise_webcam_url(printer.ip_address, cam.get("stream_url"))
-                    snap = moonraker_files.absolutise_webcam_url(printer.ip_address, cam.get("snapshot_url"))
+                if choice:
+                    stream, snap, camera_type = choice.url, choice.snapshot_url, choice.camera_type
             elif printer.connection_type in ("octoprint", "prusalink"):
                 from backend.app.services.octoprint import octoprint_files
 
@@ -382,7 +398,7 @@ async def create_printer(
             if stream:
                 printer.external_camera_url = stream
                 printer.external_camera_snapshot_url = snap
-                printer.external_camera_type = "mjpeg"
+                printer.external_camera_type = camera_type
                 printer.external_camera_enabled = True
                 await db.commit()
                 await db.refresh(printer)
@@ -562,8 +578,8 @@ async def get_available_filaments(
                         }
                     )
 
-        # External spools (vt_tray)
-        for vt in status.raw_data.get("vt_tray") or []:
+        # External spools, where the printer can print from them
+        for vt in external_trays(status):
             vt_type = vt.get("tray_type")
             if not vt_type:
                 continue
@@ -608,6 +624,10 @@ async def get_developer_mode_warnings(
     for printer in printers:
         state = statuses.get(printer.id)
         if state and state.connected and state.developer_mode is False:
+            if control_is_signed(printer.id, state):
+                # Commands are signed through OBN, so the printer accepts them
+                # without Developer Mode: nothing for the user to fix.
+                continue
             warnings.append(
                 {
                     "printer_id": printer.id,
@@ -904,7 +924,8 @@ async def update_printer(
 
     # Reconnect if connection settings changed
     if any(
-        k in update_data for k in ["ip_address", "access_code", "is_active", "moonraker_port", "endpoint_overrides"]
+        k in update_data
+        for k in ["ip_address", "access_code", "is_active", "moonraker_port", "endpoint_overrides", "klipper_overrides"]
     ):
         printer_manager.disconnect_printer(printer_id)
         if printer.is_active:
@@ -1265,6 +1286,9 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         door_open=state.door_open,
         nozzles=nozzles,
         nozzle_rack=nozzle_rack,
+        last_hotend_addr=(
+            await toolhead_hotend.last_hotend(db, printer_id) if toolhead_hotend.is_direct_rack(state) else None
+        ),
         print_options=print_options,
         stg_cur=state.stg_cur,
         stg_cur_name=get_derived_status_name(state, printer.model),
@@ -1332,6 +1356,10 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         exhaust_fan_present=state.exhaust_fan_present,
         firmware_version=state.firmware_version,
         developer_mode=state.developer_mode if state else None,
+        signed_control=control_is_signed(printer_id, state),
+        klipper_controls=(
+            state.raw_data.get("klipper_controls") if isinstance(state.raw_data.get("klipper_controls"), dict) else None
+        ),
         ams_filament_backup=state.ams_filament_backup if state else None,
         awaiting_plate_clear=printer_manager.is_awaiting_plate_clear(printer_id),
         ejecting=_is_ejecting(printer_id),
@@ -1649,6 +1677,50 @@ async def get_printer_cover(
     if not subtask_name:
         raise HTTPException(404, f"No subtask_name in printer state (state={state.state})")
 
+    try:
+        image_data = await _cover_from_print_file(printer, printer_id, state, subtask_name, view)
+    except HTTPException as e:
+        # No file to take it from. Not for "pick": that is a mask read as
+        # coordinates, and a picture of the plate in its place would skip the
+        # wrong object.
+        if view == "pick" or e.status_code not in (404, 503):
+            raise
+        kept = await _kept_or_cloud_cover(printer, state)
+        if kept is None:
+            raise
+        return Response(content=kept.data, media_type=kept.media_type)
+    return Response(content=image_data, media_type="image/png")
+
+
+async def _kept_or_cloud_cover(printer: Printer, state) -> bambu_cloud_cover.Cover | None:
+    """The picture of a running print whose file cannot be read: the one its
+    archive already has, else the one Bambu's cloud has of it, which the archive
+    then keeps. Asks the cloud once per print; None when there is neither."""
+    from backend.app.main import running_print_archive
+
+    async with database.async_session() as db:
+        archive = await running_print_archive(db, printer.id, state, printing_only=True, by_name=True)
+    if archive is not None and archive.thumbnail_path:
+        path = settings.base_dir / archive.thumbnail_path  # SEC-PATH-OK: DB-stored, internally generated
+        data = await asyncio.to_thread(path.read_bytes) if path.is_file() else b""
+        media_type = bambu_cloud_cover.picture_type(data)
+        return bambu_cloud_cover.Cover(data, media_type) if media_type else None
+
+    task_id = bambu_cloud_cover.cloud_task_id(getattr(state, "subtask_id", None))
+    if task_id is None or not is_bambu(printer):
+        return None
+    if archive is not None:
+        answer = await bambu_cloud_cover.ensure_archive_cover(archive.id)
+    else:
+        # Not archived yet (the print has just started), or archiving is off.
+        answer = await bambu_cloud_cover.cloud_cover(printer.serial_number, task_id)
+    return answer.cover
+
+
+async def _cover_from_print_file(
+    printer: Printer, printer_id: int, state, subtask_name: str, view: str | None
+) -> bytes:
+    """The cover from the running print's 3MF, wherever the engine can read it."""
     # Resolve the active plate. Precedence (#1166):
     #   1. The plate Bambuddy dispatched (authoritative when we sent the print)
     #   2. plate_(\d+)\.gcode regex on state.gcode_file (works on firmware that
@@ -1671,7 +1743,7 @@ async def get_printer_cover(
     # late plate resolution the cache check would always miss.
     cache_key = (subtask_name, view_key)
     if printer_id in _cover_cache and cache_key in _cover_cache[printer_id]:
-        return Response(content=_cover_cache[printer_id][cache_key], media_type="image/png")
+        return _cover_cache[printer_id][cache_key]
 
     # Negative-cache short-circuit (#1420): if a prior lookup for this same
     # subtask + view already failed, don't replay 8 FTP retries on every page
@@ -1692,7 +1764,7 @@ async def get_printer_cover(
         except Exception:
             pass
         if printer_id in _cover_cache and cache_key in _cover_cache[printer_id]:
-            return Response(content=_cover_cache[printer_id][cache_key], media_type="image/png")
+            return _cover_cache[printer_id][cache_key]
         if printer_id in _cover_404_cache and cache_key in _cover_404_cache[printer_id]:
             raise HTTPException(404, f"No cover available for '{subtask_name}' (cached)")
         # Leader finished without filling either cache (a transient 503) — fall
@@ -1701,7 +1773,7 @@ async def get_printer_cover(
     fut: asyncio.Future = asyncio.get_event_loop().create_future()
     _cover_inflight[inflight_key] = fut
     try:
-        image_data = await _produce_cover_image(
+        return await _produce_cover_image(
             printer,
             printer_id,
             subtask_name,
@@ -1711,7 +1783,6 @@ async def get_printer_cover(
             cache_key,
             archive_path=await _running_print_archive_file(printer_id, state),
         )
-        return Response(content=image_data, media_type="image/png")
     finally:
         if not fut.done():
             fut.set_result(None)
@@ -1818,6 +1889,10 @@ async def _produce_cover_image(
             temp_path = archive_path
             downloaded = True
             using_cached = True
+
+    if not downloaded and not is_bambu(printer):
+        # Only a Bambu printer has the file service the rest of this asks.
+        raise HTTPException(404, f"No print file of '{subtask_name}' to take a cover from")
 
     if not downloaded:
         # The cover lives inside the 3MF, so it is only reachable if the 3MF is.
@@ -4215,7 +4290,15 @@ async def set_print_speed(
 async def set_nozzle_temperature(
     printer_id: int,
     target: int = Query(..., ge=0, le=320, description="Target nozzle temperature in Celsius; 0 turns heating off"),
-    nozzle: int = Query(0, ge=0, le=1, description="Nozzle/extruder index (0=right/default, 1=left)"),
+    nozzle: int = Query(
+        0,
+        ge=0,
+        le=15,
+        description=(
+            "Nozzle/extruder index. Bambu dual-nozzle: 0=right/default, 1=left. "
+            "Klipper: the extruder index (0=extruder, 1=extruder1, ...)"
+        ),
+    ),
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
@@ -4284,10 +4367,13 @@ async def set_chamber_temperature(
     if not printer:
         raise HTTPException(404, "Printer not found")
 
-    if not supports_chamber_heater(printer.model):
+    client = printer_manager.get_client(printer_id)
+    # A Klipper printer heats its chamber only when its config defines the
+    # chamber as a heater_generic (discovered per printer, see klipper/controls.py).
+    klipper_heater = getattr(client, "has_chamber_heater", False) is True
+    if not supports_chamber_heater(printer.model) and not klipper_heater:
         raise HTTPException(400, f"Model {printer.model or 'unknown'} does not have an active chamber heater")
 
-    client = printer_manager.get_client(printer_id)
     if not client:
         raise HTTPException(400, "Printer not connected")
 
@@ -4802,6 +4888,13 @@ async def home_axes(
         "all",
         description="Legacy; accepted values are 'z' | 'xy' | 'all'. Always runs the printer's full auto-home sequence — see below.",
     ),
+    hotend: int | None = Query(
+        None,
+        ge=0,
+        le=15,
+        description="H3C / P3C: rack position (addr_id) of the hotend to pick up first when the toolhead is empty. "
+        "Defaults to the hotend last seen on the toolhead.",
+    ),
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
@@ -4819,6 +4912,16 @@ async def home_axes(
     (park toolhead → home XY → home Z). The argument is kept only for
     backward-compat with existing clients; sending an invalid value still
     returns 400 so typos surface instead of silently proceeding.
+
+    The H3C and P3C home Z on the hotend, and their print end G-code parks it
+    in the rack, so a bare `G28` on an idle one fails with HMS 0300_0003 ("No
+    Tool detected on the Toolhead"). When the toolhead is empty the endpoint
+    first picks up a hotend — ``hotend``, else the one last seen on the
+    toolhead — with Bambu Studio's ``nozzle_exchange``, the order Bambu's own
+    start G-code uses (pick the hotend, then home Z), and sends `G28` once the
+    printer reports it mounted. With no ``hotend`` and none remembered it
+    answers 409 ``hotend_needed`` with the rack's hotends, for the caller to
+    ask which one.
     """
     axes = axes.lower()
     if axes not in ("z", "xy", "all"):
@@ -4834,10 +4937,99 @@ async def home_axes(
         raise HTTPException(400, "Printer not connected")
 
     _ensure_client_supports(client, "send_gcode", "Homing")
+
+    state = getattr(client, "state", None)
+    exchange_hotend = getattr(client, "exchange_hotend", None)
+    if (
+        state is not None
+        and callable(exchange_hotend)
+        and toolhead_hotend.is_direct_rack(state)
+        and toolhead_hotend.mounted_hotend(state) is None
+    ):
+        hotends = toolhead_hotend.rack_hotends(state)
+        target = hotend if hotend is not None else await toolhead_hotend.last_hotend(db, printer_id)
+        if target is None:
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "hotend_needed",
+                    "message": "No hotend is on the toolhead, and the hub doesn't know which one was used last. "
+                    "Pick the hotend to load before homing.",
+                    "hotends": hotends,
+                },
+            )
+        if not any(h["addr_id"] == target for h in hotends):
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "hotend_not_in_rack",
+                    "message": f"There is no hotend at rack position {target + 1}. Pick another one.",
+                    "hotends": hotends,
+                },
+            )
+        hms_before = {(e.code, e.attr) for e in (getattr(state, "hms_errors", None) or [])}
+        if not exchange_hotend(toolhead_hotend.RACK_POS_BASE + target, toolhead_hotend.TOOLHEAD_POS):
+            raise HTTPException(500, "Failed to send the hotend pickup")
+        spawn_background_task(
+            _home_after_hotend_pickup(printer_id, target, hms_before),
+            name=f"home-after-hotend-pickup-{printer_id}",
+        )
+        return {
+            "success": True,
+            "message": f"Picking up hotend {target + 1}, then homing",
+            "hotend": target,
+            "pickup": True,
+        }
+
     if not client.send_gcode("G28"):
         raise HTTPException(500, "Failed to send home command")
 
     return {"success": True, "message": "Full auto-home sequence sent"}
+
+
+# How long Home waits for a picked-up hotend to be reported on the toolhead.
+HOTEND_PICKUP_TIMEOUT_S = 180.0
+HOTEND_PICKUP_POLL_S = 1.0
+
+
+async def _home_after_hotend_pickup(printer_id: int, target: int, hms_before: set[tuple]) -> bool:
+    """Send `G28` once the hotend at rack position ``target`` is on the toolhead.
+
+    Stops without homing when the printer raises a new HMS error (the pickup
+    failed and the printer says why), when it drops off, or after
+    ``HOTEND_PICKUP_TIMEOUT_S``. Returns True when `G28` was sent.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + HOTEND_PICKUP_TIMEOUT_S
+    while loop.time() < deadline:
+        await asyncio.sleep(HOTEND_PICKUP_POLL_S)
+        client = printer_manager.get_client(printer_id)
+        state = getattr(client, "state", None) if client else None
+        if client is None or state is None or not getattr(state, "connected", False):
+            logger.warning("Printer %s: dropped off while picking up hotend %s; not homing", printer_id, target + 1)
+            return False
+        new_hms = {(e.code, e.attr) for e in (getattr(state, "hms_errors", None) or [])} - hms_before
+        if new_hms:
+            logger.warning(
+                "Printer %s: hotend %s pickup raised %s; not homing", printer_id, target + 1, sorted(new_hms)
+            )
+            return False
+        rack_idle = getattr(state, "hotend_rack_status", None) in (None, 0) and getattr(
+            state, "hotend_rack_job", None
+        ) in (None, 0)
+        if toolhead_hotend.mounted_hotend(state) == target and rack_idle:
+            if client.send_gcode("G28"):
+                logger.info("Printer %s: hotend %s picked up, homing", printer_id, target + 1)
+                return True
+            logger.warning("Printer %s: hotend %s picked up but G28 could not be sent", printer_id, target + 1)
+            return False
+    logger.warning(
+        "Printer %s: hotend %s not on the toolhead after %.0fs; not homing",
+        printer_id,
+        target + 1,
+        HOTEND_PICKUP_TIMEOUT_S,
+    )
+    return False
 
 
 @router.post("/{printer_id}/hms/clear")

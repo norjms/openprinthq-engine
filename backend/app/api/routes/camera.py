@@ -44,8 +44,11 @@ from backend.app.services.camera import (
     get_camera_port,
     get_ffmpeg_path,
     is_chamber_image_model,
+    preview_frame_if_allowed,
     read_next_chamber_frame,
+    rtsp_port_open,
     rtsp_socket_timeout_flag,
+    supports_preview_frame,
     test_camera_connection,
 )
 from backend.app.services.camera_fanout import (
@@ -321,6 +324,121 @@ async def generate_chamber_mjpeg_stream(
         except OSError:
             pass  # Connection already closed or broken; cleanup is best-effort
         logger.info("Chamber image stream stopped for %s (stream_id=%s)", ip_address, stream_id)
+
+
+def _mjpeg_part(frame: bytes) -> bytes:
+    return (
+        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+        + str(len(frame)).encode()
+        + b"\r\n\r\n"
+        + frame
+        + b"\r\n"
+    )
+
+
+# How long the no-RTSP stream waits for the next frame of a cloud camera that already sends.
+CLOUD_FRAME_WAIT_S = 4.0
+# How long it waits for a port 6000 preview, and for the cloud camera's first frame once LAN gave nothing.
+FIRST_PICTURE_WAIT_S = 10.0
+# How often the no-RTSP stream checks whether port 322 opened (LAN Only Liveview turned on, or the printer
+# restarted with it on). When it has, the stream ends and the viewer's reconnect gets the RTSP stream.
+RTSP_RECHECK_S = 60.0
+
+
+async def _wait_cloud_frame(ip_address: str, after: float, timeout: float) -> tuple[bytes, float] | None:
+    """The printer's next cloud frame newer than ``after`` within ``timeout``, also while its stream is still being
+    set up (the mint takes a few seconds, before which there is no stream to wait on)."""
+    from backend.app.services import camera_cloud
+
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while (left := end - loop.time()) > 0:
+        got = await camera_cloud.next_cloud_frame(ip_address, after, left)
+        if got is not None:
+            return got
+        if not camera_cloud.cloud_stream_pending(ip_address):
+            return None
+        await asyncio.sleep(min(0.25, max(0.0, end - loop.time())))
+    return None
+
+
+async def generate_no_rtsp_mjpeg_stream(
+    ip_address: str,
+    access_code: str,
+    model: str | None,
+    fps: int = 10,
+    stream_id: str | None = None,
+    disconnect_event: asyncio.Event | None = None,
+    printer_id: int | None = None,
+) -> AsyncGenerator[bytes, None]:
+    """MJPEG for an RTSP model whose port 322 is closed (LAN Only Liveview off).
+
+    LAN first: port 6000 previews one after another (each about a second). Only when the printer gives no
+    preview (it refuses one while printing; the refusal is remembered for a minute, then LAN is asked again)
+    does the stream use the cloud camera, at up to ``fps`` (the cloud decoder's own cap, 10 by default). A
+    cloud stream nobody asks for idles out. Without the cloud camera (no Bambu sign-in, or it failed) it keeps
+    to previews. Once port 322 opens, the stream ends so the viewer reconnects to the RTSP stream.
+    """
+    from backend.app.services import camera_cloud
+
+    logger.info("Starting the no-RTSP camera stream for %s (stream_id=%s, model=%s)", ip_address, stream_id, model)
+    if stream_id and disconnect_event:
+        _disconnect_events[stream_id] = disconnect_event
+    interval = 1.0 / min(max(fps, 1), 30)
+    loop = asyncio.get_running_loop()
+    last_at = 0.0
+    last_sent = 0.0
+    misses = 0
+    rtsp_checked = loop.time()
+
+    def gone() -> bool:
+        return bool(disconnect_event and disconnect_event.is_set())
+
+    try:
+        while not gone():
+            if loop.time() - rtsp_checked >= RTSP_RECHECK_S:
+                rtsp_checked = loop.time()
+                if await rtsp_port_open(ip_address, model):
+                    logger.info("Port 322 on %s is open now; ending the no-RTSP stream for the RTSP one", ip_address)
+                    return
+            # LAN first: the port 6000 preview (skipped for a minute after the printer refused one).
+            frame = await preview_frame_if_allowed(ip_address, access_code, timeout=FIRST_PICTURE_WAIT_S)
+            if frame is None:
+                # No LAN picture: the cloud camera, which keeps its own back-off after a failure.
+                camera_cloud.start_cloud_stream(ip_address)
+                got = await _wait_cloud_frame(
+                    ip_address, last_at, CLOUD_FRAME_WAIT_S if last_at else FIRST_PICTURE_WAIT_S
+                )
+                if got is not None:
+                    frame, last_at = got
+            if frame is None:
+                misses += 1
+                if misses == 1:
+                    yield (
+                        b"--frame\r\nContent-Type: text/plain\r\n\r\n"
+                        b"Waiting for the camera: LAN liveview is off and the preview was refused.\r\n"
+                    )
+                await asyncio.sleep(min(2.0 * misses, 10.0))
+                continue
+            misses = 0
+            wait = interval - (loop.time() - last_sent)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            last_sent = loop.time()
+            if printer_id is not None:
+                _last_frames[printer_id] = frame
+                _last_frame_times[printer_id] = time.time()
+            yield _mjpeg_part(frame)
+    except asyncio.CancelledError:
+        logger.info("No-RTSP camera stream cancelled (stream_id=%s)", stream_id)
+    except GeneratorExit:
+        logger.info("No-RTSP camera stream generator exit (stream_id=%s)", stream_id)
+    finally:
+        if stream_id:
+            _disconnect_events.pop(stream_id, None)
+            _stream_last_frame_times.pop(stream_id, None)
+        _release_printer_frame_state(printer_id)
+        logger.info("No-RTSP camera stream stopped for %s (stream_id=%s)", ip_address, stream_id)
 
 
 def _new_fanout_stream_id(printer_id: int) -> str:
@@ -1360,6 +1478,11 @@ async def camera_stream(
             },
         )
 
+    # A printer that is not a Bambu printer has no camera of its own (see
+    # _snapshot_response); its camera, when it has one, is the external camera.
+    if not _has_own_camera(printer):
+        raise HTTPException(status_code=404, detail="This printer has no camera.")
+
     # Validate FPS - A1/P1 models max out at ~5 FPS
     if is_chamber_image_model(printer.model):
         fps = min(max(fps, 1), 5)
@@ -1370,6 +1493,12 @@ async def camera_stream(
     if is_chamber_image_model(printer.model):
         stream_generator = generate_chamber_mjpeg_stream
         logger.info("Using chamber image protocol for %s", printer.model)
+    elif supports_preview_frame(printer.model) and not await rtsp_port_open(printer.ip_address, printer.model):
+        # LAN Only Liveview off: port 322 is closed, and ffmpeg would retry it without a single frame.
+        stream_generator = generate_no_rtsp_mjpeg_stream
+        logger.info(
+            "RTSP port closed on %s (%s); streaming the preview and cloud camera", printer.ip_address, printer.model
+        )
     else:
         stream_generator = generate_rtsp_mjpeg_stream
         logger.info("Using RTSP protocol for %s", printer.model)
@@ -1579,6 +1708,11 @@ async def _stop_printer_streams(printer_id: int) -> int:
 GO2RTC_FRAME_TIMEOUT = 8.0
 
 
+def _has_own_camera(printer: Printer) -> bool:
+    """Whether the printer itself carries a camera this module can read (Bambu only)."""
+    return (printer.connection_type or "bambu") == "bambu"
+
+
 async def _go2rtc_frame(printer: Printer) -> bytes | None:
     """A Bambu Lab printer's frame from the farm's go2rtc, which keeps one connection to the camera for the live
     view, the cam wall and every snapshot. A capture of its own per snapshot is one more connection, and these
@@ -1695,6 +1829,12 @@ async def _snapshot_response(printer_id: int, printer: Printer) -> Response:
                 "Content-Disposition": f'inline; filename="snapshot_{printer_id}.jpg"',
             },
         )
+
+    # Only a Bambu printer has a camera of its own to capture from. Another
+    # printer without an external camera has none, and the Bambu capture
+    # below would spend its whole timeout on a port that printer never opens.
+    if not _has_own_camera(printer):
+        raise HTTPException(status_code=404, detail="This printer has no camera.")
 
     # Create temporary file for the snapshot (0600 so only the app user can read it)
     fd, tmp_name = tempfile.mkstemp(suffix=".jpg")

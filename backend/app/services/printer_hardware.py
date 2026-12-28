@@ -148,6 +148,10 @@ def live_nozzles_from_state(state: Any) -> dict[int, dict]:
         live = decode_live_nozzle(getattr(info, "nozzle_type", None), getattr(info, "nozzle_diameter", None))
         if live is not None:
             result[idx] = live
+    # What a mounted hotend still holds is in the list that has the rack's.
+    for entry in getattr(state, "nozzle_rack", None) or []:
+        if isinstance(entry, dict) and entry.get("id") in result and entry.get("filament_color"):
+            result[entry["id"]]["filament_color"] = entry["filament_color"]
     return result
 
 
@@ -174,6 +178,7 @@ def rack_from_state(state: Any) -> list[dict]:
                 "wear": entry.get("wear"),
                 "stat": entry.get("stat"),
                 "serial_number": entry.get("serial_number") or None,
+                "filament_color": entry.get("filament_color") or None,
             }
         )
     return rack
@@ -430,6 +435,64 @@ class SlotPath:
 
 def _ams_letter(ams_id: int) -> str:
     return chr(ord("A") + ams_id) if 0 <= ams_id < 26 else str(ams_id)
+
+
+def toolheads_from_state(state: Any) -> list[dict]:
+    """The filament in each toolhead of a printer that has several with a spool each, as trays (``id`` the toolhead).
+
+    From the printer's own record where it keeps one (Snapmaker U1). A Klipper printer with more extruders that says
+    nothing about filament still has a place for a spool at each.
+    """
+    raw = getattr(state, "raw_data", None) or {}
+    trays = raw.get("toolhead_filament")
+    if isinstance(trays, list) and len(trays) > 1:
+        return [t for t in trays if isinstance(t, dict)]
+    names = (raw.get("klipper_controls") or {}).get("extruders") or []
+    return [{"id": i} for i in range(len(names))] if len(names) > 1 else []
+
+
+def loaded_extras(state: Any) -> dict:
+    """What the window that sends a print shows beside the spools: whether the file's tools can go to other toolheads,
+    whether an empty spool is followed by one alike, and the settings a print can be sent with where the slicer's own
+    list of printers doesn't say (``auto`` is Bambu's)."""
+    raw = getattr(state, "raw_data", None) or {}
+    out: dict = {"auto_refill": getattr(state, "ams_filament_backup", None)}
+    if toolheads_from_state(state):
+        out["tool_map"] = bool(raw.get("toolhead_map"))
+    if "toolhead_map" in raw:
+        out["auto_refill"] = raw.get("toolhead_refill")
+        out["print_settings"] = {key: ["on", "off"] for key in ("timelapse", "bed_levelling", "flow_cali")}
+    return out
+
+
+def external_tray_id(global_id: int) -> int:
+    """An external spool's number under ams_id 255 from the printer's own: 254 and 255 are 0 and 1, and the further ones of
+    a printer with a hotend for each spool (247 up) follow from 2."""
+    return global_id - 254 if global_id >= 254 else global_id - 245
+
+
+def further_externals(state: Any) -> list[int]:
+    """The external spools beyond the first two that a printer reports (an H3C or P3C has one for each hotend)."""
+    out: list[int] = []
+    for tray in (getattr(state, "raw_data", None) or {}).get("vt_tray") or []:
+        try:
+            number = int(tray.get("id", 254))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if 247 <= number < 254:
+            out.append(external_tray_id(number))
+    return sorted(out)
+
+
+def unit_modules(state: Any) -> dict[int, str]:
+    """What kind of unit each AMS is, by its id, as the printer names the kinds (ams, n3f, n3s, ...)."""
+    out: dict[int, str] = {}
+    for unit in _ams_units_from_state(state):
+        try:
+            out[int(unit.get("id", -1))] = str(unit.get("module_type") or "")
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 def slot_label(ams_id: int, tray_id: int, nozzle_count: int = 1) -> str:

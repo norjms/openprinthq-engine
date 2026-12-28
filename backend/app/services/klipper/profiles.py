@@ -35,11 +35,10 @@ class KlipperMacros:
     # no auto-levelling — the UI hides the button when this is None.
     level: str | None = "QUAD_GANTRY_LEVEL"
     emergency_stop: str = "M112"
-    # Chamber light: stock Voron exposes an [output_pin caselight]; the SET_PIN
-    # form is the most portable. Configs using an [led] strip differ — this is
-    # config-dependent and may need per-install adjustment.
-    light_on: str | None = "SET_PIN PIN=caselight VALUE=1"
-    light_off: str | None = "SET_PIN PIN=caselight VALUE=0"
+    # No light macro here: every config names its light differently
+    # ([output_pin caselight], [led cavity_led], [neopixel chamber], a
+    # LIGHTS_ON macro, ...). The client discovers it per printer from the
+    # printer's own config; see klipper/controls.py.
 
 
 @dataclass(frozen=True)

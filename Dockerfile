@@ -22,11 +22,13 @@ WORKDIR /app
 
 # Install system dependencies
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The system's own updates. A new date here is what brings newer ones in: the
+# release pipeline's scan for known vulnerabilities says when there is a reason.
+ARG OS_UPDATES=2026-12-28
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     curl \
     ffmpeg \
     gnupg \
-    gosu \
     iproute2 \
     libcap2-bin \
     openssh-client \
@@ -54,11 +56,11 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
 # H2-series cameras through Bambu's cloud, as the slicers do. The tarball is
 # checked against the sha256 below before it is unpacked.
 ARG TARGETARCH
-ARG OBN_BUNDLE_TAG=engine-bundle-02.08.04.99-26906d3
+ARG OBN_BUNDLE_TAG=engine-bundle-02.08.04.99-2b2d331
 RUN set -eux; \
     case "$TARGETARCH" in \
-        amd64) sha=85a0def3f386390cab35e0ef7f11fca860299321bcd605c31c89106c4bd9c171 ;; \
-        arm64) sha=e5de906c6437af2205eabdf57e14ebb7c525b79127a08a22fd80c0f280e669cd ;; \
+        amd64) sha=9374580a7de2aaaffcce9cf05cf369c7e9c094975764671eee0709e1b95a0d62 ;; \
+        arm64) sha=ebb4ccbcb317757a613b4f0d1d7ee090f7ae38faac2d5fba1c02e72a783f5297 ;; \
         *) echo "no Open Bamboo camera bundle for $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o /tmp/obn.tgz \
@@ -78,10 +80,33 @@ RUN setcap cap_net_bind_service=+ep "$(readlink -f /usr/local/bin/python3)"
 # base image ships pip 26.0.1, which runs its self-update check after installing
 # wheels (so a hostile wheel could hijack stdlib imports during install).
 # requirements.lock pins the exact versions that were tested (see CONTRIBUTING.md).
+#
+# OpenCV comes first, from our own build of the version the lock names: the wheel
+# on PyPI carries an FFmpeg of its own that nothing here uses, with its known
+# vulnerabilities (docker/opencv/build-wheel.sh). pip then finds that line of the
+# lock done. After raising the version in the lock, raise docker/opencv/RELEASE
+# too and take the two checksums from the release it makes; until then the last
+# check here stops the build.
 COPY requirements.txt requirements.lock ./
+ARG OPENCV_RELEASE=5.1.0.95-1
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --root-user-action=ignore --upgrade 'pip>=26.1.2' \
- && pip install --root-user-action=ignore -r requirements.lock
+    set -eu; \
+    case "$TARGETARCH" in \
+        amd64) sha=2401c0720c043f3f372a3d595bea95a0f64b154a032af55c7a1250e3dddcd2da; machine=x86_64 ;; \
+        arm64) sha=9d2795f9607a83e504ef47005ad5551905b77067f561c2c3d8720ad7406a1863; machine=aarch64 ;; \
+        *) echo "no OpenCV build for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    whl="opencv_python_headless-${OPENCV_RELEASE%-*}-cp313-cp313-linux_${machine}.whl"; \
+    curl -fsSL -o "/tmp/$whl" \
+        "https://github.com/norjms/openprinthq-engine/releases/download/opencv-no-ffmpeg-${OPENCV_RELEASE}/$whl"; \
+    echo "$sha  /tmp/$whl" | sha256sum -c -; \
+    pip install --root-user-action=ignore --upgrade 'pip>=26.1.2'; \
+    pip install --root-user-action=ignore --no-deps "/tmp/$whl"; \
+    rm "/tmp/$whl"; \
+    pip install --root-user-action=ignore -r requirements.lock; \
+    if find /usr/local/lib/python3.13/site-packages -name 'libavcodec*' | grep .; then \
+        echo "OpenCV came from PyPI, with its own FFmpeg: see docker/opencv/build-wheel.sh" >&2; exit 1; \
+    fi
 
 # Copy backend
 COPY backend/ ./backend/
@@ -99,7 +124,7 @@ COPY .git/HEAD ./.git/HEAD
 COPY --from=frontend-builder /app/static ./static
 
 # Create data directories. Ownership is normalised at startup by the
-# entrypoint (chowns to PUID:PGID and drops privileges via gosu before
+# entrypoint (chowns to PUID:PGID and drops privileges via setpriv before
 # exec'ing the app), so we don't need a chmod 777 hack here — that was
 # the workaround for the previous compose `user: "1000:1000"` model and
 # only worked when the volume's perms happened to survive (named volume

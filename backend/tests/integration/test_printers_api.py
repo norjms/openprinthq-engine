@@ -4605,7 +4605,15 @@ class TestSetNozzleTemperatureAPI:
     @pytest.mark.integration
     async def test_nozzle_index_out_of_range_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="H2D")
-        response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/nozzle?target=220&nozzle=2")
+        # Indices up to 15 pass validation for Klipper tool changers; a Bambu
+        # client has no nozzle 2, so it is refused before anything is sent.
+        client = MagicMock()
+        with patch("backend.app.api.routes.printers.printer_manager") as pm:
+            pm.get_client.return_value = client
+            response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/nozzle?target=220&nozzle=2")
+        assert response.status_code == 400
+        client.set_nozzle_temperature.assert_not_called()
+        response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/nozzle?target=220&nozzle=16")
         assert response.status_code == 422
 
     @pytest.mark.asyncio

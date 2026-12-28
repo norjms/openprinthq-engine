@@ -25,6 +25,7 @@ PRINTER_MODEL_MAP = {
     "Bambu Lab X2D": "X2D",
     "Bambu Lab A2L": "A2L",
     "Bambu Lab H3C": "H3C",
+    "Bambu Lab P3C": "P3C",
 }
 
 # Map from printer_model_id (internal codes in slice_info.config) to short names
@@ -66,6 +67,9 @@ PRINTER_MODEL_ID_MAP = {
     # nozzles in Studio's profile, so not in DUAL_NOZZLE_MODELS or
     # NOZZLE_RACK_MODELS: the H2C's rack ids and left/right split don't fit it.
     "N10": "H3C",
+    # P3 series. The P3C announces N11 over SSDP; its AMS unit reports as id 33
+    # with seven slots (models.spoolman_slot_assignment).
+    "N11": "P3C",
 }
 
 
@@ -415,10 +419,19 @@ PROGRESS_INCLUDES_START_SEQUENCE_MODELS = frozenset(["H3C", "N10"])
 
 AMS3H_MODELS = frozenset(["H3C", "N10"])
 
+# One head that takes a hotend of its own for each AMS slot, so the hotends' offsets matter as two nozzles' do.
+HOTEND_PER_SLOT_MODELS = frozenset(["H3C", "N10", "P3C", "N11"])
+
 
 def progress_includes_start_sequence(model: str | None) -> bool:
     """True when the printer's progress percent counts its start sequence (H3C)."""
     return _model_key(model) in PROGRESS_INCLUDES_START_SEQUENCE_MODELS
+
+
+def has_nozzle_offsets(model: str | None) -> bool:
+    """True where the printer can calibrate the offset between nozzles: two of them, or a hotend for each slot.
+    The slicers offer the setting for these models."""
+    return is_dual_nozzle_model(model) or _model_key(model) in HOTEND_PER_SLOT_MODELS
 
 
 def has_ams3h(model: str | None) -> bool:

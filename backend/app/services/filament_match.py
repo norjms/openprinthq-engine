@@ -249,6 +249,7 @@ class MatchResult:
     level: str
     slots: list[SlotResult] = field(default_factory=list)
     mapping: list[int] = field(default_factory=list)  # Bambu ams_mapping: index = slot_id - 1, value = global tray id
+    remark: str = ""  # said after the slots in summary(): why a spool on the printer wasn't considered
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -260,7 +261,7 @@ class MatchResult:
             have = s.tray and f"{s.tray.get('type')} {s.tray.get('color')}"
             gap = f", delta E {s.delta_e}" if s.delta_e is not None else ""
             parts.append(f"filament {s.slot_id} {s.type} {s.color} (closest: {have or 'nothing loaded'}{gap})")
-        return "; ".join(parts)
+        return "; ".join(parts) + (f"; {self.remark}" if parts and self.remark else "")
 
 
 _RANK = {"same": 0, "close": 1, "family": 2, "material": 3, "different_colour": 4, "different_material": 5}

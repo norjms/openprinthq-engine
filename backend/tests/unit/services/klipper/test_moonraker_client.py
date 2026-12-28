@@ -92,9 +92,69 @@ def test_control_methods_return_false_when_not_connected():
     assert c.start_print("x.gcode") is False
 
 
-def test_set_chamber_light_uses_profile_macro():
+def test_set_chamber_light_without_a_discovered_light_sends_nothing():
     c, _ = _client()
-    # Voron profile defines light macros, so the call is attempted (returns
-    # False only because there's no loop). A profile with no light macro would
-    # short-circuit to False before scheduling.
-    assert c.set_chamber_light(True) is False  # no loop, but macro exists
+    sent = []
+    c.send_gcode = lambda g: sent.append(g) or True  # type: ignore[method-assign]
+    # Before discovery, and on a printer with no light, nothing is guessed.
+    assert c.set_chamber_light(True) is False
+    assert sent == []
+
+
+def test_set_chamber_light_uses_the_printers_own_led():
+    from backend.app.services.klipper.controls import discover
+
+    c, _ = _client()
+    sent = []
+    c.send_gcode = lambda g: sent.append(g) or True  # type: ignore[method-assign]
+    c.controls = discover(["led cavity_led", "output_pin e0_heat_sw"], {"led cavity_led": {"white_pin": "PA10"}})
+    assert c.set_chamber_light(True) is True
+    assert c.set_chamber_light(False) is True
+    assert sent == ["SET_LED LED=cavity_led WHITE=1", "SET_LED LED=cavity_led WHITE=0"]
+
+
+def test_nozzle_temperature_targets_the_tool_by_heater_name():
+    from backend.app.services.klipper.controls import discover
+
+    c, _ = _client()
+    sent = []
+    c.send_gcode = lambda g: sent.append(g) or True  # type: ignore[method-assign]
+    c.controls = discover(["extruder", "extruder1", "extruder2", "extruder3"], {})
+    assert c.tool_count == 4
+    assert c.set_nozzle_temperature(220, 2) is True
+    assert c.set_nozzle_temperature(0, 0) is True
+    assert c.set_nozzle_temperature(200, 4) is False
+    assert sent == [
+        "SET_HEATER_TEMPERATURE HEATER=extruder2 TARGET=220",
+        "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0",
+    ]
+
+
+def test_level_uses_only_a_configured_levelling_module():
+    from backend.app.services.klipper.controls import discover
+
+    c, _ = _client()
+    sent = []
+    c.send_gcode = lambda g: sent.append(g) or True  # type: ignore[method-assign]
+    c.controls = discover(["bed_mesh", "extruder"], {})
+    assert c.level() is False
+    c.controls = discover(["quad_gantry_level", "extruder"], {})
+    assert c.level() is True
+    assert sent == ["QUAD_GANTRY_LEVEL"]
+
+
+def test_chamber_heats_only_a_heater_generic_from_the_config():
+    from backend.app.services.klipper.controls import discover
+
+    c, _ = _client()
+    sent = []
+    c.send_gcode = lambda g: sent.append(g) or True  # type: ignore[method-assign]
+    c.controls = discover(["temperature_sensor cavity"], {})
+    c._chamber_object = c.controls.chamber_object
+    assert c.has_chamber_heater is False
+    assert c.set_chamber_temperature(40) is False
+    c.controls = discover(["heater_generic chamber"], {})
+    c._chamber_object = c.controls.chamber_object
+    assert c.has_chamber_heater is True
+    assert c.set_chamber_temperature(40) is True
+    assert sent == ["SET_HEATER_TEMPERATURE HEATER=chamber TARGET=40"]

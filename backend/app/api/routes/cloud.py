@@ -44,6 +44,7 @@ from backend.app.schemas.cloud import (
     SlicerSettingsResponse,
     SlicerSettingUpdate,
 )
+from backend.app.services import bambu_cloud_cover
 from backend.app.services.bambu_cloud import (
     _SLICER_API_VERSION,
     BambuCloudAuthError,
@@ -221,6 +222,7 @@ async def store_token(db: AsyncSession, token: str, email: str, region: str, use
             .values(cloud_token=token, cloud_email=email, cloud_region=region, cloud_token_invalid_at=None)
         )
         await db.commit()
+        bambu_cloud_cover.fill_missing_covers_soon(recheck=True)
         return
 
     # Fallback: global storage (auth disabled)
@@ -233,6 +235,7 @@ async def store_token(db: AsyncSession, token: str, email: str, region: str, use
             db.add(Settings(key=key, value=value))
     await _clear_cloud_token_invalid(db, None)
     await db.commit()
+    bambu_cloud_cover.fill_missing_covers_soon(recheck=True)
 
 
 async def clear_token(db: AsyncSession, user: User | None = None) -> None:

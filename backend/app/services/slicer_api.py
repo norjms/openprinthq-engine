@@ -630,6 +630,8 @@ class SlicerApiService:
         export_3mf: bool = False,
         arrange: bool = False,
         orient: bool = False,
+        allow_rotations: bool = False,
+        align_to_y_axis: bool | None = None,
         request_id: str | None = None,
         on_progress: Callable[[dict], None] | None = None,
     ) -> SliceResult:
@@ -689,7 +691,9 @@ class SlicerApiService:
             data["plate"] = str(plate)
         if export_3mf:
             data["exportType"] = "3mf"
-        _add_layout_flags(data, arrange=arrange, orient=orient)
+        _add_layout_flags(
+            data, arrange=arrange, orient=orient, allow_rotations=allow_rotations, align_to_y_axis=align_to_y_axis
+        )
         if request_id is not None:
             data["requestId"] = request_id
 
@@ -711,6 +715,8 @@ class SlicerApiService:
         export_3mf: bool = False,
         arrange: bool = False,
         orient: bool = False,
+        allow_rotations: bool = False,
+        align_to_y_axis: bool | None = None,
         request_id: str | None = None,
         on_progress: Callable[[dict], None] | None = None,
     ) -> SliceResult:
@@ -746,7 +752,9 @@ class SlicerApiService:
             data["plate"] = str(plate)
         if export_3mf:
             data["exportType"] = "3mf"
-        _add_layout_flags(data, arrange=arrange, orient=orient)
+        _add_layout_flags(
+            data, arrange=arrange, orient=orient, allow_rotations=allow_rotations, align_to_y_axis=align_to_y_axis
+        )
         if request_id is not None:
             data["requestId"] = request_id
 
@@ -777,7 +785,14 @@ def _log_slice_request(filename: str, model_bytes: bytes, *, plate: int | None, 
     )
 
 
-def _add_layout_flags(data: dict[str, str], *, arrange: bool, orient: bool) -> None:
+def _add_layout_flags(
+    data: dict[str, str],
+    *,
+    arrange: bool,
+    orient: bool,
+    allow_rotations: bool = False,
+    align_to_y_axis: bool | None = None,
+) -> None:
     """Set the sidecar's ``arrange`` / ``orient`` form fields, but only when on.
 
     The sidecar branches on ``settings.arrange !== undefined`` and forwards
@@ -792,6 +807,16 @@ def _add_layout_flags(data: dict[str, str], *, arrange: bool, orient: bool) -> N
         data["arrange"] = "true"
     if orient:
         data["orient"] = "true"
+    # Arrange's own turns, both about the vertical axis only (they never tip an object onto another side):
+    # ``allowRotations`` lets arrange turn an object flat on the bed to make it fit (``--allow-rotations``),
+    # and ``alignToYAxis`` says whether arrange turns each object's long side onto the Y axis first
+    # (``--align-to-y-axis=0|1``; left out, OrcaSlicer turns it on for bed-slinger printers). The farm's
+    # slicing service reads both (farm/slicer/patches in norjms/openprinthq); sent only when they are wanted,
+    # so default callers' payloads are unchanged.
+    if allow_rotations:
+        data["allowRotations"] = "true"
+    if align_to_y_axis is not None:
+        data["alignToYAxis"] = "1" if align_to_y_axis else "0"
 
 
 def _safe_int(value: str | None) -> int:

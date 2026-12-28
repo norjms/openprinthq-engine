@@ -70,6 +70,7 @@ from backend.app.services.slicer_api import (
     SlicerApiService,
     SlicerApiUnavailableError,
 )
+from backend.app.utils.fts_routing import usable_trays
 from backend.app.utils.printer_models import (
     PRINTER_MODEL_MAP,
     normalize_printer_model,
@@ -886,7 +887,7 @@ async def list_loaded_spools(
         state = printer_manager.get_status(printer.id)
         if state is None or not state.connected:
             continue
-        connected.append((printer, state.raw_data or {}))
+        connected.append((printer, usable_trays(state)))
     if not connected:
         return LoadedSpoolsResponse()
 

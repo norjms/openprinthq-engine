@@ -9,11 +9,11 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.core.auth import RequirePermissionIfAuthEnabled
+from backend.app.core.auth import RequirePermissionIfAuthEnabled, RequirePrinterPermissionIfAuthEnabled
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
 from backend.app.core.printer_scope import (
@@ -25,8 +25,9 @@ from backend.app.core.printer_scope import (
 )
 from backend.app.models.printer import Printer
 from backend.app.models.printer_alarm import AlarmSuppression, PrinterAlarm
-from backend.app.services import alarm_feed
+from backend.app.services import alarm_feed, auto_clear
 from backend.app.services.hms_errors import hms_wiki_code
+from backend.app.services.printer_manager import printer_manager
 
 router = APIRouter(tags=["alarms"])
 
@@ -52,6 +53,8 @@ class AlarmOut(BaseModel):
     hms_code: str | None = None
     dismissed_at: datetime | None = None
     dismissed_by: str | None = None
+    # Whether the engine clears it by itself and lets the print go on. None: it always waits for somebody.
+    clears_itself: bool | None = None
 
 
 class SuppressionOut(BaseModel):
@@ -72,6 +75,54 @@ class AlarmSummary(BaseModel):
     printers: list[int]
 
 
+class AutoClearChoice(BaseModel):
+    source: str
+    code: str
+    message: str
+    # What to know before turning it on.
+    note: str
+    on: bool
+    # How often this printer reported it in the last 90 days, and when last.
+    seen: int
+    last_seen: datetime | None
+
+
+class AutoClearEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    source: str
+    code: str
+    message: str
+    job: str | None
+    at: datetime
+    tries: int
+    result: Literal["trying", "went_on", "gave_up", "left_alone", "ended"]
+    why: str | None
+
+
+class KeptOut(BaseModel):
+    what: str
+    why: str
+
+
+class AutoClearOut(BaseModel):
+    printer_id: int
+    window_minutes: int
+    every_seconds: int
+    max_tries: int
+    choices: list[AutoClearChoice]
+    kept_out: list[KeptOut]
+    recent: list[AutoClearEventOut]
+
+
+class AutoClearBody(BaseModel):
+    source: str = Field(max_length=20)
+    code: str = Field(max_length=40)
+    on: bool
+    by: str | None = Field(default=None, max_length=100)
+
+
 class AckBody(BaseModel):
     by: str | None = Field(default=None, max_length=100)
 
@@ -79,7 +130,12 @@ class AckBody(BaseModel):
 _RANK = case({"fatal": 0, "serious": 1, "warning": 2}, value=PrinterAlarm.severity, else_=3)
 
 
-def _out(row: PrinterAlarm, names: dict[int, str]) -> AlarmOut:
+async def _picked(rows: list[PrinterAlarm]) -> dict[int, frozenset[tuple[str, str]]]:
+    return {i: await auto_clear.picks(i) for i in {r.printer_id for r in rows}}
+
+
+def _out(row: PrinterAlarm, names: dict[int, str], picked: dict[int, frozenset[tuple[str, str]]]) -> AlarmOut:
+    key = (row.source, row.code)
     return AlarmOut(
         id=row.id,
         printer_id=row.printer_id,
@@ -98,6 +154,7 @@ def _out(row: PrinterAlarm, names: dict[int, str]) -> AlarmOut:
         hms_code=hms_wiki_code(row.full_code),
         dismissed_at=row.dismissed_at,
         dismissed_by=row.dismissed_by,
+        clears_itself=key in picked.get(row.printer_id, frozenset()) if key in auto_clear.OFFERED else None,
     )
 
 
@@ -164,7 +221,8 @@ async def list_alarms(
         q = q.where(PrinterAlarm.acknowledged_at.is_(None))
     rows = (await db.execute(q.limit(limit).offset(offset))).scalars().all()
     names = await _names(db, {r.printer_id for r in rows})
-    return [_out(r, names) for r in rows]
+    picked = await _picked(list(rows))
+    return [_out(r, names, picked) for r in rows]
 
 
 @router.get("/alarms/summary", response_model=AlarmSummary)
@@ -282,6 +340,41 @@ async def ack_printer_alarms(
     return {"acknowledged": n}
 
 
+async def _auto_clear_of(db: AsyncSession, printer_id: int) -> AutoClearOut:
+    printer = await db.get(Printer, printer_id)
+    if printer is None:
+        raise HTTPException(404, "Printer not found")
+    source = alarm_feed.source_of(printer_manager.get_client(printer_id)) or printer.connection_type or "bambu"
+    return AutoClearOut.model_validate(await auto_clear.overview(db, printer_id, source, printer.serial_number))
+
+
+@router.get("/printers/{printer_id}/auto-clear", response_model=AutoClearOut)
+async def get_auto_clear(
+    printer_id: int,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_READ),
+):
+    """The alerts this printer can clear by itself, which of them are on, what is never offered, and what was done."""
+    return await _auto_clear_of(db, printer_id)
+
+
+@router.put("/printers/{printer_id}/auto-clear", response_model=AutoClearOut)
+async def set_auto_clear(
+    printer_id: int,
+    body: AutoClearBody,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
+):
+    """Turn one of them on or off. When it pauses a print near its start, the engine tells the printer to go on."""
+    if await db.get(Printer, printer_id) is None:
+        raise HTTPException(404, "Printer not found")
+    try:
+        await auto_clear.pick(printer_id, body.source, body.code, body.on, body.by)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return await _auto_clear_of(db, printer_id)
+
+
 @router.get("/alarms/{alarm_id}", response_model=AlarmOut)
 async def get_alarm(
     alarm_id: int,
@@ -291,4 +384,4 @@ async def get_alarm(
 ):
     row = await _visible_alarm(db, scope, alarm_id)
     printer = await db.get(Printer, row.printer_id)
-    return _out(row, {row.printer_id: printer.name} if printer else {})
+    return _out(row, {row.printer_id: printer.name} if printer else {}, await _picked([row]))

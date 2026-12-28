@@ -120,6 +120,8 @@ class TestEveryCaptureReapsItsFfmpeg:
             patch.object(camera, "create_tls_proxy", AsyncMock(return_value=(40000, None))),
             patch.object(camera, "close_tls_proxy", AsyncMock()),
             patch.object(camera, "read_ffmpeg_log_until_open", AsyncMock(side_effect=RuntimeError("boom"))),
+            patch.object(camera, "rtsp_port_open", AsyncMock(return_value=True)),
+            patch.object(camera, "_capture_fallback_frame_bytes", AsyncMock(return_value=None)),
             patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)),
         ):
             assert await camera._capture_camera_frame_bytes_uncoalesced("192.0.2.10", "code", "X1C", 5) is None

@@ -16,6 +16,12 @@ printers have no AMS, so the binding uses the external-spool slot
 other slot, that one is used instead, so a binding made from a UI that picked a
 different slot number still works.
 
+A printer with a spool per toolhead (the Snapmaker U1, OpenPrintHQ) has one
+binding per toolhead on ``ams_id=255``. Its job is charged to the one toolhead
+it used; a job that used several, or none we know of, is not charged, since
+Moonraker reports one length for the whole job and splitting it would be a
+guess.
+
 Both inventory modes are handled here so they stay in step.
 """
 
@@ -71,7 +77,15 @@ def length_to_grams(length_mm: float, density: float, diameter_mm: float = DEFAU
     return volume_cm3 * density
 
 
-def _pick(rows: list, ams_attr: str = "ams_id", tray_attr: str = "tray_id"):
+def _pick(rows: list, ams_attr: str = "ams_id", tray_attr: str = "tray_id", toolheads_used: list[int] | None = None):
+    feeds = [r for r in rows if getattr(r, ams_attr) == EXTERNAL_AMS_ID]
+    if len(feeds) > 1 or toolheads_used is not None and len(set(toolheads_used)) > 1:
+        # One spool per toolhead: only a job on exactly one toolhead is charged.
+        used = set(toolheads_used or [])
+        if len(used) != 1:
+            return None
+        tool = used.pop()
+        return next((r for r in feeds if getattr(r, tray_attr) == tool), None)
     for r in rows:
         if getattr(r, ams_attr) == EXTERNAL_AMS_ID and getattr(r, tray_attr) == EXTERNAL_TRAY_ID:
             return r
@@ -95,6 +109,7 @@ async def record_external_print_usage(
     filament_used_mm: float | None,
     print_name: str | None,
     status: str,
+    toolheads_used: list[int] | None = None,
 ) -> dict | None:
     """Charge an external printer's job to its assigned spool.
 
@@ -106,20 +121,25 @@ async def record_external_print_usage(
             return None
         enabled, url = await _spoolman_enabled(db)
         if enabled:
-            return await _charge_spoolman(db, printer_id, float(filament_used_mm), url)
-        return await _charge_internal(db, printer_id, float(filament_used_mm), print_name, status)
+            return await _charge_spoolman(db, printer_id, float(filament_used_mm), url, toolheads_used)
+        return await _charge_internal(db, printer_id, float(filament_used_mm), print_name, status, toolheads_used)
     except Exception as exc:  # noqa: BLE001
         logger.warning("External usage accounting failed for printer %s: %s", printer_id, exc)
         return None
 
 
 async def _charge_internal(
-    db: AsyncSession, printer_id: int, length_mm: float, print_name: str | None, status: str
+    db: AsyncSession,
+    printer_id: int,
+    length_mm: float,
+    print_name: str | None,
+    status: str,
+    toolheads_used: list[int] | None = None,
 ) -> dict | None:
     rows = list(
         (await db.execute(select(SpoolAssignment).where(SpoolAssignment.printer_id == printer_id))).scalars().all()
     )
-    chosen = _pick(rows)
+    chosen = _pick(rows, toolheads_used=toolheads_used)
     if chosen is None:
         return None
     spool = await db.get(Spool, chosen.spool_id)
@@ -153,13 +173,15 @@ async def _charge_internal(
     return {"spool_id": spool.id, "grams": grams, "mode": "internal"}
 
 
-async def _charge_spoolman(db: AsyncSession, printer_id: int, length_mm: float, url: str) -> dict | None:
+async def _charge_spoolman(
+    db: AsyncSession, printer_id: int, length_mm: float, url: str, toolheads_used: list[int] | None = None
+) -> dict | None:
     rows = list(
         (await db.execute(select(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.printer_id == printer_id)))
         .scalars()
         .all()
     )
-    chosen = _pick(rows)
+    chosen = _pick(rows, toolheads_used=toolheads_used)
     if chosen is None:
         return None
 

@@ -31,6 +31,7 @@ from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.models.user import User
 from backend.app.services import printer_hardware as hw
+from backend.app.utils.fts_routing import switch_installed
 
 logger = logging.getLogger(__name__)
 
@@ -140,10 +141,13 @@ def _live_tray(state, ams_id: int, tray_id: int) -> dict | None:
         return None
     raw = getattr(state, "raw_data", None) or {}
     tray: dict | None = None
-    if ams_id == hw.EXTERNAL_AMS_ID:
+    heads = hw.toolheads_from_state(state) if ams_id == hw.EXTERNAL_AMS_ID else []
+    if heads:
+        tray = next((t for t in heads if t.get("id") == tray_id and "tray_type" in t), None)
+    elif ams_id == hw.EXTERNAL_AMS_ID:
         for vt in raw.get("vt_tray") or []:
             try:
-                if isinstance(vt, dict) and int(vt.get("id", 254)) == 254 + tray_id:
+                if isinstance(vt, dict) and hw.external_tray_id(int(vt.get("id", 254))) == tray_id:
                     tray = vt
                     break
             except (TypeError, ValueError):
@@ -189,7 +193,8 @@ async def get_printer_loaded(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PRINTERS_READ),
 ) -> dict:
-    """What is installed: per slot the assigned spool, its extruder and live tray data."""
+    """What is installed: per slot the assigned spool, its extruder and live tray data. With a Filament Track Switch
+    the external holder is left out: no print can use it while the switch is connected."""
     from backend.app.api.routes.inventory import _ensure_spoolman_client, _load_settings_map, _spoolman_is_enabled
     from backend.app.services.printer_manager import printer_manager
 
@@ -268,6 +273,39 @@ async def get_printer_loaded(
                 "slicer_preset_name": spool.slicer_filament_name if spool else None,
             }
 
+    if switch_installed(state):
+        paths["slots"] = [s for s in paths["slots"] if s["ams_id"] != hw.EXTERNAL_AMS_ID]
+        assignments = {key: a for key, a in assignments.items() if key[0] != hw.EXTERNAL_AMS_ID}
+    heads = hw.toolheads_from_state(state)
+    if heads:
+        paths["slots"] = [s for s in paths["slots"] if s["ams_id"] != hw.EXTERNAL_AMS_ID] + [
+            {
+                "ams_id": hw.EXTERNAL_AMS_ID,
+                "tray_id": head["id"],
+                "label": f"Toolhead {head['id'] + 1}",
+                "ams_type": "Toolhead",
+                "extruders": [head["id"]],
+                "fixed": True,
+                "source": "default",
+            }
+            for head in heads
+        ]
+    elif not switch_installed(state) and (further := hw.further_externals(state)):
+        there = {(s["ams_id"], s["tray_id"]) for s in paths["slots"]}
+        paths["slots"] += [
+            {
+                "ams_id": hw.EXTERNAL_AMS_ID,
+                "tray_id": tray_id,
+                "label": hw.slot_label(hw.EXTERNAL_AMS_ID, tray_id, paths["nozzle_count"]),
+                "ams_type": "External",
+                "extruders": [0],
+                "fixed": True,
+                "source": "mqtt",
+            }
+            for tray_id in [1, *further]
+            if (hw.EXTERNAL_AMS_ID, tray_id) not in there
+        ]
+    modules = hw.unit_modules(state)
     known = {(s["ams_id"], s["tray_id"]) for s in paths["slots"]}
     slots_out: list[dict] = []
     for slot in paths["slots"]:
@@ -279,6 +317,7 @@ async def get_printer_loaded(
         slots_out.append(
             {
                 **slot,
+                "module": modules.get(slot["ams_id"]) or None,
                 "extruder_index": extruder_index,
                 "assignment": assignment,
                 "live": _live_tray(state, slot["ams_id"], slot["tray_id"]),
@@ -311,5 +350,6 @@ async def get_printer_loaded(
         "nozzle_count": paths["nozzle_count"],
         "track_switch": paths["track_switch"],
         "active_extruder": getattr(state, "active_extruder", None) if state is not None else None,
+        **hw.loaded_extras(state),
         "slots": slots_out,
     }

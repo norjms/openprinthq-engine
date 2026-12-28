@@ -1581,7 +1581,8 @@ class ArchiveService:
             existing.file_size = dest_file.stat().st_size
             existing.content_hash = content_hash
             existing.gcode_hash = gcode_hash
-            existing.thumbnail_path = thumbnail_path
+            # A 3MF without a picture leaves the one from Bambu's cloud, if any.
+            existing.thumbnail_path = thumbnail_path or existing.thumbnail_path
             existing.print_name = (
                 clean_display_name(display_stem)
                 if prefer_filename_for_name
