@@ -3715,7 +3715,7 @@ async def _checked_skips(db: AsyncSession, ids: list[int], source, plate_id: int
     objects, how = await asyncio.to_thread(plate_objects.objects_of, *found, plate_id) if found else ({}, None)
     printer = await db.get(Printer, printer_id) if printer_id else None
     if printer is not None and objects:
-        fits = {"bambu": TRANSPORT_BAMBU, "klipper": TRANSPORT_MOONRAKER}[how]
+        fits = TRANSPORT_MOONRAKER if how == "klipper" else TRANSPORT_BAMBU
         if transport_of(printer) != fits:
             raise HTTPException(400, f"{printer.name} can't leave objects out of this file")
     try:

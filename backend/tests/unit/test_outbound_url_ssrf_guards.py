@@ -648,6 +648,11 @@ GUARDED_BODY_URLS = {
     ("GitHubBackupConfigCreate", "repository_url"),
     ("GitHubBackupConfigUpdate", "repository_url"),
     ("GitHubTestConnectionRequest", "repo_url"),  # same guard, in the test route
+    # Checked when saved (ejection_profiles._step_url) and again before the call (bed_ejection._call).
+    ("EjectionProfileIn", "before_url"),
+    ("EjectionProfileIn", "after_url"),
+    ("EjectionProfilePatch", "before_url"),
+    ("EjectionProfilePatch", "after_url"),
     # SmartPlug{Create,Update} persist these; every read goes back out through
     # RESTSmartPlugService._send_request, which applies the same guard.
     ("SmartPlugCreate", "rest_on_url"),

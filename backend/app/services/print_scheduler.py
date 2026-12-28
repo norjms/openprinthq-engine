@@ -793,6 +793,34 @@ def _forced_override_requirements(item: PrintQueueItem) -> list[dict]:
     ]
 
 
+def _ordered_colors(item: PrintQueueItem) -> dict[int, dict]:
+    """The overrides of an item that only say which color was ordered (``by_level``), by slot. Unlike the others they
+    have no rules of their own: the job is matched as if its file had been sliced with them."""
+    try:
+        rows = json.loads(item.filament_overrides) if item.filament_overrides else []
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    if not isinstance(rows, list) or not rows or not all(isinstance(o, dict) and o.get("by_level") for o in rows):
+        return {}
+    return {o["slot_id"]: o for o in rows if isinstance(o.get("slot_id"), int)}
+
+
+def _as_ordered(item: PrintQueueItem, reqs: list[dict] | None) -> list[dict] | None:
+    """A file's filaments with the ordered colors in place of its own."""
+    colors = _ordered_colors(item)
+    if not colors or not reqs:
+        return reqs
+    out = []
+    for r in reqs:
+        o = colors.get(r.get("slot_id", -1)) or {}
+        kind, color = o.get("type") or r.get("type"), o.get("color") or r.get("color")
+        if (kind, color) != (r.get("type"), r.get("color")):
+            # The file's own preset is another filament now
+            r = {**r, "type": kind, "color": color, "tray_info_idx": ""}
+        out.append(r)
+    return out
+
+
 def _unresolved_required(required: list[dict], mapping: list) -> list[dict]:
     """The requirements in ``required`` that ``mapping`` gives no tray (#2799).
 
@@ -3523,7 +3551,7 @@ class PrintScheduler:
         try:
             await delete_file_async(
                 printer.ip_address,
-                printer.access_code,
+                printer.access_code or "",
                 path,
                 printer_model=printer.model,
                 ftp_port=ftp_port_for(printer),
@@ -3540,7 +3568,7 @@ class PrintScheduler:
     async def _order_for_fewer_swaps(self, db: AsyncSession, items: list[PrintQueueItem]) -> list[PrintQueueItem]:
         """Jobs with the filaments of the last print go first (OPHQ-125). Priority still comes before that, and a job
         that waits for longer than a day keeps its place, so none waits forever."""
-        sigs = {i.id: job_order.signature(await self._cached_requirements(db, i)) for i in items}
+        sigs = {i.id: job_order.signature(_as_ordered(i, await self._cached_requirements(db, i))) for i in items}
         ran = (
             (
                 await db.execute(
@@ -3568,7 +3596,11 @@ class PrintScheduler:
             keys.append(r.printer and normalize_printer_model(r.printer.model or ""))
             for key in keys:
                 if key and key not in last:
-                    sig = sig if sig is not None else job_order.signature(await self._cached_requirements(db, r))
+                    sig = (
+                        sig
+                        if sig is not None
+                        else job_order.signature(_as_ordered(r, await self._cached_requirements(db, r)))
+                    )
                     last[key] = sig
 
         def before(i: PrintQueueItem):
@@ -4071,7 +4103,9 @@ class PrintScheduler:
         """
         # Separate force-matched overrides from preference-only overrides
         force_overrides = [o for o in (filament_overrides or []) if o.get("force_color_match")]
-        pref_overrides = [o for o in (filament_overrides or []) if not o.get("force_color_match")]
+        pref_overrides = [
+            o for o in (filament_overrides or []) if not o.get("force_color_match") and not o.get("by_level")
+        ]
 
         # Track reasons for skipping printers
         printers_busy = []
@@ -4374,12 +4408,12 @@ class PrintScheduler:
         or a file whose filaments can't be read."""
         if (
             getattr(item, "filament_confirmed", False)
-            or item.filament_overrides
+            or (item.filament_overrides and not _ordered_colors(item))
             or item.skip_filament_check
             or item.use_ams is False
         ):
             return None
-        reqs = await self._cached_requirements(db, item)
+        reqs = _as_ordered(item, await self._cached_requirements(db, item))
         if not reqs:
             return None
         level = item.match_level if item.match_level in fm.LEVELS else fctx["level"]
@@ -4711,7 +4745,9 @@ class PrintScheduler:
             return []
 
         force_overrides = [o for o in (filament_overrides or []) if o.get("force_color_match")]
-        pref_overrides = [o for o in (filament_overrides or []) if not o.get("force_color_match")]
+        pref_overrides = [
+            o for o in (filament_overrides or []) if not o.get("force_color_match") and not o.get("by_level")
+        ]
 
         if required_types:
             missing = self._get_missing_filament_types(printer_id, required_types, raw_data)
@@ -9894,8 +9930,9 @@ class PrintScheduler:
             async with self._plain_gcode(item, filename, file_path) as gcode_path:
                 where = {"port": printer.moonraker_port or 7125, "api_key": printer.moonraker_api_key}
                 sent_path = gcode_path
-                if getattr(item, "skip_objects", None):
-                    sent_path = await asyncio.to_thread(plate_objects.without, gcode_path, item.skip_objects)
+                skipped = getattr(item, "skip_objects", None)
+                if skipped:
+                    sent_path = await asyncio.to_thread(plate_objects.without, gcode_path, skipped)
                 try:
                     sha, size = await asyncio.to_thread(upload_reuse.digest, sent_path)
                     there = await moonraker_files.file_info(printer.ip_address, remote_name, **where)
@@ -11166,7 +11203,7 @@ class PrintScheduler:
                 logger.debug("Queue item %s: Deleting existing file %s if present...", item.id, remote_path)
                 delete_result = await delete_file_async(
                     printer.ip_address,
-                    printer.access_code,
+                    printer.access_code or "",
                     remote_path,
                     socket_timeout=ftp_timeout,
                     printer_model=printer.model,

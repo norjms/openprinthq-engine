@@ -148,6 +148,12 @@ With `queue_fewer_swaps` on, the scheduler takes the job whose filaments (materi
 print's, among jobs with the same priority for the same printers. A job that waits for longer than a day keeps its
 place, so none waits forever. Off by default.
 
+## The color somebody ordered
+
+`filament_overrides` on a job have rules of their own (a preference, or `force_color_match`). With `"by_level": true` on
+every entry they only say which filament was ordered: the job is matched as if its file had been sliced with it, at the
+farm's match level, and waits when no printer has it loaded. The hub uses this for the color of a shop order.
+
 ## Not sending a file twice
 
 A Klipper printer keeps its files. When the next job is the same file and the printer still has it, with the size and

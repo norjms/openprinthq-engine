@@ -250,3 +250,27 @@ async def test_a_bambu_file_stays_only_for_another_copy(db_session, printer_fact
     await db_session.commit()
     assert await keep()
     assert await upload_reuse.take(db_session, p.id, "/other.3mf", "t", 9) == (False, sent["path"])
+
+
+# --- the ordered color ----------------------------------------------------------------------------------------------
+async def test_an_ordered_color_is_matched_like_the_files_own():
+    import json
+
+    s = PrintScheduler()
+    file = [{"slot_id": 1, "type": "PLA", "color": "#FF0000", "tray_info_idx": "GFA00"}, {"slot_id": 2, "type": "PETG"}]
+    s._cached_requirements = AsyncMock(return_value=file)
+    base = {"filament_confirmed": False, "skip_filament_check": False, "use_ams": True, "match_level": None}
+    ordered = [{"slot_id": 1, "type": "PLA", "color": "#0000FF", "by_level": True}]
+    ctx = await s._item_filament_ctx(
+        None, SimpleNamespace(**base, filament_overrides=json.dumps(ordered)), {"level": "close"}
+    )
+    assert ctx["requirements"][0] == {"slot_id": 1, "type": "PLA", "color": "#0000FF", "tray_info_idx": ""}
+    assert ctx["requirements"][1] == file[1] and file[0]["color"] == "#FF0000"
+    # Any other override keeps its own rules
+    ordered[0].pop("by_level")
+    assert (
+        await s._item_filament_ctx(
+            None, SimpleNamespace(**base, filament_overrides=json.dumps(ordered)), {"level": "close"}
+        )
+        is None
+    )
