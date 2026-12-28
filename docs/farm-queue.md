@@ -128,6 +128,36 @@ and off again after it.
   inside it too. The plate is empty only when both say so. Calibrate again after turning it on, so that both have
   a picture.
 
+## Leaving objects out, and printing one again
+
+`GET /api/v1/queue/{id}/objects` lists the objects on a queued job's plate, with a number each. `skip_objects` on the
+job (when adding or changing it) names the ones to leave out. At least one has to be printed.
+
+- A **Klipper** printer never starts on them: an `EXCLUDE_OBJECT` for each goes into the copy of the file that is sent.
+  The slicer has to label objects, and `[exclude_object]` has to be in the printer's configuration.
+- A **Bambu** printer is told once it is at the second layer, which is when its firmware takes it. The first layer of a
+  left out object is printed. Up to 64 objects on a plate.
+- Other printers can't do it, and a job that asks for it is refused with that reason.
+
+`GET /api/v1/archives/{id}/objects` lists the objects of a finished print and marks the ones that were left out or
+given up on the way (`skipped`). To print only those again, queue the archive with `skip_objects` naming the others.
+
+## Fewer filament swaps
+
+With `queue_fewer_swaps` on, the scheduler takes the job whose filaments (material and color) are most like the last
+print's, among jobs with the same priority for the same printers. A job that waits for longer than a day keeps its
+place, so none waits forever. Off by default.
+
+## Not sending a file twice
+
+A Klipper printer keeps its files. When the next job is the same file and the printer still has it, with the size and
+date it had after it was sent, it isn't sent again.
+
+A Bambu printer's file is deleted after each print, because some models start a file they find on the card when they
+are switched on. With `keep_file_for_next_copy` it stays while the next job of that printer is another copy that starts
+by itself. It is deleted as soon as that job is cancelled, held or moved, and never kept on a printer that is switched
+off after the print. Off by default.
+
 ## Telling it from outside that a plate is cleared
 
 A button, a voice assistant or an automation can do what **Mark plate as cleared** does:

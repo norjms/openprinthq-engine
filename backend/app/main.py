@@ -9595,6 +9595,12 @@ async def _cleanup_sd_card_after_print(
                     if fallback not in candidate_paths:
                         candidate_paths.append(fallback)
 
+                from backend.app.services.upload_reuse import keep_after_print
+
+                async with async_session() as db:
+                    if await keep_after_print(db, printer_id, candidate_paths):
+                        return
+
                 # Three outcomes track across all candidates so the final log
                 # line reflects what actually happened. The A1 in #1721 always
                 # ends here with ``any_not_found=True`` and the others False
@@ -10119,6 +10125,18 @@ async def _close_out_print(printer_id: int, data: dict):
                 archive = result.scalar_one_or_none()
                 if archive:
                     archive_id = archive.id
+
+    # What was left out or given up, so that it can be printed again on its own (OPHQ-93)
+    ended = printer_manager.get_client(printer_id)
+    left_out = list(getattr(ended.state, "skipped_objects", None) or []) if ended else []
+    if archive_id and left_out:
+        async with async_session() as db:
+            from backend.app.models.archive import PrintArchive
+
+            row = await db.get(PrintArchive, archive_id)
+            if row is not None:
+                row.extra_data = {**(row.extra_data or {}), "skipped_objects": left_out}
+                await db.commit()
 
     # Bounded: a printer whose FTP hangs on DELE took up to 3 candidates x 3
     # attempts x a 60 s timeout, about nine minutes, before the queue item was
@@ -12877,6 +12895,17 @@ async def lifespan(app: FastAPI):
         # #2547 added `on_print_progress` as a second driver — this one alone
         # stops firing once the final layer begins.
         await _maybe_bank_inprint_frame(printer_id, layer_num)
+
+        # Objects this job leaves out: the firmware takes them from the second layer on (OPHQ-81).
+        if layer_num >= 2:
+            skipping = printer_manager.get_client(printer_id)
+            if skipping and skipping.state.state == "RUNNING" and skipping.state.mc_print_sub_stage in (None, 0):
+                from backend.app.services.plate_objects import tell_printer
+
+                try:
+                    await tell_printer(printer_id, skipping)
+                except Exception as e:
+                    logging.getLogger(__name__).warning("Leaving objects out failed on printer %s: %s", printer_id, e)
 
         # First layer complete notification (layer_num >= 2 means layer 1 is done).
         # Gate on actual printing state — Bambu firmware ticks layer_num during

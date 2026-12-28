@@ -522,6 +522,14 @@ class AppSettings(BaseModel):
         default=False,
         description="Require per-printer plate-clear confirmation before starting queued prints on finished printers",
     )
+    queue_fewer_swaps: bool = Field(
+        default=False,
+        description="Of jobs with the same priority, the one whose filaments are most like the last print's goes first",
+    )
+    keep_file_for_next_copy: bool = Field(
+        default=False,
+        description="Bambu printers: leave the file on the printer while the next job is another copy of it",
+    )
     queue_shortest_first: bool = Field(
         default=False,
         description="Shortest Job First — scheduler prioritizes shorter print jobs over longer ones",
@@ -902,6 +910,8 @@ class AppSettingsUpdate(BaseModel):
     finance_budget_reset_timezone: str | None = None
     require_plate_clear: bool | None = None
     queue_shortest_first: bool | None = None
+    queue_fewer_swaps: bool | None = None
+    keep_file_for_next_copy: bool | None = None
     queue_max_concurrent_uploads: int | None = Field(default=None, ge=1, le=16)
     preheat_enabled: bool | None = None
     preheat_filament_targets: str | None = None

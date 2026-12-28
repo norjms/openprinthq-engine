@@ -204,6 +204,8 @@ _BOOL_SETTING_KEYS = frozenset(
         "ambient_drying_enabled",
         "print_drying_enabled",
         "require_plate_clear",
+        "queue_fewer_swaps",
+        "keep_file_for_next_copy",
         "queue_shortest_first",
         # default_bed_levelling / default_flow_cali / default_nozzle_offset_cali
         # are tri-state strings (off/on/auto) — parsed via the raw-string else

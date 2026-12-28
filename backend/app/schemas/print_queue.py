@@ -106,6 +106,7 @@ class PrintQueueItemCreate(BaseModel):
     manual_start: bool = False  # Requires manual trigger to start (staged)
     max_retries: int = Field(default=0, ge=0, le=10)  # Requeue automatically after a failed print
     note: str | None = Field(default=None, max_length=NOTE_MAX)  # For the people at the printers
+    skip_objects: list[int] | None = Field(default=None, max_length=1000)  # Objects to leave out, by their numbers
     priority: int = Field(default=50, ge=0, le=100)  # 25 low, 50 normal, 75 high, 100 urgent; higher goes first
     # Filament matching level: exact | close | family | any; None = the farm default
     match_level: Literal["exact", "close", "family", "any"] | None = None
@@ -186,6 +187,7 @@ class PrintQueueItemUpdate(IgnoresNullForRequiredColumns):
     manual_start: bool | None = None
     max_retries: int | None = Field(default=None, ge=0, le=10)
     note: str | None = Field(default=None, max_length=NOTE_MAX)  # null or empty clears it
+    skip_objects: list[int] | None = Field(default=None, max_length=1000)  # null or empty: print all of them
     priority: int | None = Field(default=None, ge=0, le=100)
     match_level: Literal["exact", "close", "family", "any"] | None = None
     # Set by the print dialog when the mapping deliberately puts a slot on a
@@ -259,6 +261,7 @@ class PrintQueueItemResponse(BaseModel):
     waiting_reason: str | None = None  # Why this job hasn't started yet (empty once it can)
     waiting_on: WaitingOn | None = None  # The same in one word, so a client needn't read the sentence
     note: str | None = None
+    skip_objects: list[int] | None = None
     cancel_reason: str | None = None  # Why it was cancelled before it started
     cancelled_by: str | None = None
     archive_id: int | None  # None if library_file_id is set (archive created at print start)

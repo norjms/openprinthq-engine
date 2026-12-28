@@ -1968,6 +1968,12 @@
       "title": "Include Beta Updates",
       "type": "boolean"
      },
+     "keep_file_for_next_copy": {
+      "default": false,
+      "description": "Bambu printers: leave the file on the printer while the next job is another copy of it",
+      "title": "Keep File For Next Copy",
+      "type": "boolean"
+     },
      "language": {
       "default": "en",
       "description": "UI language (en, de, fr, ja, it, pt-BR)",
@@ -2394,6 +2400,12 @@
       "default": false,
       "description": "Automatically dry AMS filament between queued prints",
       "title": "Queue Drying Enabled",
+      "type": "boolean"
+     },
+     "queue_fewer_swaps": {
+      "default": false,
+      "description": "Of jobs with the same priority, the one whose filaments are most like the last print's goes first",
+      "title": "Queue Fewer Swaps",
       "type": "boolean"
      },
      "queue_keep_bed_warm": {
@@ -3328,6 +3340,17 @@
       ],
       "title": "Include Beta Updates"
      },
+     "keep_file_for_next_copy": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Keep File For Next Copy"
+     },
      "language": {
       "anyOf": [
        {
@@ -4075,6 +4098,17 @@
        }
       ],
       "title": "Queue Drying Enabled"
+     },
+     "queue_fewer_swaps": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Queue Fewer Swaps"
      },
      "queue_keep_bed_warm": {
       "anyOf": [
@@ -25119,6 +25153,21 @@
       "title": "Skip Filament Check",
       "type": "boolean"
      },
+     "skip_objects": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "maxItems": 1000,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Skip Objects"
+     },
      "target_group_id": {
       "anyOf": [
        {
@@ -25780,6 +25829,20 @@
       "title": "Skip Filament Check",
       "type": "boolean"
      },
+     "skip_objects": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Skip Objects"
+     },
      "sliced_for_model": {
       "anyOf": [
        {
@@ -26276,6 +26339,21 @@
        }
       ],
       "title": "Skip Filament Check"
+     },
+     "skip_objects": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "maxItems": 1000,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Skip Objects"
      },
      "target_group_id": {
       "anyOf": [
@@ -45361,6 +45439,68 @@
      }
     },
     "summary": "Download Archive Media With Token",
+    "tags": [
+     "archives"
+    ]
+   }
+  },
+  "/api/v1/archives/{archive_id}/objects": {
+   "get": {
+    "description": "The objects on the plate that was printed. ``skipped`` marks the ones left out of or given up in that print, so\nthey can be printed again on their own: queue the archive with ``skip_objects`` naming all the others.",
+    "operationId": "archives_get_archive_objects",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "archive_id",
+      "required": true,
+      "schema": {
+       "title": "Archive Id",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "plate_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Plate Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Archive Objects",
     "tags": [
      "archives"
     ]
@@ -72192,6 +72332,18 @@
      },
      {
       "in": "query",
+      "name": "size",
+      "required": false,
+      "schema": {
+       "default": 150,
+       "maximum": 1280,
+       "minimum": 50,
+       "title": "Size",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
       "name": "token",
       "required": false,
       "schema": {
@@ -80240,6 +80392,52 @@
      }
     ],
     "summary": "Mark Queue Item",
+    "tags": [
+     "queue"
+    ]
+   }
+  },
+  "/api/v1/queue/{item_id}/objects": {
+   "get": {
+    "description": "The objects on a job's plate, and which of them it leaves out.",
+    "operationId": "queue_queue_item_objects",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "item_id",
+      "required": true,
+      "schema": {
+       "title": "Item Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Queue Item Objects",
     "tags": [
      "queue"
     ]

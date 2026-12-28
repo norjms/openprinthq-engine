@@ -196,6 +196,7 @@ class TestStart:
         scheduler._power_off_if_needed = AsyncMock()
         with (
             patch("backend.app.services.klipper.moonraker_files.upload_gcode", upload),
+            patch("backend.app.services.klipper.moonraker_files.file_info", AsyncMock(return_value=None)),
             patch("backend.app.services.print_scheduler.printer_manager") as pm,
         ):
             pm.get_status.return_value = state

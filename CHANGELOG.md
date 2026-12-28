@@ -5,6 +5,9 @@ All notable changes to Bambuddy will be documented in this file.
 ## [Unreleased] - OpenPrintHQ engine
 
 ### Added
+- **Leave objects out of a queued job, and print one again** - `skip_objects` on a queue item, with `GET /queue/{id}/objects` and `GET /archives/{id}/objects` to choose from. A Klipper printer gets it in the file, a Bambu printer is told at the second layer. See `docs/farm-queue.md`.
+- **Fewer filament swaps** - `queue_fewer_swaps`: among jobs with the same priority, the one with the filaments of the last print goes first. Off by default.
+- **The same file isn't sent twice** - A Klipper printer that still has the file prints it from there. For Bambu printers `keep_file_for_next_copy` leaves the file on the card while the next job is another copy of it, and takes it off when it isn't. Off by default.
 - **Plate check: pictures of a plate that is not ready, parts that don't count, both cameras** - `not_ready=true` keeps a picture of a plate with something on it, and what looks more like that than like the empty plate isn't empty. `plate_check_ignore` leaves parts of the picture out. `plate_check_both_cameras` looks through the camera inside the printer beside the external one. The check, the calibration and the look after an eject turn the chamber light on. See `docs/farm-queue.md`.
 - **A step before and after an automatic eject** - `before_url` and `after_url` on an ejection profile are called before the G-code and once the bed is clear, for a door or a conveyor. One that fails stops the eject and leaves the plate waiting.
 - **"The plate is cleared" by MQTT** - With `mqtt_plate_clear_commands` on, a message to `{prefix}/printers/{serial}/plate_clear/set` does what the button does. Off by default.

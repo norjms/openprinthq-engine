@@ -1,5 +1,6 @@
 """API routes for print queue management."""
 
+import asyncio
 import json
 import logging
 import re
@@ -607,6 +608,7 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         "waiting_reason": item.waiting_reason,
         "waiting_on": waiting_on(item),
         "note": item.note,
+        "skip_objects": item.skip_objects or None,
         "cancel_reason": getattr(item, "cancel_reason", None),
         "cancelled_by": getattr(item, "cancelled_by", None),
         "archive_id": item.archive_id,
@@ -1660,6 +1662,12 @@ async def add_to_queue(
         quantity=quantity,
     )
 
+    skip_objects = None
+    if data.skip_objects:
+        if variant_specs:
+            raise HTTPException(400, "Objects can only be left out of a job with one file")
+        skip_objects = await _checked_skips(db, data.skip_objects, archive or library_file, plate_id, data.printer_id)
+
     refuse_external_with_switch(data.ams_mapping, data.printer_id)
     ams_mapping_json = json.dumps(data.ams_mapping) if data.ams_mapping else None
     # Same Text-as-JSON convention for the rack-position pick (#1784).
@@ -1717,6 +1725,7 @@ async def add_to_queue(
             manual_start=data.manual_start or review_required,
             max_retries=data.max_retries,
             note=(data.note or "").strip() or None,
+            skip_objects=skip_objects,
             priority=data.priority,
             match_level=data.match_level,
             # A mapping chosen when the job was queued is the user's choice: not checked again.
@@ -2869,6 +2878,30 @@ async def update_queue_item(
         item.filament_confirmed = False
         item.filament_unmatched = None
 
+    if "skip_objects" in update_data or (
+        item.skip_objects and {"plate_id", "library_file_id", "archive_id"} & set(update_data)
+    ):
+        changed = {k: update_data.get(k, getattr(item, k)) for k in ("archive_id", "library_file_id", "plate_id")}
+        same_file = all(changed[k] == getattr(item, k) for k in changed)
+        wanted = update_data["skip_objects"] if "skip_objects" in update_data else None
+        # The numbers belong to one plate of one file: with another, the job prints everything again.
+        source = None
+        if wanted:
+            if item.variants:
+                raise HTTPException(400, "Objects can only be left out of a job with one file")
+            source = (
+                await db.get(PrintArchive, changed["archive_id"])
+                if changed["archive_id"]
+                else await db.get(LibraryFile, changed["library_file_id"] or 0)
+            )
+        if wanted or not same_file or "skip_objects" in update_data:
+            update_data["skip_objects"] = (
+                await _checked_skips(
+                    db, wanted, source, changed["plate_id"], update_data.get("printer_id", item.printer_id)
+                )
+                if wanted
+                else None
+            )
     if "note" in update_data:
         update_data["note"] = (update_data["note"] or "").strip() or None
 
@@ -3671,6 +3704,56 @@ async def preflight_dry_run(
         "eligible": [p["name"] for p in out if p["eligible"]],
         "printers": out,
     }
+
+
+async def _checked_skips(db: AsyncSession, ids: list[int], source, plate_id: int | None, printer_id: int | None):
+    """The objects to leave out as they are stored; a 400 says why they can't be."""
+    from backend.app.services import plate_objects
+    from backend.app.services.printer_capabilities import TRANSPORT_BAMBU, TRANSPORT_MOONRAKER, transport_of
+
+    found = plate_objects.source_of(source)
+    objects, how = await asyncio.to_thread(plate_objects.objects_of, *found, plate_id) if found else ({}, None)
+    printer = await db.get(Printer, printer_id) if printer_id else None
+    if printer is not None and objects:
+        fits = {"bambu": TRANSPORT_BAMBU, "klipper": TRANSPORT_MOONRAKER}[how]
+        if transport_of(printer) != fits:
+            raise HTTPException(400, f"{printer.name} can't leave objects out of this file")
+    try:
+        wanted = plate_objects.check(ids, objects)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if how == "bambu" and len(objects) > plate_objects.MAX_OBJECTS:
+        raise HTTPException(
+            400, f"The printer can only leave objects out of plates with up to {plate_objects.MAX_OBJECTS}"
+        )
+    return wanted
+
+
+@router.get("/{item_id}/objects")
+async def queue_item_objects(
+    item_id: int,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.QUEUE_READ_ALL,
+            Permission.QUEUE_READ_OWN,
+        )
+    ),
+    printer_scope: PrinterScope = RequestPrinterScope,
+):
+    """The objects on a job's plate, and which of them it leaves out."""
+    from backend.app.services import plate_objects
+
+    await get_queue_item(item_id, db, auth_result, printer_scope)  # the same people who may read the job
+    item = (
+        await db.execute(
+            select(PrintQueueItem)
+            .where(PrintQueueItem.id == item_id)
+            .options(selectinload(PrintQueueItem.archive), selectinload(PrintQueueItem.library_file))
+        )
+    ).scalar_one()
+    source, plate, out = plate_objects.source_of(item.archive or item.library_file), item.plate_id, item.skip_objects
+    return await asyncio.to_thread(plate_objects.answer, source, plate, out or ())
 
 
 @router.get("/{item_id}/preflight")

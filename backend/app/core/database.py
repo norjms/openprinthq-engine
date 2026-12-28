@@ -6255,6 +6255,9 @@ async def _run_migrations(conn):
     else:
         await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN count_energy BOOLEAN DEFAULT TRUE")
 
+    # Migration: objects a queued job leaves out.
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN skip_objects JSON")
+
     # Migration: zones the plate check doesn't look at, both cameras, and calls before and after an eject.
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN plate_check_ignore JSON")
     if is_sqlite():
