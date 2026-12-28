@@ -133,8 +133,8 @@ async def _check(client: httpx.AsyncClient, ip: str, transport: str, port: int) 
             return resp.status == 401 and "digest" in resp.headers.get("www-authenticate", "").lower()
         if "octoprint" in text:
             return True
-        # OctoPrint answers 403 with no key; PrusaLink never does.
-        return resp.status == 403
+        # OctoPrint answers 403 with no key; PrusaLink never does. So does a Mac's AirPlay on port 5000.
+        return resp.status == 403 and "airtunes" not in resp.headers.get("server", "").lower()
     if transport == "duet":
         resp = await _get(client, ip, port, "/rr_status?type=1")
         if resp is not None and resp.status == 200 and isinstance(resp.body, dict) and "status" in resp.body:
@@ -144,8 +144,13 @@ async def _check(client: httpx.AsyncClient, ip: str, transport: str, port: int) 
     if transport == "snapmaker":
         # Snapmaker's own LAN API: /api/v1/status answers (401 without a token).
         # Moonraker doesn't serve /api/v1, so a 404 here is not a Snapmaker 2.0.
+        # Many other programs answer on 8080, with a page or a status of their own; a Snapmaker's says "IDLE" or the like.
         resp = await _get(client, ip, port, "/api/v1/status")
-        return resp is not None and resp.status in (200, 401, 403)
+        if resp is None:
+            return False
+        if resp.status == 200:
+            return isinstance(resp.body, dict) and isinstance(resp.body.get("status"), str)
+        return resp.status in (401, 403)
     if transport in ("flashforge", "mks"):
         return await _tcp_open(ip, port)
     return False

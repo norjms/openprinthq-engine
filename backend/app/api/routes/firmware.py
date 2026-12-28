@@ -138,7 +138,7 @@ async def _firmware_info_for(printer, current_version, firmware_service) -> dict
     if ct == "bambu":
         return await firmware_service.check_for_update(printer.model or "Unknown", current_version or "")
     if ct == "prusalink":
-        return await prusa_firmware.check(printer.model, current_version)
+        return await prusa_firmware.check(printer.model or printer.name, current_version)
     # OctoPrint / Duet / etc.: no update feed wired yet — show the
     # running version but don't claim an update is (un)available.
     return {
