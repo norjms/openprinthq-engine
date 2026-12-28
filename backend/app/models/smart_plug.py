@@ -140,6 +140,9 @@ class SmartPlug(Base):
 
     # Printer card visibility (for scripts)
     show_on_printer_card: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Whether its energy counts: in the statistics and in what a print cost. Off for a plug that feeds something else
+    # (a lamp, a dryer on the same strip).
+    count_energy: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
 
     # Status tracking
     last_state: Mapped[str | None] = mapped_column(String(10), nullable=True)  # "ON"/"OFF"

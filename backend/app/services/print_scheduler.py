@@ -58,6 +58,7 @@ from backend.app.services.bambu_ftp import (
     with_ftp_retry,
 )
 from backend.app.services.bambu_mqtt import _RACK_NOZZLE_IDS, HMS_MQTT_VERIFY_FAILED, resolve_rack_plan_mapping
+from backend.app.services.day_times import clock_text, no_start_until
 from backend.app.services.farm_match import hardware_mismatch, job_hardware
 from backend.app.services.filament_deficit import compute_deficit_for_queue_item
 from backend.app.services.finance_budget import (
@@ -2210,6 +2211,11 @@ class PrintScheduler:
                 pid for (pid,) in (await db.execute(select(Printer.id).where(Printer.out_of_service.is_(True)))).all()
             }
 
+            # The hours in which no job starts, empty when there are none.
+            no_new_jobs = (
+                await db.execute(select(Settings.value).where(Settings.key == "queue_no_new_jobs"))
+            ).scalar_one_or_none()
+
             # Log skip reasons once per queue check (not per item)
             skip_reasons: dict[str, int] = {}
 
@@ -2317,6 +2323,19 @@ class PrintScheduler:
                     await hold_item(item, keep)
                     skip_reasons["manual_start"] = skip_reasons.get("manual_start", 0) + 1
                     continue
+
+                # Hours without new jobs (OPHQ-100): the job waits, as does one
+                # whose print would run into them. A print that runs goes on.
+                if no_new_jobs:
+                    again = no_start_until(no_new_jobs, datetime.now(timezone.utc), item.print_time_seconds)
+                    if again is not None:
+                        await hold_item(
+                            item,
+                            f"No new jobs until {clock_text(again)}: it would print outside your hours",
+                            notify=False,
+                        )
+                        skip_reasons["no_new_jobs"] = skip_reasons.get("no_new_jobs", 0) + 1
+                        continue
 
                 if item.printer_id and item.printer_id not in pinned_printers:
                     # Moved by the release above to a printer no row named when

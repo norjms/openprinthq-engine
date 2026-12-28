@@ -111,6 +111,7 @@ class SmartPlugBase(BaseModel):
     # Visibility options
     show_in_switchbar: bool = False
     show_on_printer_card: bool = True  # For scripts: show on printer card
+    count_energy: bool = True  # Its energy counts in the statistics and in what a print cost
 
     @model_validator(mode="after")
     def validate_plug_type_fields(self) -> "SmartPlugBase":
@@ -215,6 +216,7 @@ class SmartPlugUpdate(IgnoresNullForRequiredColumns):
     # Visibility options
     show_in_switchbar: bool | None = None
     show_on_printer_card: bool | None = None
+    count_energy: bool | None = None
 
 
 class SmartPlugResponse(SmartPlugBase):

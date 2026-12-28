@@ -1975,7 +1975,7 @@ async def _sum_live_plug_totals(db: AsyncSession) -> float:
     from backend.app.services.rest_smart_plug import rest_smart_plug_service
     from backend.app.services.tasmota import tasmota_service
 
-    plugs_result = await db.execute(select(SmartPlug))
+    plugs_result = await db.execute(select(SmartPlug).where(SmartPlug.count_energy.is_(True)))
     plugs = list(plugs_result.scalars().all())
 
     ha_settings = await get_homeassistant_settings(db)
@@ -2044,7 +2044,7 @@ async def _sum_snapshot_deltas(
     dt_from = to_naive_utc(dt_from)
     dt_to = to_naive_utc(dt_to)
 
-    plug_ids_result = await db.execute(select(SmartPlug.id))
+    plug_ids_result = await db.execute(select(SmartPlug.id).where(SmartPlug.count_energy.is_(True)))
     plug_ids = [row[0] for row in plug_ids_result.all()]
     if not plug_ids:
         return 0.0, False
