@@ -101,9 +101,32 @@ pauses a print, the engine tells the printer to go on.
   about the kind of build plate that the printer's own window lets you ignore.
   `KEPT_OUT` lists what is never offered and why.
 
+### Alerts that stop nothing
+
+An H2C with a broken nozzle camera says so about 80 seconds into every print
+(`0C00010000020014`, "Nozzle Camera is malfunctioning") and prints on, with the
+alert up until the print ends. `STANDING` in `services/auto_clear.py` lists such
+alerts, by their full code: the short code `0C00_0014` is also a missing cutting
+base. They are picked in the same place.
+
+- A picked one is filed as dismissed ("Cleared by itself") the moment the
+  printer reports it, so it never is in the active list, the summary or a
+  notification. The printer is sent nothing: it reports the alert again seconds
+  after a clear.
+- It stays off the list for as long as the printer reports it, in every print,
+  and through a restart of the engine.
+- It shows after all, and its notification goes out, when the printer is paused,
+  the alert came with that pause (up to 60 seconds before it), nobody pressed
+  Pause or Stop, and 10 seconds later the printer still gives no other reason.
+  When the print goes on it leaves the list again.
+- Another alert with the same short code takes its row and shows.
+- It plays no part in whether a pause is sent on: `decide()` never sees it as a
+  picked alert.
+
 Every pause it acted on or left alone is a row in `alarm_auto_clear_events`
 (kept 90 days): the alert, the print, the tries, how it ended (`went_on`,
-`gave_up`, `left_alone`, `ended`) and why it was left alone.
+`gave_up`, `left_alone`, `ended`) and why it was left alone. An alert that
+stops nothing gets one row in a print, `cleared`.
 
 ## Notifications
 
@@ -134,7 +157,7 @@ Acknowledging needs `printers:control`; seeing the page needs `printers:read`.
 | GET | `/api/v1/alarm-suppressions` | The suppressed codes, newest first; `printer_id` to filter |
 | DELETE | `/api/v1/alarm-suppressions/{id}` | Alert about that code again |
 | GET | `/api/v1/printers/{id}/auto-clear` | The alerts this printer can clear by itself, which are on, what is never offered, and what was done lately |
-| PUT | `/api/v1/printers/{id}/auto-clear` | Turn one on or off: `{"source": "bambu", "code": "0500_8092", "on": true, "by": "name"}` |
+| PUT | `/api/v1/printers/{id}/auto-clear` | Turn one on or off: `{"source": "bambu", "code": "0500_8092", "on": true, "by": "name"}`; `code` is the alarm's `auto_clear_code` |
 
 `GET /alarms` with `state=active` leaves dismissed alarms out unless
 `include_dismissed=true`. Reading needs `printers:read`; acknowledging,
@@ -144,6 +167,6 @@ Each alarm: `id`, `printer_id`, `printer_name`, `source`, `code`, `severity`,
 `acknowledged_at`, `acknowledged_by`, `full_code`, `hms_code` (as Bambu writes
 it, `HMS_0C00-0100-0002-0017`), `dismissed_at`, `dismissed_by`,
 `clears_itself` (whether it is picked to clear by itself; null when it can't
-be). Each
+be), `auto_clear_code` (what `PUT .../auto-clear` calls it). Each
 suppression: `id`, `printer_id`, `printer_name`, `source`, `code`, `message`,
 `created_at`, `created_by`.

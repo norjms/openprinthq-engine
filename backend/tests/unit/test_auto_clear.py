@@ -487,7 +487,7 @@ class TestAlertsThatStopNothing:
     async def test_it_does_not_change_how_the_toolhead_camera_is_judged(self, quiet):
         await quiet.to_the_pause("0702200000020021")
         await quiet.look(after=5)
-        assert quiet.client.sent == [] and (await events(quiet))[-1].why.startswith("Another alert came with it")
+        assert quiet.client.sent == [] and (await events(quiet))[-1].why.startswith("The printer also reports: AMS C")
 
 
 class TestRoutes:
