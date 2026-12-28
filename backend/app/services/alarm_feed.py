@@ -279,7 +279,7 @@ async def _load(printer_id: int) -> dict[tuple[str, str], list]:
                 extra.append(r.id)
             else:
                 out[(r.source, r.code)] = [r.id, now, None, r.message]
-                if r.dismissed_by == auto_clear.BY and (r.source, r.full_code) in auto_clear.STANDING:
+                if r.full_code and r.dismissed_by == auto_clear.BY and (r.source, r.full_code) in auto_clear.STANDING:
                     filed[(r.source, r.code)] = r.full_code
         if extra:
             await db.execute(update(PrinterAlarm).where(PrinterAlarm.id.in_(extra)).values(cleared_at=_now()))
