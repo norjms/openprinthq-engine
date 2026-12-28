@@ -59,6 +59,20 @@ class AppSettings(BaseModel):
             "when the print height is unknown or another job is queued for the printer."
         ),
     )
+    finish_photo_moment: Literal["best", "last_layer", "after"] = Field(
+        default="best",
+        description=(
+            "When the finish photo is taken. best: the toolhead parked and the plate still up, or raised again. "
+            "last_layer: the last picture taken while it printed. after: finish_photo_delay_seconds after the end, "
+            "with the plate where the printer left it."
+        ),
+    )
+    finish_photo_delay_seconds: int = Field(
+        default=10,
+        ge=0,
+        le=60,
+        description="How long after the end the photo is taken, for finish_photo_moment 'after'",
+    )
     default_filament_cost: float = Field(default=25.0, description="Default filament cost per kg")
     currency: str = Field(default="USD", description="Currency for cost tracking")
     energy_cost_per_kwh: float = Field(default=0.15, description="Electricity cost per kWh for energy tracking")
@@ -759,6 +773,8 @@ class AppSettingsUpdate(BaseModel):
     save_thumbnails: bool | None = None
     capture_finish_photo: bool | None = None
     finish_photo_restore_plate: bool | None = None
+    finish_photo_moment: Literal["best", "last_layer", "after"] | None = None
+    finish_photo_delay_seconds: int | None = Field(default=None, ge=0, le=60)
     default_filament_cost: float | None = None
     currency: str | None = None
     energy_cost_per_kwh: float | None = None

@@ -240,11 +240,19 @@ _FLOAT_SETTING_KEYS = frozenset(
 # String settings limited to a fixed set of values, which a stored "None"
 # would break when the settings response is built.
 _ENUM_SETTING_KEYS = frozenset(
-    {"energy_price_source", "obico_sensitivity", "obico_action", "octoeverywhere_confidence", "octoeverywhere_action"}
+    {
+        "energy_price_source",
+        "finish_photo_moment",
+        "obico_sensitivity",
+        "obico_action",
+        "octoeverywhere_confidence",
+        "octoeverywhere_action",
+    }
 )
 
 _INT_SETTING_KEYS = frozenset(
     {
+        "finish_photo_delay_seconds",
         "ams_humidity_good",
         "ams_humidity_fair",
         "ams_history_retention_days",

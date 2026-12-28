@@ -5,6 +5,9 @@ All notable changes to Bambuddy will be documented in this file.
 ## [Unreleased] - OpenPrintHQ engine
 
 ### Added
+- **A note on each printer** - `notes` on a printer, up to 2000 characters, for the people who stand next to it.
+- **When the finish photo is taken** - `finish_photo_moment`: `best` (as before: the toolhead parked and the plate up), `last_layer` (the last picture taken while it printed) or `after` (`finish_photo_delay_seconds` after the end, 0 to 60, with the plate where the printer left it).
+- **A scan for every other kind of printer** - `POST /discovery/others/scan`, its status and `GET /discovery/others/printers` find PrusaLink, OctoPrint, Duet, Snapmaker and FlashForge printers on a network, each with how to connect to it, by the read-only checks Add printer makes.
 - **A note on a queued job** - `note` on `POST /queue/`, `PATCH /queue/{id}` and in every queue answer: up to 1000 characters for the people at the printers. A retry keeps it; an empty one clears it.
 - **What a waiting job waits for, in one word** - `waiting_on` beside `waiting_reason`: `filament`, `hardware` (nozzle or plate), `service`, `offline`, `busy` or `other`. A client looked for the word "filament" in the sentence before, and took "needs a hardened nozzle for PLA-CF filament" for a filament problem.
 - **The filaments of a queued job by name** - `filaments` lists what the job's plate prints with: slot, material, color, grams and the name the filament has in the slicer ("Bambu PLA Basic").

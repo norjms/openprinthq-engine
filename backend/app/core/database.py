@@ -6246,6 +6246,9 @@ async def _run_migrations(conn):
     await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN retry_count INTEGER DEFAULT 0")
     await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN retry_of_id INTEGER")
 
+    # Migration: a note on each printer.
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN notes TEXT")
+
     # Migration: server-side bed ejection. The ejection_profiles table itself is
     # made by create_all; existing printers get the three new columns (auto-eject
     # off, no profile, count 0). BOOLEAN default dialect-split as above.

@@ -42,6 +42,8 @@ class Printer(Base):
     # The farm dispatcher only sends a file sliced for another plate type elsewhere
     # when this is set; NULL means "unknown, don't check".
     installed_plate: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    # Free text for the people at the printers: spare parts, quirks, what is fitted.
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Out of service: the printer stays connected and visible, but the farm dispatcher
     # gives it no new work. Jobs pinned to it wait; model and group jobs go to other
     # printers. Different from is_active, which disconnects the printer altogether.

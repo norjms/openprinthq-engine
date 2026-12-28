@@ -151,6 +151,7 @@ class PrinterBase(BaseModel):
     model: str | None = None  # Bambu model string, or KlipperProfile key for Klipper rows
     location: str | None = None  # Group/location name
     installed_plate: str | None = None  # Build plate fitted now; NULL = unknown
+    notes: str | None = Field(default=None, max_length=2000)  # For the people at the printers
     auto_archive: bool = True
     # Klipper/Moonraker connection detail (ignored for Bambu rows). The API key
     # is NOT here — it's a secret and must never be serialised in
@@ -271,6 +272,7 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     model: str | None = None
     location: str | None = None
     installed_plate: str | None = Field(default=None, max_length=60)
+    notes: str | None = Field(default=None, max_length=2000)
     _location = field_validator("location")(normalize_location_name)
     wled_config: WLEDConfig | None = None
     is_active: bool | None = None

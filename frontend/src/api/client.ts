@@ -482,6 +482,7 @@ export interface Printer {
   model: string | null;
   location: string | null;  // Group/location name
   installed_plate?: string | null;  // build plate fitted (farm dispatch)
+  notes?: string | null;
   out_of_service?: boolean;  // connected and monitored, but given no new jobs
   out_of_service_reason?: string | null;
   out_of_service_since?: string | null;
@@ -1645,6 +1646,8 @@ export interface AppSettings {
   save_thumbnails: boolean;
   capture_finish_photo: boolean;
   finish_photo_restore_plate: boolean;
+  finish_photo_moment?: 'best' | 'last_layer' | 'after';
+  finish_photo_delay_seconds?: number;  // for 'after'
   default_filament_cost: number;
   currency: string;
   energy_cost_per_kwh: number;
