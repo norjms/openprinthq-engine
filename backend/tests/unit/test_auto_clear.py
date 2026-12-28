@@ -455,6 +455,16 @@ class TestAlertsThatStopNothing:
         await quiet.report("RUNNING", after=60)
         assert (await self.rows(quiet))[0].dismissed_by == ac.BY and len(await events(quiet)) == 2
 
+    async def test_and_in_a_print_started_right_after_the_last_one(self, quiet):
+        await quiet.report("RUNNING", [NOZZLE_CAMERA])
+        await quiet.report("FINISH", [], after=600)
+        await quiet.report("RUNNING", [], after=46)
+        await quiet.report(codes=[NOZZLE_CAMERA], after=10)
+        assert (await self.rows(quiet))[-1].dismissed_by == ac.BY
+        await quiet.report("PAUSE", after=20)
+        await quiet.report(after=11)
+        assert (await self.rows(quiet))[-1].dismissed_at is None and len(quiet.told) == 1
+
     async def test_a_pause_with_a_reason_of_its_own_does_not(self, quiet):
         await quiet.report("RUNNING", [NOZZLE_CAMERA])
         await quiet.report("PAUSE", after=30)

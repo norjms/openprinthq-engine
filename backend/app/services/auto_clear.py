@@ -327,8 +327,8 @@ def _may_be_why(p: _Print | None, f: Fault, now: list[Fault], mono: float, perso
         return False
     if p.paused_at is None:
         return True  # paused before the engine was there: nobody knows what came first
-    first = p.seen[f.id].first if f.id in p.seen else mono
-    return -PAUSED_BY_S < first - p.paused_at <= REASON_WITHIN_S < mono - p.paused_at
+    came = p.seen[f.id].since if f.id in p.seen else mono
+    return -PAUSED_BY_S < came - p.paused_at <= REASON_WITHIN_S < mono - p.paused_at
 
 
 async def hidden(printer_id: int, state, client) -> frozenset[str]:
