@@ -5,6 +5,9 @@ All notable changes to Bambuddy will be documented in this file.
 ## [Unreleased] - OpenPrintHQ engine
 
 ### Added
+- **Electricity prices by time of day** - `energy_price_source` `times` with `energy_price_times` (times of day with a price each, in a time zone you name). Outside them `energy_cost_per_kwh` counts. Energy is costed at the price of the hour it was used, as with a Home Assistant sensor.
+- **Plugs that don't count** - `count_energy` on a smart plug: off leaves its energy out of the statistics and out of what a print cost. It still shows and switches as before.
+- **Hours without new jobs** - `queue_no_new_jobs` names a start, an end and a time zone. In those hours no queued job starts, and one that would still print when they begin waits until they end. A running print is left alone. The job says until when it waits, and `waiting_on` is `hours`.
 - **A note on each printer** - `notes` on a printer, up to 2000 characters, for the people who stand next to it.
 - **When the finish photo is taken** - `finish_photo_moment`: `best` (as before: the toolhead parked and the plate up), `last_layer` (the last picture taken while it printed) or `after` (`finish_photo_delay_seconds` after the end, 0 to 60, with the plate where the printer left it).
 - **A scan for every other kind of printer** - `POST /discovery/others/scan`, its status and `GET /discovery/others/printers` find PrusaLink, OctoPrint, Duet, Snapmaker and FlashForge printers on a network, each with how to connect to it, by the read-only checks Add printer makes.

@@ -1822,8 +1822,14 @@
      },
      "energy_price_source": {
       "default": "fixed",
-      "description": "Where the electricity price comes from: 'fixed' uses energy_cost_per_kwh, 'homeassistant' reads energy_price_ha_entity hourly and at print start and end (#1251)",
+      "description": "Where the electricity price comes from: 'fixed' uses energy_cost_per_kwh, 'homeassistant' reads energy_price_ha_entity hourly and at print start and end (#1251), 'times' uses energy_price_times, and energy_cost_per_kwh outside those",
       "title": "Energy Price Source",
+      "type": "string"
+     },
+     "energy_price_times": {
+      "default": "",
+      "description": "Prices by time of day, as JSON: {\"tz\": \"America/Chicago\", \"slots\": [{\"from\": \"23:00\", \"to\": \"07:00\", \"price\": 0.12}]}. Used when energy_price_source is 'times'.",
+      "title": "Energy Price Times",
       "type": "string"
      },
      "energy_tracking_mode": {
@@ -2413,6 +2419,12 @@
       "minimum": 1.0,
       "title": "Queue Max Concurrent Uploads",
       "type": "integer"
+     },
+     "queue_no_new_jobs": {
+      "default": "",
+      "description": "Hours in which no job starts, as JSON: {\"on\": true, \"from\": \"22:00\", \"to\": \"07:00\", \"tz\": \"America/Chicago\"}. A job that would still print when they begin waits until they end; a print that runs is left alone.",
+      "title": "Queue No New Jobs",
+      "type": "string"
      },
      "queue_shortest_first": {
       "default": false,
@@ -3079,7 +3091,8 @@
        {
         "enum": [
          "fixed",
-         "homeassistant"
+         "homeassistant",
+         "times"
         ],
         "type": "string"
        },
@@ -3088,6 +3101,18 @@
        }
       ],
       "title": "Energy Price Source"
+     },
+     "energy_price_times": {
+      "anyOf": [
+       {
+        "maxLength": 4000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Energy Price Times"
      },
      "energy_tracking_mode": {
       "anyOf": [
@@ -4083,6 +4108,18 @@
        }
       ],
       "title": "Queue Max Concurrent Uploads"
+     },
+     "queue_no_new_jobs": {
+      "anyOf": [
+       {
+        "maxLength": 300,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Queue No New Jobs"
      },
      "queue_shortest_first": {
       "anyOf": [
@@ -32621,6 +32658,11 @@
       "title": "Controls Printer Power",
       "type": "boolean"
      },
+     "count_energy": {
+      "default": true,
+      "title": "Count Energy",
+      "type": "boolean"
+     },
      "enabled": {
       "default": true,
       "title": "Enabled",
@@ -33309,6 +33351,11 @@
       "title": "Controls Printer Power",
       "type": "boolean"
      },
+     "count_energy": {
+      "default": true,
+      "title": "Count Energy",
+      "type": "boolean"
+     },
      "created_at": {
       "format": "date-time",
       "title": "Created At",
@@ -33942,6 +33989,11 @@
      "controls_printer_power": {
       "default": true,
       "title": "Controls Printer Power",
+      "type": "boolean"
+     },
+     "count_energy": {
+      "default": true,
+      "title": "Count Energy",
       "type": "boolean"
      },
      "created_at": {
@@ -34692,6 +34744,17 @@
        }
       ],
       "title": "Controls Printer Power"
+     },
+     "count_energy": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Count Energy"
      },
      "enabled": {
       "anyOf": [

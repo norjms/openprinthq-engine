@@ -6249,6 +6249,12 @@ async def _run_migrations(conn):
     # Migration: a note on each printer.
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN notes TEXT")
 
+    # Migration: plugs left out of the energy figures (OPHQ-63).
+    if is_sqlite():
+        await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN count_energy BOOLEAN DEFAULT 1")
+    else:
+        await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN count_energy BOOLEAN DEFAULT TRUE")
+
     # Migration: server-side bed ejection. The ejection_profiles table itself is
     # made by create_all; existing printers get the three new columns (auto-eject
     # off, no profile, count 0). BOOLEAN default dialect-split as above.

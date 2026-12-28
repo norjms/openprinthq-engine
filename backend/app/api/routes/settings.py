@@ -492,7 +492,7 @@ async def update_settings(
     # The page saves every field it shows on each change, so compare against
     # what is stored: only a real change of price source is worth a read.
     price_source_changed = False
-    for key in ("energy_price_source", "energy_price_ha_entity"):
+    for key in ("energy_price_source", "energy_price_ha_entity", "energy_price_times"):
         if key in update_data and str(update_data[key]) != (await get_setting(db, key) or ""):
             price_source_changed = True
 

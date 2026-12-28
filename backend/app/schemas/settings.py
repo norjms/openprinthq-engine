@@ -87,11 +87,27 @@ class AppSettings(BaseModel):
         default="fixed",
         description=(
             "Where the electricity price comes from: 'fixed' uses energy_cost_per_kwh, "
-            "'homeassistant' reads energy_price_ha_entity hourly and at print start and end (#1251)"
+            "'homeassistant' reads energy_price_ha_entity hourly and at print start and end (#1251), "
+            "'times' uses energy_price_times, and energy_cost_per_kwh outside those"
         ),
     )
     energy_price_ha_entity: str = Field(
         default="", description="Home Assistant sensor holding the electricity price per kWh"
+    )
+    energy_price_times: str = Field(
+        default="",
+        description=(
+            'Prices by time of day, as JSON: {"tz": "America/Chicago", "slots": [{"from": "23:00", "to": "07:00", '
+            "\"price\": 0.12}]}. Used when energy_price_source is 'times'."
+        ),
+    )
+    queue_no_new_jobs: str = Field(
+        default="",
+        description=(
+            'Hours in which no job starts, as JSON: {"on": true, "from": "22:00", "to": "07:00", '
+            '"tz": "America/Chicago"}. A job that would still print when they begin waits until they end; '
+            "a print that runs is left alone."
+        ),
     )
 
     # Spoolman integration
@@ -779,8 +795,10 @@ class AppSettingsUpdate(BaseModel):
     currency: str | None = None
     energy_cost_per_kwh: float | None = None
     energy_tracking_mode: str | None = None
-    energy_price_source: Literal["fixed", "homeassistant"] | None = None
+    energy_price_source: Literal["fixed", "homeassistant", "times"] | None = None
     energy_price_ha_entity: str | None = Field(default=None, max_length=255)
+    energy_price_times: str | None = Field(default=None, max_length=4000)
+    queue_no_new_jobs: str | None = Field(default=None, max_length=300)
     spoolman_enabled: bool | None = None
     spoolman_url: str | None = None
     spoolman_sync_mode: str | None = None
@@ -1133,6 +1151,20 @@ class AppSettingsUpdate(BaseModel):
         if v not in ("lowest", "low", "medium", "high", "highest"):
             raise ValueError("octoeverywhere_confidence must be 'lowest', 'low', 'medium', 'high', or 'highest'")
         return v
+
+    @field_validator("energy_price_times")
+    @classmethod
+    def _price_times(cls, v: str | None) -> str | None:
+        from backend.app.services.day_times import clean_price_times
+
+        return clean_price_times(v) if v else v
+
+    @field_validator("queue_no_new_jobs")
+    @classmethod
+    def _no_new_jobs(cls, v: str | None) -> str | None:
+        from backend.app.services.day_times import clean_no_new_jobs
+
+        return clean_no_new_jobs(v) if v else v
 
     @field_validator("obico_action", "octoeverywhere_action")
     @classmethod
