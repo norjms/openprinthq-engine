@@ -2414,6 +2414,12 @@
       "title": "Queue Fewer Swaps",
       "type": "boolean"
      },
+     "queue_fewest_failures": {
+      "default": false,
+      "description": "Of printers that can all take a job, one that fails clearly more prints of its material goes last",
+      "title": "Queue Fewest Failures",
+      "type": "boolean"
+     },
      "queue_keep_bed_warm": {
       "default": false,
       "description": "While a printer is in FINISH state awaiting plate-clear and the next queued item requires chamber heating, hold the bed hot so the chamber stays warm during the bed-clearing window. The bed is the chamber's heating element here: the hold target is queue_keep_warm_bed_temp, or the item's own bed_temperature when the slicer metadata reports a higher one. Only fires for filaments with a non-zero chamber target (ASA, ABS, PA, PC etc.); PLA/PETG prints are skipped automatically.",
@@ -4126,6 +4132,17 @@
        }
       ],
       "title": "Queue Fewer Swaps"
+     },
+     "queue_fewest_failures": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Queue Fewest Failures"
      },
      "queue_keep_bed_warm": {
       "anyOf": [
@@ -25408,6 +25425,17 @@
        }
       ],
       "title": "Cancelled By"
+     },
+     "chosen_because": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chosen Because"
      },
      "cleanup_library_after_dispatch": {
       "default": false,

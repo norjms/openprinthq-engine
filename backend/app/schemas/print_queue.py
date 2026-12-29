@@ -306,6 +306,8 @@ class PrintQueueItemResponse(BaseModel):
     match_level: str | None = None
     filament_confirmed: bool = False
     filament_unmatched: dict | None = None
+    # Why the queue took this printer before another free one, in a sentence.
+    chosen_because: str | None = None
     retry_count: int = 0
     retry_of_id: int | None = None
 

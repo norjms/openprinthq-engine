@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 from fastapi import HTTPException
 from sqlalchemy import delete, false, func, or_, select, true, update
@@ -44,6 +44,7 @@ from backend.app.services import (
     plate_gcode,
     plate_objects,
     print_dispatch_context,
+    printer_failures,
     stock_forecast,
     upload_reuse,
 )
@@ -2693,6 +2694,8 @@ class PrintScheduler:
                     wakeable_candidates: list[_ModelCandidate] = []
                     # Printers passed over because their last print failed.
                     gate_blocked: set[int] = set()
+                    # (OPHQ) Why a printer was taken before another, by printer.
+                    chosen_because: dict[int, str] = {}
 
                     if not candidates:
                         # Every candidate file has been deleted or trashed out from
@@ -2776,6 +2779,7 @@ class PrintScheduler:
                                     sliced_nozzle=candidate.sliced_nozzle,
                                     job_hw=job_hw,
                                     filament_ctx=item_fctx,
+                                    chosen_because=chosen_because,
                                 )
                             else:
                                 match_id, match_reason = await self._find_idle_printer_for_model(
@@ -2797,6 +2801,7 @@ class PrintScheduler:
                                     sliced_nozzle=candidate.sliced_nozzle,
                                     job_hw=job_hw,
                                     filament_ctx=item_fctx,
+                                    chosen_because=chosen_because,
                                 )
                             # "Only if the previous print succeeded" is about the
                             # printer the job lands on: one whose last print failed
@@ -2909,6 +2914,8 @@ class PrintScheduler:
                         # Assign printer and start - clear waiting reason
                         item.printer_id = printer_id
                         item.waiting_reason = None
+                        why = chosen_because.get(printer_id)
+                        item.chosen_because = json.dumps({"printer_id": printer_id, "text": why}) if why else None
                         logger.info(
                             "Target-based assignment (%s): queue item %s assigned to printer %s",
                             target_desc,
@@ -3912,6 +3919,7 @@ class PrintScheduler:
         sliced_nozzle: float | None = None,
         job_hw: dict | None = None,
         filament_ctx: dict | None = None,
+        chosen_because: dict[int, str] | None = None,
     ) -> tuple[int | None, str | None]:
         """Find an idle, connected printer matching the model with compatible filaments.
 
@@ -3956,6 +3964,9 @@ class PrintScheduler:
                           _item_filament_ctx). A printer whose loaded filament does not
                           fit at the item's level is skipped and recorded in
                           ``filament_ctx["unmatched"]``.
+            chosen_because: (OPHQ) Filled with a sentence for the printer that is
+                            returned when it was taken before another because it
+                            fails less often (``queue_fewest_failures``).
 
         Returns:
             Tuple of (printer_id, waiting_reason):
@@ -3969,7 +3980,8 @@ class PrintScheduler:
         if not printers:
             return None, f"No active {normalized_model} printers{location_suffix} configured"
 
-        return await self._select_idle_printer(
+        return await self._select_reliable_printer(
+            db,
             printers,
             f"{model} printers{location_suffix}",
             f"{normalized_model}{location_suffix}",
@@ -3985,6 +3997,7 @@ class PrintScheduler:
             sliced_nozzle=sliced_nozzle,
             job_hw=job_hw,
             filament_ctx=filament_ctx,
+            chosen_because=chosen_because,
         )
 
     async def _find_idle_printer_for_group(
@@ -4005,6 +4018,7 @@ class PrintScheduler:
         sliced_nozzle: float | None = None,
         job_hw: dict | None = None,
         filament_ctx: dict | None = None,
+        chosen_because: dict[int, str] | None = None,
     ) -> tuple[int | None, str | None]:
         """Find an idle, connected member of a printer group (OPHQ).
 
@@ -4047,7 +4061,8 @@ class PrintScheduler:
             last_finished = await self._last_finished_by_printer(db, [p.id for p in compatible])
         printers = _order_printers(compatible, order, last_finished)
 
-        return await self._select_idle_printer(
+        return await self._select_reliable_printer(
+            db,
             printers,
             label,
             f"printer in group '{group.name}'",
@@ -4063,7 +4078,68 @@ class PrintScheduler:
             sliced_nozzle=sliced_nozzle,
             job_hw=job_hw,
             filament_ctx=filament_ctx,
+            chosen_because=chosen_because,
         )
+
+    async def _select_reliable_printer(
+        self,
+        db: AsyncSession,
+        printers: list[Printer],
+        target_desc: str,
+        nozzle_desc: str,
+        exclude_ids: set[int],
+        chosen_because: dict[int, str] | None = None,
+        **checks: Any,
+    ) -> tuple[int | None, str | None]:
+        """:meth:`_select_idle_printer`, with printers that fail more of their prints behind the others (OPHQ).
+
+        Only with ``queue_fewest_failures`` on, and only the order changes: every
+        check still applies. A priority somebody gave a printer goes before it.
+        """
+        if len(printers) < 2 or not await self._get_bool_setting(db, "queue_fewest_failures"):
+            return await self._select_idle_printer(printers, target_desc, nozzle_desc, exclude_ids, **checks)
+
+        materials = checks.get("required_filament_types")
+        records = await printer_failures.read(db, [p.id for p in printers], materials)
+        by_priority = await self._get_model_dispatch_order(db) == "priority"
+        ordered = printer_failures.order(
+            printers, records, lambda p: p.id, (lambda p: p.dispatch_priority) if by_priority else None
+        )
+        picked, reason = await self._select_idle_printer(ordered, target_desc, nozzle_desc, exclude_ids, **checks)
+        if picked is None or chosen_because is None:
+            return picked, reason
+
+        # Say so only when it changed something: which of the printers that were
+        # put behind this one would have had the job?
+        chosen = next(p for p in printers if p.id == picked)
+        behind = {p.id for p in ordered[ordered.index(chosen) + 1 :]}
+        passed_over = [p for p in printers[: printers.index(chosen)] if p.id in behind]
+        if not passed_over:
+            return picked, reason
+        again = dict(checks)
+        if again.get("filament_ctx"):
+            again["filament_ctx"] = {**again["filament_ctx"], "unmatched": []}
+        other_id, _ = await self._select_idle_printer(passed_over, target_desc, nozzle_desc, exclude_ids, **again)
+        if other_id is None:
+            return picked, reason
+        is_short = checks.get("is_short")
+        if is_short is not None and await is_short(other_id):
+            return picked, reason
+        preferred = [
+            o
+            for o in (checks.get("filament_overrides") or [])
+            if not o.get("force_color_match") and not o.get("by_level")
+        ]
+        if preferred and self._count_override_color_matches(other_id, preferred) != self._count_override_color_matches(
+            picked, preferred
+        ):
+            return picked, reason
+        other = next(p for p in passed_over if p.id == other_id)
+        none = printer_failures.Record()
+        chosen_because[picked] = printer_failures.because(
+            records.get(picked, none), records.get(other_id, none), other.name, materials
+        )
+        return picked, reason
 
     async def _select_idle_printer(
         self,

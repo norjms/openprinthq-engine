@@ -148,6 +148,22 @@ With `queue_fewer_swaps` on, the scheduler takes the job whose filaments (materi
 print's, among jobs with the same priority for the same printers. A job that waits for longer than a day keeps its
 place, so none waits forever. Off by default.
 
+## The printers that fail least
+
+With `queue_fewest_failures` on, a job that several free printers can take goes to one that finishes its material.
+A printer with clearly more failed prints in that material is looked at last. Off by default.
+
+- The numbers are the Print Log's of the last 180 days: `completed` and `failed` prints that used one of the job's
+  materials. A print somebody stopped isn't counted.
+- Within 5 points of the best printer counts as equal, and `model_dispatch_order` decides as before. A printer with few
+  prints is judged closer to the others' average, so one bad print doesn't put it last.
+- With `model_dispatch_order` `priority`, the printers' own priority goes first and failures only decide between
+  printers of the same priority.
+- It never adds a printer. Model, group, location, nozzle, filament and every other check stay as they are.
+
+When it changed which printer got the job, the job says so in `chosen_because`: "Fewer failed PLA prints: 2 of 100
+here, 9 of 80 on X1C-1."
+
 ## The color somebody ordered
 
 `filament_overrides` on a job have rules of their own (a preference, or `force_color_match`). With `"by_level": true` on

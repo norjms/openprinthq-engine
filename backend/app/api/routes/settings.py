@@ -206,6 +206,7 @@ _BOOL_SETTING_KEYS = frozenset(
         "require_plate_clear",
         "prusa_screen_clears_plate",
         "queue_fewer_swaps",
+        "queue_fewest_failures",
         "keep_file_for_next_copy",
         "queue_shortest_first",
         # default_bed_levelling / default_flow_cali / default_nozzle_offset_cali

@@ -531,6 +531,10 @@ class AppSettings(BaseModel):
         default=False,
         description="Of jobs with the same priority, the one whose filaments are most like the last print's goes first",
     )
+    queue_fewest_failures: bool = Field(
+        default=False,
+        description="Of printers that can all take a job, one that fails clearly more prints of its material goes last",
+    )
     keep_file_for_next_copy: bool = Field(
         default=False,
         description="Bambu printers: leave the file on the printer while the next job is another copy of it",
@@ -917,6 +921,7 @@ class AppSettingsUpdate(BaseModel):
     queue_shortest_first: bool | None = None
     prusa_screen_clears_plate: bool | None = None
     queue_fewer_swaps: bool | None = None
+    queue_fewest_failures: bool | None = None
     keep_file_for_next_copy: bool | None = None
     queue_max_concurrent_uploads: int | None = Field(default=None, ge=1, le=16)
     preheat_enabled: bool | None = None
