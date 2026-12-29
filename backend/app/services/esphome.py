@@ -46,7 +46,7 @@ def valid_key(key: str) -> bool:
 
 def reason(error: Exception | None) -> str:
     """Why a device can't be read, for the person who set it up."""
-    import aioesphomeapi as api
+    from aioesphomeapi import core as api
 
     if isinstance(error, api.RequiresEncryptionAPIError):
         return "The device wants its encryption key. It is in the device's ESPHome configuration, under api."
@@ -127,16 +127,17 @@ class ESPHomeService:
                 await self._close(link)
 
     async def _open(self, link: _Link) -> None:
-        import aioesphomeapi as api
-        from aioesphomeapi.core import APIConnectionCancelledError
+        from aioesphomeapi.client import APIClient
+        from aioesphomeapi.core import APIConnectionCancelledError, APIConnectionError
+        from aioesphomeapi.reconnect_logic import ReconnectLogic
 
         host, port, key = link.settings
-        link.client = api.APIClient(host, port, None, client_info="OpenPrintHQ", noise_psk=key, provide_time=False)
+        link.client = APIClient(host, port, None, client_info="OpenPrintHQ", noise_psk=key, provide_time=False)
 
         async def on_connect() -> None:
             try:
                 _, entities, _ = await link.client.device_info_and_list_entities()
-            except api.APIConnectionError as e:
+            except APIConnectionError as e:
                 link.error = e
                 link.first.set()
                 await link.client.disconnect()  # which has it tried again
@@ -155,7 +156,7 @@ class ESPHomeService:
                 link.connected, link.error = False, error
                 link.first.set()
 
-        link.logic = api.ReconnectLogic(
+        link.logic = ReconnectLogic(
             client=link.client,
             on_connect=on_connect,
             on_disconnect=on_disconnect,

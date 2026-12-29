@@ -28,12 +28,7 @@ _UPDATE = RequirePermissionIfAuthEnabled(Permission.SMART_PLUGS_UPDATE)
 _DELETE = RequirePermissionIfAuthEnabled(Permission.SMART_PLUGS_DELETE)
 
 
-class ESPHomeDeviceUpdate(BaseModel):
-    """What changes. A key that is left out stays; an empty one is taken away."""
-
-    name: str | None = Field(default=None, min_length=1, max_length=100)
-    host: str | None = Field(default=None, max_length=253, pattern=HOST_PATTERN)
-    port: int | None = Field(default=None, ge=1, le=65535)
+class _WithKey(BaseModel):
     encryption_key: str | None = Field(default=None, max_length=64)
 
     @field_validator("encryption_key")
@@ -44,10 +39,18 @@ class ESPHomeDeviceUpdate(BaseModel):
         return value
 
 
-class ESPHomeDeviceCreate(ESPHomeDeviceUpdate):
+class ESPHomeDeviceCreate(_WithKey):
     name: str = Field(min_length=1, max_length=100)
     host: str = Field(max_length=253, pattern=HOST_PATTERN)
     port: int = Field(default=6053, ge=1, le=65535)
+
+
+class ESPHomeDeviceUpdate(_WithKey):
+    """What changes. A key that is left out stays; an empty one is taken away."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    host: str | None = Field(default=None, max_length=253, pattern=HOST_PATTERN)
+    port: int | None = Field(default=None, ge=1, le=65535)
 
 
 class ESPHomeDeviceResponse(BaseModel):
