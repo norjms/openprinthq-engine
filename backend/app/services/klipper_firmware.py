@@ -61,7 +61,7 @@ async def paxx(installed: str) -> dict:
 
     rolling = next((r for r in found if r["tag_name"] == "rolling"), None)
     name = re.search(r"v?(\S*paxx12-develop-([0-9a-f]{7,40}))\b", (rolling or {}).get("name") or "", re.I)
-    if not rolling or not name:
+    if not rolling or not name or not develop:
         return answer(FAILED, PAXX_UNREAD)
     have, newest = develop[1].lower(), name[2].lower()
     if have.startswith(newest) or newest.startswith(have):
