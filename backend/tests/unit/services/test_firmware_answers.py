@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from backend.app.services import github_releases, klipper_firmware, octoprint_updates, prusa_firmware
+from backend.app.services import brand_firmware, github_releases, klipper_firmware, octoprint_updates, prusa_firmware
 from backend.app.services.firmware_check import API_KEY_TO_WIKI_PATH, FirmwareCheckService, FirmwareVersion
 from backend.app.services.octoprint.octoprint_client import OctoPrintClient
 from backend.app.utils.printer_models import PRINTER_MODEL_ID_MAP
@@ -241,3 +241,94 @@ async def test_octoprints_own_updater(web, page, status, latest):
 
 async def test_octoprint_that_is_not_connected():
     assert (await octoprint_updates.check(None))["status"] == "failed"
+
+
+# ---------------------------------------------------------------- Duet
+
+RRF = "/repos/Duet3D/RepRapFirmware/releases"
+
+
+def _rrf(tag, *files, test=False):
+    return {"tag_name": tag, "prerelease": test, "html_url": f"https://x/{tag}", "assets": [{"name": f} for f in files]}
+
+
+DUET_LIST = [
+    _rrf("3.7.1", "Duet3Firmware_MB6HC.bin"),
+    _rrf("3.8.0-beta.1", "Duet3Firmware_MB6HC.bin", "Duet2CombinedFirmware.bin", test=True),
+    _rrf("3.6.4", "Duet3Firmware_MB6HC.bin", "Duet2CombinedFirmware.bin"),
+    _rrf("3.6.3", "Duet3Firmware_MB6HC.bin", "Duet2CombinedFirmware.bin"),
+]
+
+
+def _client(version, **more):
+    return SimpleNamespace(state=SimpleNamespace(firmware_version=version), **more)
+
+
+@pytest.mark.parametrize(
+    ("installed", "file", "status", "latest"),
+    [
+        ("3.7.0", "Duet3Firmware_MB6HC.bin", "update_available", "3.7.1"),
+        ("3.7.1", "Duet3Firmware_MB6HC.bin", "up_to_date", "3.7.1"),
+        ("3.7.1-rc.1", "Duet3Firmware_MB6HC.bin", "update_available", "3.7.1"),
+        ("3.8.0-beta.1+1", "Duet3Firmware_MB6HC.bin", "up_to_date", "3.7.1"),
+        ("3.6.3", "Duet2CombinedFirmware.bin", "update_available", "3.6.4"),  # 3.7 has no file for a Duet 2
+        ("3.6.4", "Duet2CombinedFirmware.bin", "up_to_date", "3.6.4"),
+        ("3.6.4", "Someone_Elses_Board.bin", "no_source", None),
+        (None, None, "failed", None),
+    ],
+)
+async def test_a_duet_board_gets_the_newest_release_that_has_its_file(web, installed, file, status, latest):
+    web[RRF] = DUET_LIST
+    told = await brand_firmware.duet(_client(installed, firmware_file=file))
+    assert (told["status"], told["latest_version"]) == (status, latest)
+
+
+async def test_a_duet_without_the_list_is_not_up_to_date(web):
+    told = await brand_firmware.duet(_client("3.7.1", firmware_file="Duet3Firmware_MB6HC.bin"))
+    assert told["status"] == "failed"
+
+
+# ---------------------------------------------------------------- Elegoo
+
+
+@pytest.mark.parametrize(
+    ("installed", "newest", "status"),
+    [("V1.4.5", "01.05.02", "update_available"), ("01.05.02", "01.05.02", "up_to_date"), ("V1.5.3", None, "no_source")],
+)
+async def test_elegoo(web, installed, newest, status):
+    web["/mainboardVersionUpdate/getInfo.do7"] = {"success": True, "data": {"update": bool(newest), "version": newest}}
+    told = await brand_firmware.elegoo(_client(installed, machine_name="ELEGOO Saturn 4 Ultra"))
+    assert (told["status"], told["latest_version"]) == (status, newest)
+
+
+async def test_elegoos_list_that_does_not_answer(web):
+    told = await brand_firmware.elegoo(_client("V1.4.5", machine_name="ELEGOO Saturn 4 Ultra"))
+    assert told["status"] == "failed"
+    assert (await brand_firmware.elegoo(None))["status"] == "failed"
+
+
+# ---------------------------------------------------------------- FlashForge
+
+M5 = """<h1 id="a"><a href="#a">\u00b6</a> Adventurer5M Series-5.2.1-2.2.3-20261216</h1><p>Needs version 9.9.9 of the app</p>
+<h1><strong>Adventurer 5M&nbsp;</strong>Series<strong> -&nbsp;2.7.9-2.2.3-20241228</strong></h1>"""
+C5 = """<p><strong>Creator5-2.0.2-1.3.3-20261207</strong></p><h1>Creator5Pro Update log</h1>
+<p><strong>Creator5Pro-2.0.3-1.3.3-20261207</strong> only when upgrading from version 2.0.4</p>"""
+
+
+@pytest.mark.parametrize(
+    ("machine", "installed", "status", "latest"),
+    [
+        ("Flashforge Adventurer 5M Pro", "2.7.9", "update_available", "5.2.1"),
+        ("Flashforge Adventurer 5M", "5.2.1", "up_to_date", "5.2.1"),
+        ("Creator 5", "2.0.2", "up_to_date", "2.0.2"),
+        ("FlashForge Creator 5 Pro", "2.0.2", "update_available", "2.0.3"),
+        ("FlashForge Adventurer III", "1.3.7", "no_source", None),
+        ("FlashForge AD5X", "3.1.0", "failed", None),  # its page can't be read
+        ("Flashforge Adventurer 5M", None, "failed", "5.2.1"),
+    ],
+)
+async def test_flashforge(web, machine, installed, status, latest):
+    web["/en/adventurer-series/manual/firmware-release-history"] = httpx.Response(200, text=M5)
+    web["/en/creator-series/creator-5-series/manual/firmware-release-history"] = httpx.Response(200, text=C5)
+    told = await brand_firmware.flashforge(_client(installed, machine_type=machine), None)
+    assert (told["status"], told["latest_version"]) == (status, latest)

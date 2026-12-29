@@ -263,3 +263,10 @@ def test_capabilities(conn):
     assert caps.controls()["gcode"] is False and caps.controls()["home"] is False
     assert caps.controls()["temperature"] is True
     assert transport_of(printer) == conn
+
+
+def test_sdcp_attributes_tell_the_model_and_the_version():
+    client = ElegooSDCPClient("192.0.2.1")
+    attrs = {"MachineName": "ELEGOO Saturn 4 Ultra", "FirmwareVersion": "V1.4.5", "MainboardID": "abc"}
+    client.handle_message(json.dumps({"Attributes": attrs, "Topic": "sdcp/attributes/abc"}))
+    assert (client.machine_name, client.state.firmware_version) == ("ELEGOO Saturn 4 Ultra", "V1.4.5")

@@ -23,7 +23,7 @@ from backend.app.core.printer_scope import PrinterScope, get_printer_scope
 from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
 from backend.app.models.user import User
-from backend.app.services import firmware_answer, klipper_firmware, octoprint_updates, prusa_firmware
+from backend.app.services import brand_firmware, firmware_answer, klipper_firmware, octoprint_updates, prusa_firmware
 from backend.app.services.firmware_check import get_firmware_service
 from backend.app.services.firmware_update import (
     FirmwareUploadStatus,
@@ -94,6 +94,12 @@ async def _firmware_info_for(printer, current_version, firmware_service) -> dict
         return await prusa_firmware.check(printer.model or printer.name, current_version)
     if ct == "octoprint":
         return await octoprint_updates.check(printer_manager.get_client(printer.id))
+    if ct == "duet":
+        return await brand_firmware.duet(printer_manager.get_client(printer.id))
+    if ct == "elegoo":
+        return await brand_firmware.elegoo(printer_manager.get_client(printer.id))
+    if ct == "flashforge":
+        return await brand_firmware.flashforge(printer_manager.get_client(printer.id), printer.model or printer.name)
     return firmware_answer.answer(firmware_answer.NO_SOURCE, firmware_answer.NO_LIST)
 
 

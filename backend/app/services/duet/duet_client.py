@@ -16,7 +16,7 @@ from urllib.parse import quote
 import httpx
 
 from backend.app.services.bambu_mqtt import PrinterState
-from backend.app.services.duet.status_map import apply_duet_status
+from backend.app.services.duet.status_map import apply_duet_status, duet_firmware
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,7 @@ class DuetClient:
         self._stop = False
         self._mode: str | None = None  # "rrf" | "dsf"
         self._session_key: str | None = None
+        self.firmware_file: str | None = None  # the main board's, such as Duet2CombinedFirmware.bin
 
         self._prev_state: str | None = None
         self._prev_bed_temp: float | None = None
@@ -119,6 +120,22 @@ class DuetClient:
         body = r.json() or {}
         return body.get("result", body)
 
+    async def _read_board(self, client: httpx.AsyncClient) -> None:
+        """The firmware's version, once per connection: on a standalone board the polled model leaves it out."""
+        if self._mode != "rrf":
+            return
+        try:
+            r = await client.get(f"{self.base_url}rr_model?key=boards&flags=d99vn", headers=self._headers())
+            r.raise_for_status()
+            self._apply_firmware({"boards": r.json().get("result")})
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            logger.info("[%s] Duet board can't be read: %s", self.serial_number, type(exc).__name__)
+
+    def _apply_firmware(self, model: dict) -> None:
+        told = duet_firmware(model)
+        if told:
+            self.state.firmware_version, self.firmware_file = told
+
     # -- poll loop ----------------------------------------------------------
     async def _run_loop(self) -> None:
         attempt = 0
@@ -126,6 +143,7 @@ class DuetClient:
             try:
                 async with httpx.AsyncClient(timeout=10.0, verify=False) as client:
                     await self._detect_and_auth(client)
+                    await self._read_board(client)
                     model = await self._fetch_model(client)
                     self._apply(model)
                     self.state.connected = True
@@ -154,6 +172,7 @@ class DuetClient:
 
     def _apply(self, model: dict) -> None:
         mapped = apply_duet_status(self.state, model)
+        self._apply_firmware(model)
         self._detect_transitions(mapped)
         self._signal_bed()
 

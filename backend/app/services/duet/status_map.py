@@ -62,6 +62,15 @@ def duet_faults(model: dict) -> list[dict]:
     return out
 
 
+def duet_firmware(model: dict) -> tuple[str, str | None] | None:
+    """The main board's version and the name of its firmware file, or None in an answer without them."""
+    boards = model.get("boards") if isinstance(model, dict) else None
+    board = boards[0] if isinstance(boards, list) and boards and isinstance(boards[0], dict) else {}
+    if not board.get("firmwareVersion"):
+        return None
+    return str(board["firmwareVersion"]), board.get("firmwareFileName") or None
+
+
 def apply_duet_status(state: PrinterState, model: dict) -> str:
     """Apply an RRF object model onto ``state``. Returns the mapped state."""
     if not isinstance(model, dict):
