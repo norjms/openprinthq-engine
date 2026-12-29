@@ -5,6 +5,7 @@ All notable changes to Bambuddy will be documented in this file.
 ## [Unreleased] - OpenPrintHQ engine
 
 ### Added
+- **The firmware check says when it couldn't compare** - Every answer has a `status`: `up_to_date`, `update_available`, `newer_develop_build`, `failed` or `no_source`, and a `reason` in plain words. The P3C and the A1's other codes have their release history, paxx12's firmware for the Snapmaker U1 is compared with its releases, an MK3 with Prusa's older list, and OctoPrint is asked for its own updates. See `docs/firmware-check.md`.
 - **The macro that resumes after a power cut** - `klipper_controls.power_loss_resume` names a Klipper printer's own macro for it, found by what its name says (`RESUME_INTERRUPTED`, `RESUME_AFTER_POWER_LOSS`). Null when there is none, or more than one.
 - **Looking for printers finds printers** - A web app on port 8080 is no longer taken for a Snapmaker, nor a Mac's AirPlay on port 5000 for OctoPrint. A Prusa printer without a model is looked up in the firmware list by its name.
 - **Firmware of Prusa printers** - The firmware check knows Prusa printers: the version they run, the newest one from Prusa's releases and a link to the right file. PrusaLink takes no firmware, so the file goes in on a USB stick.
