@@ -19,6 +19,7 @@ Rules enforced here, for every message:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -35,10 +36,12 @@ from backend.app.models.chat_agent import ChatIdentityLink, ChatLinkCode
 from backend.app.models.user import User
 from backend.app.services import audit
 from backend.app.services.chat_agent import llm
+from backend.app.services.chat_agent.access import ACCESS_USERS
 from backend.app.services.chat_agent.config import ChatAgentConfig
 from backend.app.services.chat_agent.engine_api import EngineApi, EngineApiError
 from backend.app.services.chat_agent.intents import (
     CONFIRM_INTENTS,
+    READ_INTENTS,
     Intent,
     ParsedIntent,
     _norm,
@@ -53,12 +56,18 @@ LINK_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 LINK_ATTEMPTS_MAX = 5
 LINK_ATTEMPTS_WINDOW = 15 * 60
 
+# One Discord message carries ten files. A camera can take 15 seconds, so several are asked at once.
+PICTURES_MAX = 10
+PICTURES_AT_ONCE = 4
+PICTURE_BYTES_MAX = 8 * 1024 * 1024
+
 # Each entry is a list of groups; the user needs at least one permission from every
 # group. They mirror the dependencies of the API routes each intent calls.
 _P = Permission
 REQUIRED: dict[Intent, list[tuple[str, ...]]] = {
     Intent.STATUS: [(_P.PRINTERS_READ,)],
     Intent.ALARMS: [(_P.PRINTERS_READ,)],
+    Intent.SNAPSHOT: [(_P.PRINTERS_READ,), (_P.CAMERA_VIEW,)],
     Intent.FAILURES: [(_P.ARCHIVES_READ_ALL, _P.ARCHIVES_READ_OWN)],
     Intent.QUEUE_LIST: [(_P.QUEUE_READ_ALL, _P.QUEUE_READ_OWN)],
     Intent.QUEUE_FILE: [(_P.QUEUE_CREATE,), (_P.LIBRARY_READ_ALL, _P.LIBRARY_READ_OWN), (_P.PRINTERS_READ,)],
@@ -78,6 +87,7 @@ _ACTION_VERB = {
     Intent.BACK_IN_SERVICE: "put printers back in service",
     Intent.STATUS: "see printer status",
     Intent.ALARMS: "see printer alarms",
+    Intent.SNAPSHOT: "see the cameras",
     Intent.FAILURES: "see the print log",
     Intent.QUEUE_LIST: "see the queue",
 }
@@ -88,18 +98,19 @@ HELP_TEXT = (
     "- queue: what is waiting to print\n"
     "- failures: recent failed prints and why\n"
     "- alarms [printer]: active printer alarms\n"
+    "- picture [printer]: what its camera sees now (on Discord)\n"
     "And, if your account allows it:\n"
     "- queue <file> on <printer>, or queue <file> on any <model>\n"
     "- pause <printer> / resume <printer>\n"
     "- cancel <printer> (asks you to confirm)\n"
     "- take <printer> out of service [because <reason>] (asks you to confirm)\n"
     "- put <printer> back in service\n"
-    "- unlink: disconnect this chat account from your engine account"
+    "- unlink: disconnect this chat account from the farm"
 )
 
 LINK_TEXT = (
-    "Your chat account is not linked to a print farm account yet. In the engine web UI open "
-    "Settings > Chat Agent, choose Link a chat account, and send me the code it shows, like: link ABCD-EFGH"
+    "Your chat account is not linked to the print farm yet. An owner makes a code for you in the farm's settings. "
+    "Send it to me like this: link ABCD-EFGH"
 )
 
 
@@ -120,6 +131,8 @@ class Reply:
     confirmation_id: str | None = None
     # Show only to the person it is for (a Slack ephemeral, a Discord ephemeral response).
     private: bool = False
+    # Pictures that go with it: a file name and a JPEG each. Only Discord gets any.
+    images: list[tuple[str, bytes]] = field(default_factory=list)
 
 
 @dataclass
@@ -289,7 +302,7 @@ class ChatAgent:
             if row is None or row.used_at is not None or row.expires_at < now:
                 self._link_failures.setdefault((msg.platform, msg.user_id), []).append(self._clock())
                 await self._audit(None, msg, "link", "invalid or expired link code", 400)
-                return Reply("That code is not valid or has expired. Make a new one in Settings > Chat Agent.")
+                return Reply("That code is not valid or has expired. Ask for a new one.")
             user = (await db.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
             if user is None or not user.is_active:
                 return Reply("That engine account is not active.")
@@ -312,6 +325,8 @@ class ChatAgent:
             username = user.username
         self._link_failures.pop((msg.platform, msg.user_id), None)
         await self._audit(username, msg, "link", f"linked to {username}", 200)
+        if username in ACCESS_USERS:
+            return Reply("Linked. Say help to see what I can do.")
         return Reply(f"Linked. I will act as {username} for you. Say help to see what I can do.")
 
     async def _linked_user(self, platform: str, external_user_id: str) -> User | None:
@@ -366,7 +381,7 @@ class ChatAgent:
 
         groups = REQUIRED[i]
         if not _has_groups(ctx.user, groups):
-            if i in _ACTION_VERB and i not in (Intent.STATUS, Intent.ALARMS, Intent.FAILURES, Intent.QUEUE_LIST):
+            if i in _ACTION_VERB and i not in READ_INTENTS:
                 await self._audit(ctx.user.username, ctx.msg, i.value, "refused: missing permission", 403)
             return [Reply(f"Your account is not allowed to {_ACTION_VERB[i]} (needs {_needs_text(groups)}).")]
 
@@ -378,6 +393,8 @@ class ChatAgent:
             return [await self._failures(ctx, p)]
         if i == Intent.ALARMS:
             return [await self._alarms(ctx, p)]
+        if i == Intent.SNAPSHOT:
+            return [await self._snapshot(ctx, p)]
         if i == Intent.QUEUE_FILE:
             return [await self._queue_file(ctx, p)]
         return [await self._printer_action(ctx, p)]
@@ -566,6 +583,44 @@ class ChatAgent:
         if len(rows) > 10:
             lines.append(f"... and {len(rows) - 10} more")
         return Reply("\n".join(lines))
+
+    async def _snapshot(self, ctx: _Ctx, p: ParsedIntent) -> Reply:
+        if ctx.msg.platform != "discord":
+            return Reply("I can send pictures on Discord only.")
+        printers, target, err = await self._read_scope(ctx, p)
+        if err:
+            return Reply(err)
+        wanted = [target] if target else [pr for pr in printers if pr.get("is_active", True)]
+        if not wanted:
+            return Reply("You have no printers I can see.")
+        turns = asyncio.Semaphore(PICTURES_AT_ONCE)
+
+        async def take(pr: dict) -> bytes | None:
+            async with turns:
+                try:
+                    return await ctx.api.snapshot(pr["id"])
+                except EngineApiError as e:
+                    logger.info("chat agent: no picture from printer %s: %s", pr["id"], e.status)
+                    return None
+
+        asked = wanted[:PICTURES_MAX]
+        taken = await asyncio.gather(*(take(pr) for pr in asked))
+        good, missing = [], []
+        for pr, jpeg in zip(asked, taken, strict=True):
+            if jpeg and len(jpeg) <= PICTURE_BYTES_MAX:
+                good.append((pr["name"], jpeg))
+            else:
+                missing.append(pr["name"])
+        lines = [", ".join(name for name, _ in good)] if good else []
+        if missing:
+            lines.append(f"No picture from {', '.join(missing)}. The camera is off, or there is none.")
+        if len(wanted) > PICTURES_MAX:
+            lines.append(f"These are the first {PICTURES_MAX} of {len(wanted)} printers. Name one to see it.")
+        images = [
+            (f"{n}-{re.sub(r'[^A-Za-z0-9._-]+', '-', name).strip('-') or 'printer'}.jpg", jpeg)
+            for n, (name, jpeg) in enumerate(good, 1)
+        ]
+        return Reply("\n".join(lines), images=images)
 
     # --- actions ---------------------------------------------------------------------
 

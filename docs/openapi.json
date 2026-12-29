@@ -7764,6 +7764,17 @@
    },
    "ChatLinkOut": {
     "properties": {
+     "access": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Access"
+     },
      "created_at": {
       "anyOf": [
        {
@@ -16414,6 +16425,21 @@
    },
    "LinkCodeRequest": {
     "properties": {
+     "access": {
+      "anyOf": [
+       {
+        "enum": [
+         "look",
+         "control"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Access"
+     },
      "user_id": {
       "anyOf": [
        {

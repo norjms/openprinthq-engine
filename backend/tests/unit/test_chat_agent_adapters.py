@@ -206,6 +206,22 @@ class TestDiscord:
         assert labels == ["Cancel", "Confirm"]
         assert view.timeout == 60
 
+    async def test_pictures_go_with_the_text(self):
+        import discord
+
+        agent = fake_agent([Reply("X1C-1", images=[("1-X1C-1.jpg", b"jpeg")])])
+        a = self._adapter(agent)
+        message = self._message("<@1> picture", [self.bot])
+        await a.handle_message(message)
+        (file,) = message.channel.send.await_args.kwargs["files"]
+        assert message.channel.send.await_args.args == ("X1C-1",)
+        assert (file.filename, file.fp.read()) == ("1-X1C-1.jpg", b"jpeg")
+
+        refused = SimpleNamespace(status=403, reason="Forbidden")
+        message.channel.send = AsyncMock(side_effect=[discord.Forbidden(refused, "Missing Permissions"), None])
+        await a.handle_message(message)
+        assert "Attach Files" in message.channel.send.await_args.args[0]
+
     async def test_button_handling(self):
         agent = fake_agent(button_reply=Reply("Cancelled the print on X1C-1."))
         a = self._adapter(agent)

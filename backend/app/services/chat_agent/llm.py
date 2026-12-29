@@ -29,7 +29,7 @@ _SYSTEM = (
     '"file" (library file name or null), "model" (printer model when the user says any printer of a model, '
     'else null), "reason" (free text reason for taking a printer out of service, else null). '
     "Meanings: status = what is printing, progress, time left; failures = recent failed prints and why; "
-    "queue_list = what is waiting in the queue; alarms = printer alarms and errors; "
+    "queue_list = what is waiting in the queue; alarms = printer alarms and errors; snapshot = a picture from a printer's camera; "
     "queue_file = add a library file to the print queue; pause / resume / cancel = the current print on a printer; "
     "out_of_service / back_in_service = stop or restart giving a printer new jobs; help = anything else about "
     'the bot. If the message is none of these, use "unknown". Never invent names that are not in the message.'

@@ -5,6 +5,7 @@ All notable changes to Bambuddy will be documented in this file.
 ## [Unreleased] - OpenPrintHQ engine
 
 ### Added
+- **Pictures from the printers' cameras on Discord** - Ask the chat agent for a `picture`, `snapshot of X1C-1` or `show me X1C-1`. Without a name it sends one from each printer you can see, up to ten. The bot needs the Attach Files permission. When the engine runs without sign-in, a chat account is linked with `access` `look` or `control` instead of an engine user. See `docs/chat-agent.md`.
 - **Sensors straight from ESPHome devices** - A sensor on a printer or a storage location can read an ESPHome device without Home Assistant: `entity_id` `esphome:ID#sensor.name`, with the devices under `/esphome-devices`. Read only, with the device's encryption key. See `docs/sensors.md`.
 - **The printers that fail least go first** - `queue_fewest_failures`: when several free printers can take a job, one with clearly more failed prints of its material is taken last. `chosen_because` on the job says when it changed the choice. Off by default. See `docs/farm-queue.md`.
 - **The firmware check says when it couldn't compare** - Every answer has a `status`: `up_to_date`, `update_available`, `newer_develop_build`, `failed` or `no_source`, and a `reason` in plain words. The P3C and the A1's other codes have their release history, paxx12's firmware for the Snapmaker U1 is compared with its releases, an MK3 with Prusa's older list, and OctoPrint is asked for its own updates. See `docs/firmware-check.md`.
