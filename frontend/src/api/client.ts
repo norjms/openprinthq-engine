@@ -9775,6 +9775,8 @@ export interface FirmwareUpdateInfo {
   current_version: string | null;
   latest_version: string | null;
   update_available: boolean;
+  status?: string;
+  reason?: string | null;
   download_url: string | null;
   release_notes: string | null;
   available_versions: AvailableFirmwareVersion[];

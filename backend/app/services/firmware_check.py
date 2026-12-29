@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import httpx
 
 from backend.app.core.config import _data_dir
+from backend.app.services.firmware_answer import FAILED, NO_LIST, NO_SOURCE, NOT_TOLD, UP_TO_DATE, UPDATE_AVAILABLE
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,11 @@ MODEL_TO_API_KEY = {
     "N7": "p2s",
     "N9": "a2l",
     "N10": "h3c",
+    "P3C": "p3c",
+    "N11": "p3c",
+    "A11": "a1",
+    "A12": "a1-mini",
+    "A04": "a1-mini",
 }
 
 # Reverse mapping: API key to model codes
@@ -110,6 +116,7 @@ API_KEY_TO_DEV_MODEL = {
     "h2d-pro": "O1E",
     "a2l": "N9",
     "h3c": "N10",
+    "p3c": "N11",
 }
 
 # Wiki firmware release history pages (primary version source)
@@ -131,6 +138,7 @@ API_KEY_TO_WIKI_PATH = {
     "a2l": "/en/a2l/manual/a2l-firmware-release-history",
     # H3C: no model prefix in the page name, like the H2D Pro.
     "h3c": "/en/h3c/manual/firmware-release-history",
+    "p3c": "/en/p3c/manual/firmware-release-history",
 }
 
 
@@ -154,6 +162,9 @@ class FirmwareCheckService:
         self._version_cache: dict[str, FirmwareVersion] = {}
         self._versions_list_cache: dict[str, list[FirmwareVersion]] = {}
         self._cache_time: float = 0
+        # Models whose release history on the wiki was read for the list in _versions_list_cache.
+        self._history_read: set[str] = set()
+        self._listed_at: dict[str, float] = {}
         # Plain httpx client for the Bambu Lab wiki (no CF fingerprint check)
         # and other endpoints. Honest UA throughout.
         self._client = httpx.AsyncClient(
@@ -580,12 +591,16 @@ class FirmwareCheckService:
         if not api_key:
             return []
 
-        if api_key in self._versions_list_cache and (time.time() - self._cache_time) < CACHE_TTL:
+        # A list without its release history is asked for again after ten minutes, a whole one after an hour.
+        keep = CACHE_TTL if api_key in self._history_read else 600
+        if api_key in self._versions_list_cache and time.time() - self._listed_at.get(api_key, 0) < keep:
             return self._versions_list_cache[api_key]
 
         wiki_versions = await self._fetch_all_versions_from_wiki(api_key)
         download_versions = await self._fetch_all_versions_from_download_page(api_key)
         by_version: dict[str, FirmwareVersion] = {d.version: d for d in download_versions if d.version}
+
+        (self._history_read.add if wiki_versions else self._history_read.discard)(api_key)
 
         merged: list[FirmwareVersion] = []
         seen: set[str] = set()
@@ -608,6 +623,7 @@ class FirmwareCheckService:
             pass
 
         self._versions_list_cache[api_key] = merged
+        self._listed_at[api_key] = time.time()
         self._cache_time = time.time()
         return merged
 
@@ -633,8 +649,12 @@ class FirmwareCheckService:
             - latest_version: str or None
             - download_url: str or None
             - release_notes: str or None
+            - status and reason: see firmware_answer
         """
+        api_key = self._resolve_api_key(model)
         result = {
+            "status": FAILED if api_key else NO_SOURCE,
+            "reason": "Bambu Lab's list of versions couldn't be read." if api_key else NO_LIST,
             "update_available": False,
             "current_version": current_version,
             "latest_version": None,
@@ -656,6 +676,8 @@ class FirmwareCheckService:
         ]
 
         if not current_version:
+            if api_key:
+                result["reason"] = NOT_TOLD
             return result
 
         latest = available[0] if available else await self.get_latest_version(model)
@@ -678,8 +700,16 @@ class FirmwareCheckService:
                 latest_parts.append(0)
 
             result["update_available"] = latest_parts > current_parts
+            if result["update_available"]:
+                result["status"], result["reason"] = UPDATE_AVAILABLE, None
+            elif api_key in self._history_read:
+                result["status"], result["reason"] = UP_TO_DATE, None
+            else:
+                # The download page can be behind the release history.
+                result["reason"] = "Bambu Lab's release history couldn't be read."
         except (ValueError, AttributeError):
             logger.warning("Could not compare versions: %s vs %s", current_version, latest.version)
+            result["reason"] = "The printer's version has a form the check doesn't know."
 
         return result
 

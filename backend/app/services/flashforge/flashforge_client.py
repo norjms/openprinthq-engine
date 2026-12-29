@@ -15,7 +15,12 @@ import logging
 from collections.abc import Callable
 
 from backend.app.services.bambu_mqtt import PrinterState
-from backend.app.services.flashforge.status_map import apply_machine_status, apply_progress, apply_temps
+from backend.app.services.flashforge.status_map import (
+    apply_about,
+    apply_machine_status,
+    apply_progress,
+    apply_temps,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +66,9 @@ class FlashForgeClient:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._io_lock: asyncio.Lock | None = None
+
+        self.machine_type: str | None = None  # what the printer calls itself, "Flashforge Adventurer 5M Pro"
+        self._tells_about_itself = True
 
         self._prev_state: str | None = None
         self._prev_bed_temp: float | None = None
@@ -132,6 +140,8 @@ class FlashForgeClient:
                     asyncio.open_connection(self.ip_address, self.port), timeout=10.0
                 )
                 await self._send_command("M601 S1")  # take control
+                if self._tells_about_itself:
+                    await self._read_about()
                 self.state.connected = True
                 attempt = 0
                 await self._poll_once()
@@ -158,6 +168,14 @@ class FlashForgeClient:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 break
+
+    async def _read_about(self) -> None:
+        try:
+            self.machine_type = apply_about(self.state, await self._send_command("M115")) or self.machine_type
+        except TimeoutError:
+            # Connected again without asking: a late answer would be taken for the next command's.
+            self._tells_about_itself = False
+            raise
 
     async def _poll_once(self) -> None:
         status_reply = await self._send_command("M119")

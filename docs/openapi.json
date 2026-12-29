@@ -2414,6 +2414,12 @@
       "title": "Queue Fewer Swaps",
       "type": "boolean"
      },
+     "queue_fewest_failures": {
+      "default": false,
+      "description": "Of printers that can all take a job, one that fails clearly more prints of its material goes last",
+      "title": "Queue Fewest Failures",
+      "type": "boolean"
+     },
      "queue_keep_bed_warm": {
       "default": false,
       "description": "While a printer is in FINISH state awaiting plate-clear and the next queued item requires chamber heating, hold the bed hot so the chamber stays warm during the bed-clearing window. The bed is the chamber's heating element here: the hold target is queue_keep_warm_bed_temp, or the item's own bed_temperature when the slicer metadata reports a higher one. Only fires for filaments with a non-zero chamber target (ASA, ABS, PA, PC etc.); PLA/PETG prints are skipped automatically.",
@@ -4126,6 +4132,17 @@
        }
       ],
       "title": "Queue Fewer Swaps"
+     },
+     "queue_fewest_failures": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Queue Fewest Failures"
      },
      "queue_keep_bed_warm": {
       "anyOf": [
@@ -25409,6 +25426,17 @@
       ],
       "title": "Cancelled By"
      },
+     "chosen_because": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chosen Because"
+     },
      "cleanup_library_after_dispatch": {
       "default": false,
       "title": "Cleanup Library After Dispatch",
@@ -41517,6 +41545,18 @@
       "title": "Printer Name",
       "type": "string"
      },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Why there is no answer, or what the answer is about",
+      "title": "Reason"
+     },
      "release_notes": {
       "anyOf": [
        {
@@ -41527,6 +41567,12 @@
        }
       ],
       "title": "Release Notes"
+     },
+     "status": {
+      "default": "failed",
+      "description": "up_to_date, update_available, newer_develop_build, failed, no_source, or off. Only up_to_date says that the version was compared with the newest one",
+      "title": "Status",
+      "type": "string"
      },
      "update_available": {
       "title": "Update Available",
@@ -55194,7 +55240,7 @@
   },
   "/api/v1/firmware/updates": {
    "get": {
-    "description": "Check for firmware updates for the connected printers the caller may see.\n\nCompares each printer's current firmware version against the latest\navailable version from Bambu Lab's official firmware download page.\n\nNote: This does not require cloud authentication - it uses public\nfirmware information from bambulab.com.",
+    "description": "Check for firmware updates for the connected printers the caller may see.\n\nCompares each printer's version with the newest one its maker, Moonraker or OctoPrint\nlists. `status` says whether that could be done.\n\nNote: This does not require cloud authentication - it uses public\nfirmware information from bambulab.com.",
     "operationId": "firmware_check_firmware_updates",
     "responses": {
      "200": {

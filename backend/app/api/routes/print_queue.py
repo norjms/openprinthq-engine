@@ -625,6 +625,7 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         "match_level": getattr(item, "match_level", None),
         "filament_confirmed": bool(getattr(item, "filament_confirmed", False)),
         "filament_unmatched": _json_or_none(getattr(item, "filament_unmatched", None)),
+        "chosen_because": _chosen_because(item),
         "retry_count": item.retry_count or 0,
         "retry_of_id": item.retry_of_id,
         "filament_short": bool(item.filament_short),
@@ -772,6 +773,12 @@ def _filaments_of(item: PrintQueueItem) -> list[QueueFilament]:
         for f in extract_plate_metadata_from_3mf(path, item.plate_id).filament_usage
         if f["used_g"] > 0
     ]
+
+
+def _chosen_because(item: PrintQueueItem) -> str | None:
+    """Why the queue took the job's printer. Nothing once somebody moved the job to another one."""
+    why = _json_or_none(getattr(item, "chosen_because", None)) or {}
+    return why.get("text") if item.printer_id is not None and why.get("printer_id") == item.printer_id else None
 
 
 def _json_or_none(text: str | None):

@@ -29,6 +29,8 @@ _FF_STATE = {
 _TEMP_RE = re.compile(r"([TB])(\d*):\s*([\d.]+)\s*/\s*([\d.]+)")
 _PROGRESS_RE = re.compile(r"byte\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
 _MACHINE_STATUS_RE = re.compile(r"MachineStatus:\s*(\S+)", re.IGNORECASE)
+_FIRMWARE_RE = re.compile(r"^Firmware:\s*v?(\d[\w.]*)", re.IGNORECASE | re.MULTILINE)
+_MACHINE_TYPE_RE = re.compile(r"^Machine Type:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _CURRENT_FILE_RE = re.compile(r"CurrentFile:\s*(\S+)", re.IGNORECASE)
 
 
@@ -36,6 +38,15 @@ def map_ff_state(status: str | None) -> str:
     if not status:
         return "unknown"
     return _FF_STATE.get(str(status).strip().lower(), "unknown")
+
+
+def apply_about(state: PrinterState, reply: str) -> str | None:
+    """Apply a ``~M115`` reply's ``Firmware: v2.7.6`` onto ``state``. Returns its ``Machine Type``."""
+    version = _FIRMWARE_RE.search(reply or "")
+    if version:
+        state.firmware_version = version.group(1)
+    machine = _MACHINE_TYPE_RE.search(reply or "")
+    return machine.group(1).strip() if machine else None
 
 
 def apply_temps(state: PrinterState, reply: str) -> None:
