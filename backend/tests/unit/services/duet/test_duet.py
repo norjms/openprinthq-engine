@@ -1,5 +1,7 @@
 """Tests for Duet status mapping + client (no I/O)."""
 
+import httpx
+
 from backend.app.services.bambu_mqtt import PrinterState
 from backend.app.services.duet.duet_client import DuetClient
 from backend.app.services.duet.status_map import apply_duet_status, map_duet_state
@@ -68,3 +70,33 @@ def test_default_password_and_control_returns_false_without_loop():
     assert c.pause_print() is False
     assert c.start_print("x.gcode") is False
     assert c.set_bed_temp(60) is False
+
+
+async def test_the_version_of_a_standalone_board_is_read_beside_the_polled_model():
+    """The polled model has only what changes, so the version has a question of its own and stays."""
+    client = DuetClient("192.0.2.1")
+    client._mode = "rrf"
+    board = {"firmwareVersion": "3.6.3", "firmwareFileName": "Duet2CombinedFirmware.bin"}
+
+    def answer(req: httpx.Request):
+        assert req.url.params["key"] == "boards" and "f" not in req.url.params["flags"]
+        return httpx.Response(200, json={"key": "boards", "result": [board]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        await client._read_board(http)
+    client._apply({"state": {"status": "idle"}, "boards": [{"mcuTemp": {"current": 30}}]})
+    assert (client.state.firmware_version, client.firmware_file) == ("3.6.3", "Duet2CombinedFirmware.bin")
+
+
+async def test_a_board_that_does_not_tell_still_connects():
+    client = DuetClient("192.0.2.1")
+    client._mode = "rrf"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(404))) as http:
+        await client._read_board(http)
+    assert client.state.firmware_version is None
+
+
+def test_the_version_behind_a_single_board_computer():
+    client = DuetClient("192.0.2.1")
+    client._apply({"boards": [{"firmwareVersion": "3.7.1", "firmwareFileName": "Duet3Firmware_MB6HC.bin"}]})
+    assert (client.state.firmware_version, client.firmware_file) == ("3.7.1", "Duet3Firmware_MB6HC.bin")
