@@ -115,6 +115,7 @@ class ElegooSDCPClient:
         self._prev_layer = 0
         self._prev_bed: float | None = None
         self.has_canvas = False
+        self.machine_name: str | None = None  # "ELEGOO Saturn 4 Ultra"
         self._brand_id: str | None = None  # discovery "Id", echoed in requests
 
     # -- lifecycle ----------------------------------------------------------
@@ -236,6 +237,7 @@ class ElegooSDCPClient:
         elif "Attributes" in msg and isinstance(msg["Attributes"], dict):
             attrs = msg["Attributes"]
             self.mainboard_id = attrs.get("MainboardID") or self.mainboard_id
+            self.machine_name = attrs.get("MachineName") or self.machine_name
             if attrs.get("FirmwareVersion"):
                 self.state.firmware_version = attrs.get("FirmwareVersion")
                 self._emit()

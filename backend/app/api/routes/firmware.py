@@ -23,7 +23,7 @@ from backend.app.core.printer_scope import PrinterScope, get_printer_scope
 from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
 from backend.app.models.user import User
-from backend.app.services import prusa_firmware
+from backend.app.services import brand_firmware, firmware_answer, klipper_firmware, octoprint_updates, prusa_firmware
 from backend.app.services.firmware_check import get_firmware_service
 from backend.app.services.firmware_update import (
     FirmwareUploadStatus,
@@ -56,6 +56,12 @@ class FirmwareUpdateInfo(BaseModel):
     current_version: str | None
     latest_version: str | None
     update_available: bool
+    status: str = Field(
+        firmware_answer.FAILED,
+        description="up_to_date, update_available, newer_develop_build, failed, no_source, or off. Only up_to_date says "
+        "that the version was compared with the newest one",
+    )
+    reason: str | None = Field(None, description="Why there is no answer, or what the answer is about")
     download_url: str | None = None
     release_notes: str | None = None
     available_versions: list[AvailableFirmwareVersion] = Field(default_factory=list)
@@ -77,77 +83,24 @@ class LatestFirmwareInfo(BaseModel):
     release_notes: str | None = None
 
 
-async def _moonraker_firmware(printer) -> dict:
-    """Query a Klipper printer's Moonraker update manager (/machine/update/status)
-    and summarise which components (klipper, moonraker, web UI, system packages)
-    have updates available. Bambu firmware comes from the wiki service; this is
-    the equivalent for Moonraker-transport printers so firmware coverage isn't
-    Bambu-only."""
-    import httpx
-
-    empty = {
-        "latest_version": None,
-        "update_available": False,
-        "download_url": None,
-        "release_notes": None,
-        "available_versions": [],
-    }
-    url = f"http://{printer.ip_address}:{printer.moonraker_port or 7125}/machine/update/status"
-    headers = {}
-    if getattr(printer, "moonraker_api_key", None):
-        headers["X-Api-Key"] = printer.moonraker_api_key
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.get(url, params={"refresh": "false"}, headers=headers)
-            resp.raise_for_status()
-            result = (resp.json() or {}).get("result", {}) or {}
-    except Exception as e:
-        logger.info("Moonraker firmware check failed for printer %s: %s", printer.id, e)
-        return empty
-
-    comps = result.get("version_info") or {k: v for k, v in result.items() if isinstance(v, dict)}
-    outdated: list[str] = []
-    for name, info in comps.items():
-        if not isinstance(info, dict):
-            continue
-        if name == "system":
-            pkgs = info.get("package_count") or 0
-            if pkgs > 0:
-                outdated.append(f"system ({pkgs} pkg)")
-            continue
-        v, rv = info.get("version"), info.get("remote_version")
-        if v and rv and str(v) != str(rv):
-            outdated.append(f"{name} → {rv}")
-    if not outdated:
-        return empty
-    return {
-        "latest_version": ", ".join(outdated),
-        "update_available": True,
-        "download_url": None,
-        "release_notes": "Update via Mainsail/Fluidd → Update Manager.",
-        "available_versions": [],
-    }
-
-
 async def _firmware_info_for(printer, current_version, firmware_service) -> dict:
-    """Transport-aware firmware-update lookup. Bambu → wiki service; Klipper →
-    Moonraker update manager; other transports report current version only."""
+    """The answer of whoever knows this printer's versions (services/firmware_answer.py)."""
     ct = (getattr(printer, "connection_type", None) or "bambu").lower()
     if ct in ("klipper", "moonraker"):
-        return await _moonraker_firmware(printer)
+        return await klipper_firmware.check(printer, current_version)
     if ct == "bambu":
         return await firmware_service.check_for_update(printer.model or "Unknown", current_version or "")
     if ct == "prusalink":
         return await prusa_firmware.check(printer.model or printer.name, current_version)
-    # OctoPrint / Duet / etc.: no update feed wired yet — show the
-    # running version but don't claim an update is (un)available.
-    return {
-        "latest_version": None,
-        "update_available": False,
-        "download_url": None,
-        "release_notes": None,
-        "available_versions": [],
-    }
+    if ct == "octoprint":
+        return await octoprint_updates.check(printer_manager.get_client(printer.id))
+    if ct == "duet":
+        return await brand_firmware.duet(printer_manager.get_client(printer.id))
+    if ct == "elegoo":
+        return await brand_firmware.elegoo(printer_manager.get_client(printer.id))
+    if ct == "flashforge":
+        return await brand_firmware.flashforge(printer_manager.get_client(printer.id), printer.model or printer.name)
+    return firmware_answer.answer(firmware_answer.NO_SOURCE, firmware_answer.NO_LIST)
 
 
 async def _checks_enabled(db: AsyncSession) -> bool:
@@ -178,6 +131,8 @@ def _not_checked(printer: Printer) -> FirmwareUpdateInfo:
         current_version=_current_version(printer.id),
         latest_version=None,
         update_available=False,
+        status=firmware_answer.OFF,
+        reason="Firmware checks are off in the settings.",
     )
 
 
@@ -191,8 +146,8 @@ async def check_firmware_updates(
     """
     Check for firmware updates for the connected printers the caller may see.
 
-    Compares each printer's current firmware version against the latest
-    available version from Bambu Lab's official firmware download page.
+    Compares each printer's version with the newest one its maker, Moonraker or OctoPrint
+    lists. `status` says whether that could be done.
 
     Note: This does not require cloud authentication - it uses public
     firmware information from bambulab.com.
@@ -210,32 +165,9 @@ async def check_firmware_updates(
     updates_available = 0
 
     for printer in printers:
-        # Get current firmware version from MQTT state
-        current_version = None
-        mqtt_client = printer_manager.get_client(printer.id)
-        if mqtt_client and mqtt_client.state:
-            current_version = mqtt_client.state.firmware_version
-
-        # Check for update (transport-aware: Bambu wiki / Moonraker / Prusa releases / none)
-        model = printer.model or "Unknown"
-        update_info = await _firmware_info_for(printer, current_version, firmware_service)
-
-        if update_info["update_available"]:
-            updates_available += 1
-
-        updates.append(
-            FirmwareUpdateInfo(
-                printer_id=printer.id,
-                printer_name=printer.name,
-                model=model,
-                current_version=current_version,
-                latest_version=update_info["latest_version"],
-                update_available=update_info["update_available"],
-                download_url=update_info["download_url"],
-                release_notes=update_info["release_notes"],
-                available_versions=[AvailableFirmwareVersion(**v) for v in update_info.get("available_versions", [])],
-            )
-        )
+        info = await _printer_update_info(firmware_service, printer)
+        updates_available += info.update_available
+        updates.append(info)
 
     return FirmwareUpdatesResponse(updates=updates, updates_available=updates_available)
 
@@ -267,7 +199,6 @@ async def _printer_update_info(firmware_service, printer: Printer) -> FirmwareUp
     """Whether *printer* has a firmware update, as ``GET /updates/{printer_id}`` reports it."""
     current_version = _current_version(printer.id)
 
-    # Check for update (transport-aware: Bambu wiki / Moonraker / none)
     model = printer.model or "Unknown"
     update_info = await _firmware_info_for(printer, current_version, firmware_service)
 
@@ -278,6 +209,9 @@ async def _printer_update_info(firmware_service, printer: Printer) -> FirmwareUp
         current_version=current_version,
         latest_version=update_info["latest_version"],
         update_available=update_info["update_available"],
+        status=update_info.get("status")
+        or (firmware_answer.UPDATE_AVAILABLE if update_info["update_available"] else firmware_answer.FAILED),
+        reason=update_info.get("reason"),
         download_url=update_info["download_url"],
         release_notes=update_info["release_notes"],
         available_versions=[AvailableFirmwareVersion(**v) for v in update_info.get("available_versions", [])],
