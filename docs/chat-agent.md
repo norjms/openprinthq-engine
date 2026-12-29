@@ -37,6 +37,7 @@ service. It is off until it is configured.
 | `queue`, `what is waiting in the queue`, `what's waiting on X1C-1` | Pending queue items (yours only without `queue:read_all`) | `queue:read_all` or `queue:read_own` |
 | `failures`, `what failed recently and why?` | The last five failed prints with the recorded reason | `archives:read_all` or `archives:read_own` |
 | `alarms`, `any alarms on X1C-1?` | Active alarms from the alarm feed | `printers:read` |
+| `picture`, `snapshot of X1C-1`, `show me X1C-1`, `X1C-1 camera` | On Discord: a picture from the printer's camera now. Without a name, one from each printer you can see, up to ten | `printers:read` and `camera:view` |
 | `queue benchy on X1C-1`, `print benchy on any P1S` | Adds the library file to the queue for that printer, or for any printer of that model | `queue:create`, library read, `printers:read` |
 | `pause X1C-1`, `resume X1C-1` | Pauses / resumes the current print | `printers:control` |
 | `cancel X1C-1` | Asks to confirm, then stops the current print | `printers:control` |
@@ -70,7 +71,25 @@ step as a parsed message, and anything outside the fixed set (including link, un
 confirm, which are never left to a model) is treated as "not understood". Messages the
 parser does recognise never reach the model.
 
+## Pictures
+
+A picture is what `GET /printers/{id}/camera/snapshot` answers: the printer's own camera, or the external one set on the
+printer, with the chamber light when that is set to come on for pictures. Someone watching the live view isn't disturbed.
+Cameras added to a printer in the farm's own pages aren't sent. A camera that is off or missing is named in the text.
+Discord only: on Slack the bot says so. The bot needs Discord's **Attach Files** permission.
+
+A picture sent to a channel can be seen by everyone in it, also by people who aren't linked, and stays on Discord until
+someone deletes it.
+
 ## Linking chat accounts
+
+### In OpenPrintHQ
+
+The engine has no sign-in of its own there. An owner opens **Farm settings > Discord**, chooses what the person may do
+(look, or look and control) and gives them the code. `POST /chat-agent/link-codes` with `{"access": "look"}` or
+`{"access": "control"}` makes it, for one of two accounts without a password that exist only for this (`access.py`).
+
+### In the engine's own pages
 
 1. In the engine web UI open **Settings > Chat Agent** and press **Link a chat account**.
    It shows a code such as `link ABCD-EFGH`, valid for 10 minutes and usable once.
@@ -147,12 +166,12 @@ so a token already used by another bot must not be reused here.
    mention it and direct messages, whose text Discord delivers without the Message
    Content intent.
 3. **OAuth2 > URL Generator**: scope `bot`; bot permissions **View Channels**,
-   **Send Messages**, **Read Message History** (and **Send Messages in Threads** if it
+   **Send Messages**, **Attach Files** (for pictures), **Read Message History** (and **Send Messages in Threads** if it
    should answer in threads). Open the generated URL and add the bot to your server.
 4. In Discord, **User Settings > Advanced > Developer Mode** on. Right-click each channel
    the bot should answer in, **Copy Channel ID**; right-click the server, **Copy Server ID**
    (optional, to restrict to that server).
-5. In the engine: **Settings > Chat Agent**, turn on the agent and Discord, paste the
+5. In OpenPrintHQ: **Farm settings > Discord**. In the engine's own pages: **Settings > Chat Agent**. Turn on the agent and Discord, paste the
    token, list the channel IDs, optionally the server ID, **Save**.
 
 ## Configuration reference
@@ -185,7 +204,7 @@ error class only (for example `SlackApiError`), never with the token.
 
 Links: `GET /api/v1/chat-agent/links` (`?all=true` with `users:read`),
 `DELETE /api/v1/chat-agent/links/{id}`, `POST /api/v1/chat-agent/link-codes`
-(`{"user_id": n}` for someone else, needs `users:update`).
+(`{"user_id": n}` for someone else, needs `users:update`; `{"access": "look"}` or `"control"` when sign-in is off).
 
 ## Audit log
 

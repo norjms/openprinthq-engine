@@ -13,6 +13,7 @@ bot token cannot hold two gateway sessions.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 
@@ -107,7 +108,23 @@ class DiscordAdapter:
         for reply in replies or []:
             view = self._confirm_view(reply) if reply.confirmation_id else None
             kwargs = {"view": view} if view is not None else {}
-            await message.channel.send(reply.text[:MAX_LEN], **kwargs)
+            if reply.images:
+                await self._send_images(message.channel, reply)
+            else:
+                await message.channel.send(reply.text[:MAX_LEN], **kwargs)
+
+    @staticmethod
+    async def _send_images(channel, reply: Reply) -> None:  # noqa: ANN001
+        import discord
+
+        files = [discord.File(io.BytesIO(jpeg), filename=name) for name, jpeg in reply.images]
+        try:
+            await channel.send(reply.text[:MAX_LEN], files=files)
+        except discord.Forbidden:
+            await channel.send("I may not send pictures here. Give me the Attach Files permission in this channel.")
+        except discord.HTTPException as e:
+            logger.warning("chat agent: Discord refused the pictures: %s", e.status)
+            await channel.send("Discord did not take the pictures. Ask for one printer at a time.")
 
     def _confirm_view(self, reply: Reply):
         import discord
