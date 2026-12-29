@@ -41517,6 +41517,18 @@
       "title": "Printer Name",
       "type": "string"
      },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Why there is no answer, or what the answer is about",
+      "title": "Reason"
+     },
      "release_notes": {
       "anyOf": [
        {
@@ -41527,6 +41539,12 @@
        }
       ],
       "title": "Release Notes"
+     },
+     "status": {
+      "default": "failed",
+      "description": "up_to_date, update_available, newer_develop_build, failed, no_source, or off. Only up_to_date says that the version was compared with the newest one",
+      "title": "Status",
+      "type": "string"
      },
      "update_available": {
       "title": "Update Available",
@@ -55194,7 +55212,7 @@
   },
   "/api/v1/firmware/updates": {
    "get": {
-    "description": "Check for firmware updates for the connected printers the caller may see.\n\nCompares each printer's current firmware version against the latest\navailable version from Bambu Lab's official firmware download page.\n\nNote: This does not require cloud authentication - it uses public\nfirmware information from bambulab.com.",
+    "description": "Check for firmware updates for the connected printers the caller may see.\n\nCompares each printer's version with the newest one its maker, Moonraker or OctoPrint\nlists. `status` says whether that could be done.\n\nNote: This does not require cloud authentication - it uses public\nfirmware information from bambulab.com.",
     "operationId": "firmware_check_firmware_updates",
     "responses": {
      "200": {

@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from backend.app.services import prusa_firmware
+from backend.app.services import github_releases, prusa_firmware
 from backend.app.services.octoprint.octoprint_client import PrusaLinkClient
 
 
@@ -41,9 +41,9 @@ def _list(monkeypatch):
         asked.append(str(req.url))
         return httpx.Response(200, json=LIST)
 
-    monkeypatch.setattr(prusa_firmware, "_kept", None)
+    monkeypatch.setattr(github_releases, "_kept", {})
     monkeypatch.setattr(
-        prusa_firmware.httpx, "AsyncClient", lambda **kw: real(**{"transport": httpx.MockTransport(handler), **kw})
+        github_releases.httpx, "AsyncClient", lambda **kw: real(**{"transport": httpx.MockTransport(handler), **kw})
     )
     return asked
 
@@ -60,7 +60,7 @@ def _list(monkeypatch):
         ("Prusa XL 5T", "9.0.0", "https://example.com/v9.0.0/XL_XL+"),
         # Two languages: the page, not a file picked by chance.
         ("Prusa MINI IS", "9.0.0", "https://example.com/v9.0.0"),
-        ("Prusa MK3S", None, None),
+        ("Prusa MK2.5", None, None),
         (None, None, None),
     ],
 )
@@ -93,8 +93,8 @@ async def test_asked_once_and_quiet_without_internet(_list, monkeypatch):
     def away(**_):
         raise httpx.ConnectError("no internet")
 
-    monkeypatch.setattr(prusa_firmware, "_kept", None)
-    monkeypatch.setattr(prusa_firmware.httpx, "AsyncClient", away)
+    monkeypatch.setattr(github_releases, "_kept", {})
+    monkeypatch.setattr(github_releases.httpx, "AsyncClient", away)
     assert (await prusa_firmware.check("MK4S", "9.0.0"))["latest_version"] is None
 
 
