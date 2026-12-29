@@ -174,6 +174,9 @@ class PrintQueueItem(Base):
     # Why the next job can't start on its printer(s) because of filament: JSON
     # {"since", "level", "printers": [{printer_id, name, slots: [...]}]}; NULL = matched.
     filament_unmatched: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Why the queue took its printer before another that was free too: JSON
+    # {"printer_id", "text"}. It counts only while the job is on that printer.
+    chosen_because: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     status: Mapped[str] = mapped_column(String(20), default="pending")
 
