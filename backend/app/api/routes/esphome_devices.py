@@ -15,6 +15,7 @@ from backend.app.models.esphome_device import ESPHomeDevice
 from backend.app.models.location_ha_sensor import LocationHASensor
 from backend.app.models.printer_ha_sensor import PrinterHASensor
 from backend.app.models.user import User
+from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.services.esphome import HOST_PATTERN, PREFIX, esphome_service, valid_key
 
 logger = logging.getLogger(__name__)
@@ -45,8 +46,10 @@ class ESPHomeDeviceCreate(_WithKey):
     port: int = Field(default=6053, ge=1, le=65535)
 
 
-class ESPHomeDeviceUpdate(_WithKey):
+class ESPHomeDeviceUpdate(IgnoresNullForRequiredColumns, _WithKey):
     """What changes. A key that is left out stays; an empty one is taken away."""
+
+    __orm_table__ = "esphome_devices"
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
     host: str | None = Field(default=None, max_length=253, pattern=HOST_PATTERN)
@@ -143,8 +146,7 @@ async def change_device(
         key = changes.pop("encryption_key")
         device.encryption_key = mfa_encrypt(key) if key else None
     for name, value in changes.items():
-        if value is not None:
-            setattr(device, name, value)
+        setattr(device, name, value)
     await db.commit()
     await db.refresh(device)
     await esphome_service.apply(device)
