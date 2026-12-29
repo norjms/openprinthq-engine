@@ -6,6 +6,7 @@ See services/chat_agent/ and docs/chat-agent.md.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -18,6 +19,7 @@ from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
 from backend.app.models.chat_agent import ChatIdentityLink
 from backend.app.models.user import User
+from backend.app.services.chat_agent.access import ACCESS_OF_USER, access_user
 from backend.app.services.chat_agent.agent import create_link_code
 from backend.app.services.chat_agent.config import (
     CONFIRM_TIMEOUT_MAX,
@@ -88,6 +90,8 @@ class ChatLinkOut(BaseModel):
     display_name: str | None = None
     user_id: int
     username: str | None = None
+    # "look" or "control" for a chat account linked without an engine user of its own
+    access: str | None = None
     created_at: datetime | None = None
     last_used_at: datetime | None = None
 
@@ -95,6 +99,9 @@ class ChatLinkOut(BaseModel):
 class LinkCodeRequest(BaseModel):
     # Make the code for another engine user (needs users:update). Default: yourself.
     user_id: int | None = None
+    # When the engine runs without sign-in, there are no users to choose: what the chat account may do instead.
+    # "look" sees printers, cameras, the queue and failures; "control" also queues, pauses, resumes and cancels.
+    access: Literal["look", "control"] | None = None
 
 
 class LinkCodeOut(BaseModel):
@@ -156,6 +163,7 @@ def _link_out(link: ChatIdentityLink, usernames: dict[int, str]) -> ChatLinkOut:
         display_name=link.display_name,
         user_id=link.user_id,
         username=usernames.get(link.user_id),
+        access=ACCESS_OF_USER.get(usernames.get(link.user_id) or ""),
         created_at=link.created_at,
         last_used_at=link.last_used_at,
     )
@@ -207,6 +215,11 @@ async def create_chat_link_code(
 ):
     """A single-use code (10 minutes) to send to the bot: ``link <code>``."""
     me, admin = await _caller(user, db)
+    if body.access is not None:
+        if me is not None:
+            raise HTTPException(400, "Sign-in is on: choose the engine user to link instead")
+        body.user_id = (await access_user(db, body.access)).id
+        await db.commit()
     target_id = body.user_id if body.user_id is not None else (me.id if me else None)
     if target_id is None:
         raise HTTPException(400, "Choose the engine user to link (sign-in is off)")

@@ -84,7 +84,7 @@ class EngineApi:
         token = create_access_token({"sub": self.user.username}, expires_delta=TOKEN_TTL)
         return {"Authorization": f"Bearer {token}", "X-OPHQ-Actor": self.actor_label}
 
-    async def request(self, method: str, path: str, **kwargs) -> Any:
+    async def request(self, method: str, path: str, *, raw: bool = False, **kwargs) -> Any:
         from backend.app.core.config import settings as app_settings
 
         transport = httpx.ASGITransport(app=self._get_app())
@@ -98,6 +98,8 @@ class EngineApi:
             if not isinstance(detail, str):
                 detail = resp.reason_phrase or "error"
             raise EngineApiError(resp.status_code, detail)
+        if raw:
+            return resp.content
         if not resp.content:
             return None
         return resp.json()
@@ -128,6 +130,11 @@ class EngineApi:
 
     async def library_files(self) -> list[dict]:
         return await self.get("/library/files", include_root="false") or []
+
+    async def snapshot(self, printer_id: int) -> bytes:
+        """One picture (JPEG) from the printer's camera, as the web pages get it: with a camera token of this user's."""
+        token = (await self.request("POST", "/printers/camera/stream-token"))["token"]
+        return await self.request("GET", f"/printers/{printer_id}/camera/snapshot", raw=True, params={"token": token})
 
     # --- actions -------------------------------------------------------------
 

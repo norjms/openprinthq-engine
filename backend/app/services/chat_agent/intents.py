@@ -26,6 +26,7 @@ class Intent(str, Enum):
     FAILURES = "failures"
     QUEUE_LIST = "queue_list"
     ALARMS = "alarms"
+    SNAPSHOT = "snapshot"
     # Actions
     QUEUE_FILE = "queue_file"
     PAUSE = "pause"
@@ -36,7 +37,7 @@ class Intent(str, Enum):
     UNKNOWN = "unknown"
 
 
-READ_INTENTS = frozenset({Intent.STATUS, Intent.FAILURES, Intent.QUEUE_LIST, Intent.ALARMS})
+READ_INTENTS = frozenset({Intent.STATUS, Intent.FAILURES, Intent.QUEUE_LIST, Intent.ALARMS, Intent.SNAPSHOT})
 ACTION_INTENTS = frozenset(
     {
         Intent.QUEUE_FILE,
@@ -125,6 +126,23 @@ _RE_ON_TARGET = re.compile(r"^(?P<file>.+?)\s+(?:on|to|for)\s+(?P<target>.+)$", 
 _RE_ANY_MODEL = re.compile(r"^(?:any|an|a|whichever)\s+(?P<model>.+?)(?:\s+printer)?$", re.IGNORECASE)
 _RE_READ_TARGET = re.compile(r"\b(?:on|for|of|at)\s+(?P<printer>[^?]+)$", re.IGNORECASE)
 
+# Pictures from a printer's camera: "snapshot of X1C-1", "show me the camera on X1C-1", "pictures", "X1C-1 camera".
+_PICTURE = r"(?:snapshots?|snaps?|pictures?|photos?|pics?|images?|cameras?|cams?)"
+_ASK = r"(?:(?:show|send|get|give|take)(?:\s+(?:me|us))?\s+)?"
+_RE_SNAPSHOT = [
+    re.compile(
+        rf"^{_ASK}(?:(?:a|an|the|all|some|current|live)\s+)*{_PICTURE}(?:\s+{_PICTURE})?"
+        r"(?:\s+(?:of|from|on|for|at)\s+(?P<printer>.+))?$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^what\s+does\s+(?P<printer>.+?)\s+look\s+like(?:\s+(?:now|right now))?$", re.IGNORECASE),
+]
+_RE_SNAPSHOT_LAST = [
+    re.compile(rf"^{_ASK}(?P<printer>.+?)(?:'s)?\s+{_PICTURE}$", re.IGNORECASE),
+    re.compile(r"^show(?:\s+(?:me|us))?\s+(?P<printer>.+)$", re.IGNORECASE),
+]
+_EVERY_PRINTER = {"all", "everything", "every printer", "all printers", "printers", "the farm", "farm", "each printer"}
+
 _QUEUE_LIST_WORDS = (
     "in the queue",
     "in queue",
@@ -182,6 +200,15 @@ def _read_target(text: str) -> str | None:
     return None
 
 
+def _snapshot(patterns: list[re.Pattern], text: str) -> ParsedIntent | None:
+    for rx in patterns:
+        m = rx.match(text)
+        if m:
+            printer = _clean_name(m.group("printer"))
+            return ParsedIntent(Intent.SNAPSHOT, printer=None if (printer or "").lower() in _EVERY_PRINTER else printer)
+    return None
+
+
 def parse(text: str) -> ParsedIntent:
     """Map a chat message to one intent, without any model."""
     t = normalize_text(text)
@@ -233,6 +260,10 @@ def parse(text: str) -> ParsedIntent:
     if m and not is_question:
         return ParsedIntent(Intent.CANCEL, printer=_clean_name(m.group(1)))
 
+    # Before "queue <file>", because "send me a picture" begins like one.
+    if snap := _snapshot(_RE_SNAPSHOT, t):
+        return snap
+
     m = _RE_QUEUE_FILE.match(t)
     if m and not is_question and _norm(m.group("rest")) not in _NOT_A_FILE:
         rest = m.group("rest").strip()
@@ -254,7 +285,7 @@ def parse(text: str) -> ParsedIntent:
         return ParsedIntent(Intent.ALARMS, printer=_read_target(t))
     if any(w in low for w in _STATUS_WORDS):
         return ParsedIntent(Intent.STATUS, printer=_read_target(t))
-    return ParsedIntent(Intent.UNKNOWN)
+    return _snapshot(_RE_SNAPSHOT_LAST, t) or ParsedIntent(Intent.UNKNOWN)
 
 
 # --- Name matching -----------------------------------------------------------------
