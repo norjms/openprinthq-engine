@@ -1,8 +1,10 @@
-"""Where a sensor on a printer or a place gets its state: Home Assistant, or a topic on the MQTT broker.
+"""Where a sensor on a printer or a place gets its state: Home Assistant, a topic on the MQTT broker, or an ESPHome
+device.
 
 A sensor's ``entity_id`` says which. ``sensor.shelf_humidity`` is an entity in Home Assistant. ``mqtt:TOPIC`` is the
 payload of a topic, and ``mqtt:TOPIC#path.to.value`` one value in a JSON payload ("#" can't be in a topic that something
-publishes to). Both give the same shape, so alerts, holding prints and notifications work alike.
+publishes to). ``esphome:3#sensor.humidity`` is a sensor on the ESPHome device with that number (services/esphome.py).
+All give the same shape, so alerts, holding prints and notifications work alike.
 
 The broker is the one under Settings that the MQTT relay and the MQTT smart plugs use, over the smart plugs' connection.
 """
@@ -11,9 +13,14 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
+from backend.app.services import esphome
+
 PREFIX = "mqtt:"
-# One of the two forms above.
-ENTITY_PATTERN = r"^((binary_sensor|sensor)\.[a-z0-9_]+|mqtt:[^+#\x00]{1,200}(#[^#\x00]{1,100})?)$"
+# One of the three forms above.
+ENTITY_PATTERN = (
+    r"^((binary_sensor|sensor)\.[a-z0-9_]+|mqtt:[^+#\x00]{1,200}(#[^#\x00]{1,100})?"
+    r"|esphome:\d{1,9}#(binary_sensor|sensor)\.[a-z0-9_-]{1,120})$"
+)
 
 _ON = {"on", "true", "1", "yes", "open", "opened", "detected", "wet"}
 _OFF = {"off", "false", "0", "no", "closed", "close", "clear", "dry"}
@@ -23,6 +30,10 @@ def is_mqtt(entity_id: str) -> bool:
     return entity_id.startswith(PREFIX)
 
 
+def is_esphome(entity_id: str) -> bool:
+    return entity_id.startswith(esphome.PREFIX)
+
+
 def split(entity_id: str) -> tuple[str, str]:
     """The topic and the path in its payload ("" for the whole payload)."""
     topic, _, path = entity_id.removeprefix(PREFIX).partition("#")
@@ -30,10 +41,10 @@ def split(entity_id: str) -> tuple[str, str]:
 
 
 def check_kind(entity_id: str, kind: str) -> None:
-    """Home Assistant's own domains say what kind a sensor is; a topic can be either."""
+    """Home Assistant's and ESPHome's domains say what kind a sensor is; a topic can be either."""
     if is_mqtt(entity_id):
         return
-    domain = entity_id.split(".")[0]
+    domain = entity_id.rpartition("#")[2].split(".")[0]
     expected = "binary" if domain == "binary_sensor" else "numeric"
     if kind != expected:
         raise ValueError(f"kind must be '{expected}' for a {domain} entity")
@@ -112,10 +123,12 @@ async def read_states(
                 break
             await asyncio.sleep(0.1)
     states: dict[str, dict | None] = {i: _mqtt_state(i) for i in ours}
-    theirs = [i for i in ids if not is_mqtt(i)]
+    devices = [i for i in ids if is_esphome(i)]
+    states.update({i: esphome.esphome_service.state(i) for i in devices})
+    theirs = [i for i in ids if not is_mqtt(i) and not is_esphome(i)]
     if theirs:
         if await configure(db):
             states.update(await fetch(theirs))
-        elif not ours:
+        elif not ours and not devices:
             return None
     return states
