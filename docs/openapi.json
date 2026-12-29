@@ -9903,6 +9903,211 @@
     "title": "DisplaySettingsRequest",
     "type": "object"
    },
+   "ESPHomeDeviceCreate": {
+    "properties": {
+     "encryption_key": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryption Key"
+     },
+     "host": {
+      "maxLength": 253,
+      "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?$",
+      "title": "Host",
+      "type": "string"
+     },
+     "name": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+     },
+     "port": {
+      "default": 6053,
+      "maximum": 65535.0,
+      "minimum": 1.0,
+      "title": "Port",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name",
+     "host"
+    ],
+    "title": "ESPHomeDeviceCreate",
+    "type": "object"
+   },
+   "ESPHomeDeviceResponse": {
+    "properties": {
+     "connected": {
+      "title": "Connected",
+      "type": "boolean"
+     },
+     "has_key": {
+      "title": "Has Key",
+      "type": "boolean"
+     },
+     "host": {
+      "title": "Host",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "port": {
+      "title": "Port",
+      "type": "integer"
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Problem"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "host",
+     "port",
+     "has_key",
+     "connected"
+    ],
+    "title": "ESPHomeDeviceResponse",
+    "type": "object"
+   },
+   "ESPHomeDeviceUpdate": {
+    "description": "What changes. A key that is left out stays; an empty one is taken away.",
+    "properties": {
+     "encryption_key": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryption Key"
+     },
+     "host": {
+      "anyOf": [
+       {
+        "maxLength": 253,
+        "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Host"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "maxLength": 100,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "port": {
+      "anyOf": [
+       {
+        "maximum": 65535.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Port"
+     }
+    },
+    "title": "ESPHomeDeviceUpdate",
+    "type": "object"
+   },
+   "ESPHomeEntity": {
+    "description": "A sensor on a device, ready to be bound: ``entity_id`` goes into the sensor as it is.",
+    "properties": {
+     "device_class": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Device Class"
+     },
+     "entity_id": {
+      "title": "Entity Id",
+      "type": "string"
+     },
+     "kind": {
+      "title": "Kind",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "State"
+     },
+     "unit": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Unit"
+     }
+    },
+    "required": [
+     "entity_id",
+     "name",
+     "kind"
+    ],
+    "title": "ESPHomeEntity",
+    "type": "object"
+   },
    "EjectStatus": {
     "properties": {
      "auto_eject": {
@@ -17166,7 +17371,7 @@
      },
      "entity_id": {
       "maxLength": 255,
-      "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
+      "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?|esphome:\\d{1,9}#(binary_sensor|sensor)\\.[a-z0-9_-]{1,120})$",
       "title": "Entity Id",
       "type": "string"
      },
@@ -17580,7 +17785,7 @@
       "anyOf": [
        {
         "maxLength": 255,
-        "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
+        "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?|esphome:\\d{1,9}#(binary_sensor|sensor)\\.[a-z0-9_-]{1,120})$",
         "type": "string"
        },
        {
@@ -27191,7 +27396,7 @@
      },
      "entity_id": {
       "maxLength": 255,
-      "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
+      "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?|esphome:\\d{1,9}#(binary_sensor|sensor)\\.[a-z0-9_-]{1,120})$",
       "title": "Entity Id",
       "type": "string"
      },
@@ -27588,7 +27793,7 @@
       "anyOf": [
        {
         "maxLength": 255,
-        "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?)$",
+        "pattern": "^((binary_sensor|sensor)\\.[a-z0-9_]+|mqtt:[^+#\\x00]{1,200}(#[^#\\x00]{1,100})?|esphome:\\d{1,9}#(binary_sensor|sensor)\\.[a-z0-9_-]{1,120})$",
         "type": "string"
        },
        {
@@ -52736,6 +52941,245 @@
     "summary": "Update Profile",
     "tags": [
      "ejection"
+    ]
+   }
+  },
+  "/api/v1/esphome-devices/": {
+   "get": {
+    "operationId": "ha_sensors_list_devices",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/ESPHomeDeviceResponse"
+         },
+         "title": "Response List Devices Api V1 Esphome Devices  Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Devices",
+    "tags": [
+     "ha-sensors"
+    ]
+   },
+   "post": {
+    "description": "Adds a device once it answered. One that doesn't is not kept, and the answer says why.",
+    "operationId": "ha_sensors_add_device",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ESPHomeDeviceCreate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ESPHomeDeviceResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Add Device",
+    "tags": [
+     "ha-sensors"
+    ]
+   }
+  },
+  "/api/v1/esphome-devices/{device_id}": {
+   "delete": {
+    "description": "Removes a device that no sensor reads.",
+    "operationId": "ha_sensors_remove_device",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "device_id",
+      "required": true,
+      "schema": {
+       "title": "Device Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Remove Device",
+    "tags": [
+     "ha-sensors"
+    ]
+   },
+   "patch": {
+    "description": "Saves the change and connects again. The answer says whether that worked.",
+    "operationId": "ha_sensors_change_device",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "device_id",
+      "required": true,
+      "schema": {
+       "title": "Device Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ESPHomeDeviceUpdate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ESPHomeDeviceResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Change Device",
+    "tags": [
+     "ha-sensors"
+    ]
+   }
+  },
+  "/api/v1/esphome-devices/{device_id}/entities": {
+   "get": {
+    "description": "The device's sensors, on/off and numbers, with what they read now.",
+    "operationId": "ha_sensors_list_device_entities",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "device_id",
+      "required": true,
+      "schema": {
+       "title": "Device Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/ESPHomeEntity"
+         },
+         "title": "Response List Device Entities Api V1 Esphome Devices  Device Id  Entities Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Device Entities",
+    "tags": [
+     "ha-sensors"
     ]
    }
   },
