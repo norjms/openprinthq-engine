@@ -690,6 +690,7 @@ async def init_db():
         chat_agent,
         color_catalog,
         connected_app,
+        esphome_device,
         external_link,
         filament,
         filament_profile_default,

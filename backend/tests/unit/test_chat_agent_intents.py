@@ -46,6 +46,39 @@ def test_parse(text, intent, printer):
     assert p.printer == printer, (text, p)
 
 
+@pytest.mark.parametrize(
+    ("text", "printer"),
+    [
+        ("picture", None),
+        ("camera", None),
+        ("send me pictures of all printers", None),
+        ("snapshot of X1C-1", "X1C-1"),
+        ("show me a picture from the voron?", "voron"),
+        ("take a photo of Voron 2.4", "Voron 2.4"),
+        ("show me X1C-1", "X1C-1"),
+        ("X1C-1 camera", "X1C-1"),
+        ("what does X1C-1 look like now?", "X1C-1"),
+    ],
+)
+def test_asking_for_a_picture(text, printer):
+    p = parse(text)
+    assert (p.intent, p.printer) == (Intent.SNAPSHOT, printer)
+
+
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("print photo frame on X1C-1", Intent.QUEUE_FILE),
+        ("show me the queue", Intent.QUEUE_LIST),
+        ("show me the alarms", Intent.ALARMS),
+        ("show status", Intent.STATUS),
+        ("cancel X1C-1", Intent.CANCEL),
+    ],
+)
+def test_what_is_not_a_picture(text, intent):
+    assert parse(text).intent == intent
+
+
 def test_parse_strips_mentions():
     p = parse("<@U0BOT> pause X1C-1")
     assert (p.intent, p.printer) == (Intent.PAUSE, "X1C-1")

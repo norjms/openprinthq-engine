@@ -10,6 +10,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException, Response
 from sqlalchemy import select
 
 from backend.app.models.audit_log import AuditLogEntry
@@ -397,6 +398,80 @@ class TestActions:
             }
             replies = await agent.handle_message(msg("how is the X1C-1 doing?"))
         assert replies[0].text == "X1C-1: printing gearbox 42% (layer 10/200), about 1h 5m left"
+
+
+class TestPictures:
+    @pytest.fixture
+    def camera(self):
+        """Every camera gives a picture, but the second printer's."""
+
+        async def snapshot(printer_id, printer):
+            if printer.name.startswith("Voron"):
+                raise HTTPException(503, "Failed to capture frame")
+            return Response(content=b"\xff\xd8jpeg", media_type="image/jpeg")
+
+        with patch("backend.app.api.routes.camera._snapshot_response", side_effect=snapshot) as taken:
+            yield taken
+
+    async def test_one_printer_and_all_of_them(self, farm, db_session, camera):
+        agent = ChatAgent(_cfg())
+        await _link(agent, db_session, farm["users"]["viewer"], platform="discord", channel="900", team=None)
+        ask = lambda text: agent.handle_message(msg(text, platform="discord", channel="900", team=None))  # noqa: E731
+        (one,) = await ask("snapshot of x1c-1")
+        assert one.text == "X1C-1" and one.images == [("1-X1C-1.jpg", b"\xff\xd8jpeg")]
+        (every,) = await ask("pictures")
+        assert [name for name, _ in every.images] == ["1-X1C-1.jpg"]
+        assert "No picture from Voron 2.4." in every.text
+        (unknown,) = await ask("picture of the Ender")
+        assert "do not see a printer" in unknown.text and not unknown.images
+
+    async def test_slack_says_that_it_is_for_discord(self, farm, db_session, camera):
+        agent = ChatAgent(_cfg())
+        await _link(agent, db_session, farm["users"]["viewer"])
+        (reply,) = await agent.handle_message(msg("picture"))
+        assert "Discord only" in reply.text
+        camera.assert_not_called()
+
+    async def test_needs_the_camera_permission(self, farm, db_session, camera, async_client):
+        group = await async_client.post(
+            "/api/v1/groups/", headers=farm["admin_h"], json={"name": "No cameras", "permissions": ["printers:read"]}
+        )
+        made = await async_client.post(
+            "/api/v1/users/",
+            headers=farm["admin_h"],
+            json={"username": "blind", "password": "Userpass1!xx", "group_ids": [group.json()["id"]]},
+        )
+        assert made.status_code in (200, 201), made.text
+        agent = ChatAgent(_cfg())
+        user = (await db_session.execute(select(User).where(User.username == "blind"))).scalar_one()
+        await _link(agent, db_session, user, platform="discord", channel="900", team=None)
+        (reply,) = await agent.handle_message(msg("picture", platform="discord", channel="900", team=None))
+        assert "not allowed to see the cameras" in reply.text
+        camera.assert_not_called()
+
+
+class TestWithoutSignIn:
+    async def test_a_chat_account_may_look_or_control(self, async_client, db_session, printer_factory, client_mock):
+        await printer_factory(name="X1C-1")
+        agent = ChatAgent(_cfg())
+        for access, chat_user, pauses in (("look", "U1", False), ("control", "U2", True)):
+            made = await async_client.post("/api/v1/chat-agent/link-codes", json={"access": access})
+            assert made.status_code == 200, made.text
+            (linked,) = await agent.handle_message(msg(f"link {made.json()['code']}", user=chat_user))
+            assert linked.text == "Linked. Say help to see what I can do."
+            (status,) = await agent.handle_message(msg("status", user=chat_user))
+            assert status.text.startswith("X1C-1")
+            client_mock.pause_print.reset_mock()
+            (paused,) = await agent.handle_message(msg("pause X1C-1", user=chat_user))
+            assert ("not allowed" in paused.text) is not pauses, paused.text
+        links = (await async_client.get("/api/v1/chat-agent/links")).json()
+        assert {(lk["external_user_id"], lk["access"]) for lk in links} == {("U1", "look"), ("U2", "control")}
+        made = (await db_session.execute(select(User).where(User.username.startswith("chat-")))).scalars().all()
+        assert len(made) == 2 and not any(u.password_hash or u.is_admin for u in made)
+
+    async def test_with_sign_in_a_user_is_chosen(self, farm, async_client):
+        r = await async_client.post("/api/v1/chat-agent/link-codes", headers=farm["admin_h"], json={"access": "look"})
+        assert r.status_code == 400 and "engine user" in r.json()["detail"]
 
 
 class TestVisibilityAndLlm:

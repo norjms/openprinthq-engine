@@ -45,6 +45,7 @@ from backend.app.api.routes import (
     connected_apps,
     discovery,
     ejection_profiles,
+    esphome_devices,
     external_links,
     failure_events,
     farm_stats,
@@ -148,6 +149,7 @@ from backend.app.services.bambu_ftp import (
 from backend.app.services.bambu_mqtt import PrinterState
 from backend.app.services.camera_light import camera_light
 from backend.app.services.energy_plug import energy_plug_candidates, select_energy_reading
+from backend.app.services.esphome import esphome_service
 from backend.app.services.github_backup import github_backup_service
 from backend.app.services.ha_sensor_manager import ha_sensor_manager
 from backend.app.services.hms_errors import hms_fault_counts as _hms_fault_counts
@@ -13191,6 +13193,11 @@ async def lifespan(app: FastAPI):
     # Start the Home Assistant sensor poller (#1148)
     ha_sensor_manager.start()
     location_ha_sensor_manager.start()
+    # The ESPHome devices they read, each with its own connection
+    try:
+        await esphome_service.start()
+    except Exception as e:
+        logging.warning("Failed to start the ESPHome connections: %s", e)
 
     # Resume any pending auto-offs that were interrupted by restart
     await smart_plug_manager.resume_pending_auto_offs()
@@ -13322,6 +13329,7 @@ async def lifespan(app: FastAPI):
     smart_plug_manager.stop_scheduler()
     ha_sensor_manager.stop()
     location_ha_sensor_manager.stop()
+    await esphome_service.stop()
     notification_service.stop_digest_scheduler()
     await notify_live_activities.close()
     await notify_widgets.close()
@@ -13979,6 +13987,7 @@ app.include_router(cloud.router, prefix=app_settings.api_prefix, dependencies=_P
 app.include_router(orca_cloud.router, prefix=app_settings.api_prefix, dependencies=_PRINTER_SCOPE_DEPS)
 app.include_router(local_presets.router, prefix=app_settings.api_prefix, dependencies=_PRINTER_SCOPE_DEPS)
 app.include_router(smart_plugs.router, prefix=app_settings.api_prefix, dependencies=_PRINTER_SCOPE_DEPS)
+app.include_router(esphome_devices.router, prefix=app_settings.api_prefix, dependencies=_PRINTER_SCOPE_DEPS)
 app.include_router(ha_sensors.router, prefix=app_settings.api_prefix, dependencies=_PRINTER_SCOPE_DEPS)
 app.include_router(location_ha_sensors.router, prefix=app_settings.api_prefix, dependencies=_PRINTER_SCOPE_DEPS)
 app.include_router(print_log.router, prefix=app_settings.api_prefix, dependencies=_PRINTER_SCOPE_DEPS)
