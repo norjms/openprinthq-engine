@@ -535,6 +535,7 @@ class MoonrakerClient:
             done["klipper_message"] = self.state.raw_data.get("klipper_message") or None
             if self._toolhead_filament.enabled:
                 done["toolheads_used"] = self._toolhead_filament.job_toolheads()
+                done["toolhead_map"] = self._toolhead_filament.job_map()
             if self._on_print_complete:
                 self._on_print_complete(done)
 
@@ -629,6 +630,13 @@ class MoonrakerClient:
     def material_unit_kind(self) -> str | None:
         """``cfs`` / ``qidi_box`` when a multi-material unit was detected."""
         return self._materials.kind
+
+    def set_toolhead_filament(self, head: int, vendor: str, material: str, subtype: str, color: str) -> bool:
+        """Tell a printer with a spool per toolhead (Snapmaker U1) what someone put in one. Not while it prints."""
+        if self._prev_raw_state in ACTIVE_KLIPPER_STATES:
+            return False
+        gcode = self._toolhead_filament.install_gcode(head, vendor, material, subtype, color)
+        return self.send_gcode(gcode) if gcode else False
 
     def stop_print(self) -> bool:
         return self._send_rpc("printer.print.cancel")

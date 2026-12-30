@@ -2087,9 +2087,23 @@ async def assign_spoolman_slot(
     kp_rows = kp_rows_result.scalars().all()
 
     # Auto-configure AMS slot via MQTT (best-effort; slot assignment is already persisted)
+    printer_told = False
     try:
         mqtt_client = printer_manager.get_client(body.printer_id)
-        if mqtt_client:
+        if mqtt_client and not hasattr(mqtt_client, "ams_set_filament_setting"):
+            # OpenPrintHQ: a Snapmaker U1 is told per toolhead; other printers have no way to be told.
+            tell = getattr(mqtt_client, "set_toolhead_filament", None)
+            if tell is not None and body.ams_id == 255:
+                printer_told = bool(
+                    tell(
+                        body.tray_id,
+                        mapped.get("brand") or "",
+                        mapped.get("material") or "",
+                        mapped.get("subtype") or "",
+                        mapped.get("rgba") or "808080FF",
+                    )
+                )
+        elif mqtt_client:
             # Spoolman's material is free text, so it arrives as whatever the
             # user typed there -- "PLA+", "PolyTerra PLA". The sub-brand keeps
             # that wording; the slot's type has to be one the printer and the
@@ -2361,6 +2375,7 @@ async def assign_spoolman_slot(
                 body.spoolman_spool_id,
                 body.printer_id,
             )
+            printer_told = True
     except Exception:
         logger.exception(
             "Failed to auto-configure AMS slot for Spoolman spool %d (printer=%d, ams=%d, tray=%d)",
@@ -2373,6 +2388,7 @@ async def assign_spoolman_slot(
     response = dict(mapped)
     response["extruder_index"] = extruder_index
     response["slot_location_id"] = slot_location_id
+    response["printer_told"] = printer_told
     return response
 
 
