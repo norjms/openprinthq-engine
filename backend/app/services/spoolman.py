@@ -143,6 +143,20 @@ def _tray_preset_extra(tray: AMSTray) -> dict:
     return fields
 
 
+# How readers other than Bambu's own name the maker on a Bambu Lab tag (the Snapmaker U1 says "Bambu").
+_BAMBU_BRANDS = frozenset({"bambu", "bambulab", "bambu lab"})
+_SYNC_COMMENT = "Created by Bambuddy"  # on every spool the sync adds
+_NO_BRANDS = frozenset({"", "generic", "none", "unknown"})
+
+
+def _tag_brand(brand: str | None) -> str:
+    """The maker a tag names, as the inventory writes it, or "" when it names none."""
+    text = (brand or "").strip()
+    if text.lower() in _BAMBU_BRANDS:
+        return "Bambu Lab"
+    return "" if text.lower() in _NO_BRANDS else text
+
+
 def _filament_subtype_part(name: str, material: str) -> str:
     """Return the subtype portion of a filament name, lowercased.
 
@@ -856,6 +870,51 @@ class SpoolmanClient:
             self._extra_locks[spool_id] = lock
         return lock
 
+    async def _name_generic_spool(self, spool: dict, tray: AMSTray, is_bambu: bool, db: AsyncSession) -> None:
+        """Give a spool the sync added without knowing its maker the filament its tag now names (OpenPrintHQ).
+
+        A tag the printer could not decode still has its UID, so the spool was
+        added as bare "PLA" from Generic or from no one. When the same tag is
+        read in full, there or in another printer, the entry moves to the right
+        filament and keeps its grams, history and tags. Only entries nobody
+        named are touched: added by the sync, no maker, no product line.
+        Best effort: the sync goes on without it.
+        """
+        if not is_bambu and not _tag_brand(tray.brand):
+            return
+        filament = spool.get("filament") or {}
+        vendor = ((filament.get("vendor") or {}).get("name") or "").strip().lower()
+        material = (filament.get("material") or "").strip()
+        named = (filament.get("name") or "").strip().lower()
+        if spool.get("comment") != _SYNC_COMMENT or vendor not in _NO_BRANDS or named not in ("", material.lower()):
+            return
+        try:
+            extra: dict = {}
+            if is_bambu or tray.brand == "Bambu Lab":
+                color = await resolve_bambu_color(db, tray.tray_color, (tray.tray_sub_brands or "").strip())
+                found = await self._find_or_create_filament(tray, color)
+                filament_id = found["id"] if found else None
+                if color is not None:
+                    extra["bambu_color_name"] = json.dumps(color.name)
+            else:
+                filament_id = await self.find_or_create_filament(
+                    material=tray.tray_type,
+                    subtype=tray.subtype,
+                    brand=tray.brand,
+                    color_hex=tray.tray_color,
+                    label_weight=tray.tray_weight,
+                    diameter=tray.diameter,
+                )
+            if not filament_id or filament_id == filament.get("id"):
+                return
+            updated = await self.update_spool_full(spool_id=spool["id"], filament_id=filament_id)
+            if extra:
+                updated = await self.merge_spool_extra(spool["id"], extra)
+            spool.update({k: updated[k] for k in ("filament", "extra") if k in updated})
+            logger.info("Spool %s was %s; its tag says %s", spool["id"], named or "unnamed", tray.tray_sub_brands)
+        except (SpoolmanNotFoundError, SpoolmanUnavailableError, SpoolmanClientError) as e:
+            logger.warning("Could not name Spoolman spool %s from its tag: %s", spool["id"], e)
+
     async def _fill_missing_tray_preset(self, spool: dict, tray: AMSTray) -> None:
         """Give a tag-matched Bambu spool the tray's preset when it has none (#3433).
 
@@ -1400,7 +1459,8 @@ class SpoolmanClient:
             tray_info_idx=tray_info_idx.strip(),
             tray_weight=tray_weight,
             diameter=tray_diameter(tray_data),
-            brand=str(tray_data.get("tray_vendor") or "").strip(),
+            brand=_tag_brand(str(tray_data.get("tray_vendor") or ""))
+            or str(tray_data.get("tray_vendor") or "").strip(),
             subtype=str(tray_data.get("tray_subtype") or "").strip(),
         )
 
@@ -1501,6 +1561,7 @@ class SpoolmanClient:
                 # Native tags collect what the AMS reads: the tray UUID, and the chip
                 # UID of whichever side faces the reader, so both sides end up linked.
                 await self.add_native_tags(existing, [tray.tray_uuid, chip_uid], tag_format)
+                await self._name_generic_spool(existing, tray, is_bambu, db)
                 if is_bambu:
                     await self._fill_missing_tray_preset(existing, tray)
                 return await self.update_spool(
@@ -1522,7 +1583,7 @@ class SpoolmanClient:
 
             logger.info("Creating new spool in Spoolman for %s (tag: %s...)", tray.tray_sub_brands, spool_tag[:16])
             catalog_color = None
-            if self.is_bambu_lab_spool(tray.tray_uuid, tray.tag_uid, tray.tray_info_idx):
+            if is_bambu or tray.brand == "Bambu Lab":
                 catalog_color = await resolve_bambu_color(db, tray.tray_color, (tray.tray_sub_brands or "").strip())
                 filament = await self._find_or_create_filament(tray, catalog_color)
                 filament_id = filament["id"] if filament else None
@@ -1564,7 +1625,7 @@ class SpoolmanClient:
             created = await self.create_spool(
                 filament_id=filament_id,
                 remaining_weight=remaining,
-                comment="Created by Bambuddy",
+                comment=_SYNC_COMMENT,
                 extra=extra,
                 # The roll's own net weight: the filament may be another size's
                 # (a 250 g refill of a 1000 g line), and Spoolman copies its

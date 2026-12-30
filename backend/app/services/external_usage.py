@@ -17,8 +17,10 @@ other slot, that one is used instead, so a binding made from a UI that picked a
 different slot number still works.
 
 A printer with a spool per toolhead (the Snapmaker U1, OpenPrintHQ) has one
-binding per toolhead on ``ams_id=255``. Its job is charged to the one toolhead
-it used; a job that used several, or none we know of, is not charged, since
+binding per toolhead on ``ams_id=255``. A job from the hub's queue is charged to
+every toolhead it used, by what the sliced file says each takes
+(``job_filament``). For a job started elsewhere there is no file: it is charged
+to the one toolhead it used, and not at all when it used several, since
 Moonraker reports one length for the whole job and splitting it would be a
 guess.
 
@@ -92,6 +94,15 @@ def _pick(rows: list, ams_attr: str = "ams_id", tray_attr: str = "tray_id", tool
     return rows[0] if len(rows) == 1 else None
 
 
+def _pick_each(rows: list, lengths: dict[int, float], tray_attr: str = "tray_id") -> list[tuple]:
+    """``(binding or None, millimeters)`` for each toolhead of a job whose split is known."""
+    feeds = {getattr(r, tray_attr): r for r in rows if r.ams_id == EXTERNAL_AMS_ID}
+    if len(lengths) == 1 and len(rows) == 1:
+        # One spool and one filament: whichever tool the file calls it.
+        return [(rows[0], next(iter(lengths.values())))]
+    return [(feeds.get(head), mm) for head, mm in sorted(lengths.items())]
+
+
 async def _spoolman_enabled(db: AsyncSession) -> tuple[bool, str]:
     rows = (
         (await db.execute(select(Settings).where(Settings.key.in_(("spoolman_enabled", "spoolman_url")))))
@@ -110,13 +121,20 @@ async def record_external_print_usage(
     print_name: str | None,
     status: str,
     toolheads_used: list[int] | None = None,
+    toolhead_lengths: dict[int, float] | None = None,
 ) -> dict | None:
-    """Charge an external printer's job to its assigned spool.
+    """Charge an external printer's job to its assigned spool, or to each toolhead's.
+
+    ``toolhead_lengths`` is what each toolhead used (``job_filament``), when that is known.
 
     Returns ``{"spool_id", "grams", "mode"}`` when a spool was charged, else None.
+    For a job on several toolheads ``grams`` is the whole job's and ``charges``
+    lists each spool's part.
     Never raises: accounting must not break print-complete handling.
     """
     try:
+        if toolhead_lengths:
+            return await _charge_each(db, printer_id, toolhead_lengths, print_name, status)
         if not isinstance(filament_used_mm, (int, float)) or filament_used_mm <= 0:
             return None
         enabled, url = await _spoolman_enabled(db)
@@ -126,6 +144,42 @@ async def record_external_print_usage(
     except Exception as exc:  # noqa: BLE001
         logger.warning("External usage accounting failed for printer %s: %s", printer_id, exc)
         return None
+
+
+async def _charge_each(
+    db: AsyncSession, printer_id: int, lengths: dict[int, float], print_name: str | None, status: str
+) -> dict | None:
+    """Charge each toolhead's spool. One that fails or has no spool doesn't stop the others."""
+    enabled, url = await _spoolman_enabled(db)
+    model = SpoolmanSlotAssignment if enabled else SpoolAssignment
+    rows = list((await db.execute(select(model).where(model.printer_id == printer_id))).scalars().all())
+    charges: list[dict] = []
+    loose = 0.0
+    for row, mm in _pick_each(rows, lengths):
+        charge = None
+        if row is not None:
+            try:
+                if enabled:
+                    charge = await _charge_spoolman_spool(row.spoolman_spool_id, printer_id, mm, url)
+                else:
+                    charge = await _charge_internal_spool(db, row.spool_id, printer_id, mm, print_name, status)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not charge toolhead %s of printer %s: %s", row.tray_id, printer_id, exc)
+        if charge is not None:
+            charges.append(charge)
+        else:
+            loose += length_to_grams(mm, density_for(None))
+            logger.info("[USAGE] external printer %s: %.1f mm of a job went to no spool", printer_id, mm)
+    if not charges:
+        return None
+    if len(charges) == 1 and not loose:
+        return charges[0]
+    return {
+        "spool_id": charges[0]["spool_id"],
+        "grams": round(sum(c["grams"] for c in charges) + loose, 2),
+        "mode": charges[0]["mode"],
+        "charges": charges,
+    }
 
 
 async def _charge_internal(
@@ -142,7 +196,13 @@ async def _charge_internal(
     chosen = _pick(rows, toolheads_used=toolheads_used)
     if chosen is None:
         return None
-    spool = await db.get(Spool, chosen.spool_id)
+    return await _charge_internal_spool(db, chosen.spool_id, printer_id, length_mm, print_name, status)
+
+
+async def _charge_internal_spool(
+    db: AsyncSession, spool_id: int, printer_id: int, length_mm: float, print_name: str | None, status: str
+) -> dict | None:
+    spool = await db.get(Spool, spool_id)
     if spool is None:
         return None
 
@@ -184,26 +244,29 @@ async def _charge_spoolman(
     chosen = _pick(rows, toolheads_used=toolheads_used)
     if chosen is None:
         return None
+    return await _charge_spoolman_spool(chosen.spoolman_spool_id, printer_id, length_mm, url)
 
+
+async def _charge_spoolman_spool(spool_id: int, printer_id: int, length_mm: float, url: str) -> dict:
     from backend.app.services.spoolman import get_spoolman_client, init_spoolman_client
 
     client = await get_spoolman_client()
     if client is None or client.base_url != url.rstrip("/"):
         client = await init_spoolman_client(url)
 
-    spool = await client.get_spool(chosen.spoolman_spool_id)
+    spool = await client.get_spool(spool_id)
     filament = spool.get("filament") or {}
     density = filament.get("density") or density_for(filament.get("material"))
     diameter = filament.get("diameter") or DEFAULT_DIAMETER_MM
     grams = round(length_to_grams(length_mm, float(density), float(diameter)), 2)
     # Charged by weight rather than Spoolman's use_length so both inventory
     # modes go through one conversion, and the grams are known for the log.
-    await client.use_spool(chosen.spoolman_spool_id, grams)
+    await client.use_spool(spool_id, grams)
     logger.info(
         "[USAGE] external printer %s: %.1f mm -> %.2f g charged to Spoolman spool %s",
         printer_id,
         length_mm,
         grams,
-        chosen.spoolman_spool_id,
+        spool_id,
     )
-    return {"spool_id": chosen.spoolman_spool_id, "grams": grams, "mode": "spoolman"}
+    return {"spool_id": spool_id, "grams": grams, "mode": "spoolman"}

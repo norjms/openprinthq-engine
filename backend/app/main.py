@@ -9741,18 +9741,26 @@ async def _klipper_archive_ending(db, printer_id: int, data: dict):
     return archive
 
 
-async def _close_klipper_queue_item(db, printer_id: int, data: dict, archive_id: int | None, status: str) -> None:
-    """Close the queue job a Klipper print's end belongs to (it stayed ``printing``)."""
+async def _klipper_queue_item_ending(db, printer_id: int, data: dict, archive_id: int | None = None):
+    """The queue job a Klipper print's end belongs to, or None."""
     from backend.app.models.print_queue import PrintQueueItem
 
     query = select(PrintQueueItem).where(PrintQueueItem.printer_id == printer_id, PrintQueueItem.status == "printing")
     if data.get("_reconciled"):
         # A reconciled end closes only the job of the archive it names.
         if archive_id is None:
-            return
+            return None
         query = query.where(PrintQueueItem.archive_id == archive_id)
     item = (await db.scalars(query.order_by(PrintQueueItem.id.desc()).limit(1))).first()
     if item is None or not await _completion_belongs_to_queue_item(db, item, data):
+        return None
+    return item
+
+
+async def _close_klipper_queue_item(db, printer_id: int, data: dict, archive_id: int | None, status: str) -> None:
+    """Close the queue job a Klipper print's end belongs to (it stayed ``printing``)."""
+    item = await _klipper_queue_item_ending(db, printer_id, data, archive_id)
+    if item is None:
         return
     item.status = "cancelled" if status == "aborted" else status
     item.completed_at = datetime.now(timezone.utc)
@@ -9897,7 +9905,12 @@ async def _close_out_print(printer_id: int, data: dict):
                 _user = _print_user_info or {}
                 # Charge the job to the printer's assigned spool (either inventory
                 # mode). The Bambu tracker below never runs for these printers.
-                if data.get("filament_used_grams") is None and data.get("filament_used_mm"):
+                from backend.app.services.job_filament import queued_job_lengths
+
+                _head_mm = await queued_job_lengths(
+                    _klip_session, await _klipper_queue_item_ending(_klip_session, printer_id, data), data
+                )
+                if data.get("filament_used_grams") is None and (data.get("filament_used_mm") or _head_mm):
                     from backend.app.services.external_usage import record_external_print_usage
 
                     async with async_session() as _usage_session:
@@ -9908,12 +9921,17 @@ async def _close_out_print(printer_id: int, data: dict):
                             print_name=(data.get("filename") or data.get("subtask_name")),
                             status=_log_status,
                             toolheads_used=data.get("toolheads_used"),
+                            toolhead_lengths=_head_mm,
                         )
                     if _usage:
                         data = {**data, "filament_used_grams": _usage["grams"]}
                         try:
                             await ws_manager.broadcast(
-                                {"type": "spool_usage_logged", "printer_id": printer_id, "usage": [_usage]}
+                                {
+                                    "type": "spool_usage_logged",
+                                    "printer_id": printer_id,
+                                    "usage": _usage.get("charges") or [_usage],
+                                }
                             )
                         except Exception:  # noqa: BLE001
                             pass
@@ -9925,7 +9943,8 @@ async def _close_out_print(printer_id: int, data: dict):
                             **data,
                             "filament_used_grams": round(
                                 length_to_grams(
-                                    float(data["filament_used_mm"]), density_for(data.get("filament_type"))
+                                    float(data.get("filament_used_mm") or sum((_head_mm or {}).values())),
+                                    density_for(data.get("filament_type")),
                                 ),
                                 2,
                             ),

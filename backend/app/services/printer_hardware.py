@@ -495,8 +495,16 @@ def unit_modules(state: Any) -> dict[int, str]:
     return out
 
 
-def slot_label(ams_id: int, tray_id: int, nozzle_count: int = 1) -> str:
+def toolhead_count(state: Any) -> int:
+    """How many toolheads with a spool each the printer reports (Snapmaker U1), or 0."""
+    trays = (getattr(state, "raw_data", None) or {}).get("toolhead_filament") if state is not None else None
+    return len(trays) if isinstance(trays, list) else 0
+
+
+def slot_label(ams_id: int, tray_id: int, nozzle_count: int = 1, toolheads: int = 0) -> str:
     if ams_id == EXTERNAL_AMS_ID:
+        if toolheads:
+            return f"Toolhead {tray_id + 1}"
         if nozzle_count >= 2:
             return "External left" if tray_id == 0 else "External right"
         return "External" if tray_id == 0 else f"External {tray_id + 1}"
@@ -641,7 +649,8 @@ async def compute_filament_paths(db: AsyncSession, printer: Printer) -> dict:
         elif row.ams_id != EXTERNAL_AMS_ID:
             for tid in [0] if row.ams_id >= 128 else [0, 1, 2, 3]:
                 _add((row.ams_id, tid))
-    for tid in range(2 if count >= 2 else 1):
+    heads = toolhead_count(state)
+    for tid in range(heads or (2 if count >= 2 else 1)):
         _add((EXTERNAL_AMS_ID, tid))
 
     manual_slot = {(r.ams_id, r.tray_id): r for r in manual if r.tray_id is not None}
@@ -653,7 +662,7 @@ async def compute_filament_paths(db: AsyncSession, printer: Printer) -> dict:
         sp = SlotPath(
             ams_id=ams_id,
             tray_id=tray_id,
-            label=slot_label(ams_id, tray_id, count),
+            label=slot_label(ams_id, tray_id, count, heads),
             ams_type=_ams_type(ams_id),
         )
         row = manual_slot.get((ams_id, tray_id)) or manual_unit.get(ams_id)
@@ -679,6 +688,7 @@ async def compute_filament_paths(db: AsyncSession, printer: Printer) -> dict:
 
     return {
         "nozzle_count": count,
+        "toolhead_count": heads,
         "track_switch": {
             "installed": switch["installed"],
             "source": switch["source"],
