@@ -990,6 +990,10 @@ async def update_spool(
             if brand:
                 vendor_id = await client.find_or_create_vendor(brand)
                 patch_body["vendor_id"] = vendor_id
+            elif data.brand is not None:
+                # The maker was emptied. Null takes it off the filament; left out,
+                # Spoolman keeps the old one and the edit looks unsaved.
+                patch_body["vendor_id"] = None
             async with _translate_spoolman_errors():
                 await client.patch_filament(cur_filament_id, patch_body)
             filament_id = cur_filament_id
@@ -1005,6 +1009,7 @@ async def update_spool(
                     color_hex=color_hex,
                     label_weight=label_weight,
                     color_name=color_name,
+                    no_brand=data.brand is not None and not brand,
                 )
     if not filament_id:
         raise HTTPException(status_code=500, detail="Failed to find or create filament in Spoolman")
@@ -1024,7 +1029,10 @@ async def update_spool(
     # rate on an unchanged size is not written, so a no-op edit cannot move the
     # price by rounding. On a resize the rate is kept, as in internal mode.
     cur_cost_per_kg = spoolman_cost_per_kg(current)
-    cost_per_kg = data.cost_per_kg if data.cost_per_kg is not None else cur_cost_per_kg
+    # An explicit null takes the price off, as in internal mode; a price that
+    # was left out stays.
+    price_cleared = "cost_per_kg" in data.model_fields_set and data.cost_per_kg is None
+    cost_per_kg = None if price_cleared else data.cost_per_kg if data.cost_per_kg is not None else cur_cost_per_kg
     new_price: float | None = None
     if cost_per_kg is not None and (label_weight_changed or cost_per_kg != cur_cost_per_kg):
         price_weight = float(label_weight) if label_weight_changed else spoolman_price_weight(current)
@@ -1066,6 +1074,7 @@ async def update_spool(
                 remaining_weight=(remaining if new_initial_weight is not None or cur_has_size else None),
                 comment=note or "",
                 price=new_price,
+                clear_price=price_cleared and current.get("price") is not None,
                 initial_weight=new_initial_weight,
                 extra=extra,
                 location=storage_location or None,

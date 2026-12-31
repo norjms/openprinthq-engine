@@ -831,6 +831,7 @@ class SpoolmanClient:
         spool_weight: float | None = None,
         clear_spool_weight: bool = False,
         initial_weight: float | None = None,
+        clear_price: bool = False,
     ) -> dict:
         """Update a spool with full field support; like update_spool, leaves last_used alone."""
         data: dict = {}
@@ -845,7 +846,9 @@ class SpoolmanClient:
             data["remaining_weight"] = remaining_weight
         if comment is not None:
             data["comment"] = comment if comment else None
-        if price is not None:
+        if clear_price:
+            data["price"] = None
+        elif price is not None:
             data["price"] = price
         if clear_location:
             data["location"] = None
@@ -969,8 +972,13 @@ class SpoolmanClient:
         label_weight: int,
         color_name: str | None = None,
         diameter: float = 1.75,
+        no_brand: bool = False,
     ) -> int:
-        """Return the filament ID matching material/name/brand/color, creating it if absent."""
+        """Return the filament ID matching material/name/brand/color, creating it if absent.
+
+        Without a brand any maker's filament matches; ``no_brand`` says the spool
+        has none, so only a filament without a maker does (OpenPrintHQ).
+        """
         name = f"{material} {subtype}".strip() if subtype else material
         # One value in both roles. `color_match_key` returns the shape the colour
         # would be stored as, so the key the loop below compares on and the value
@@ -1012,7 +1020,7 @@ class SpoolmanClient:
             f_subtype_part = _filament_subtype_part(f.get("name") or "", material)
             name_match = f_subtype_part == composed_subtype
             color_match = f_color == color
-            vendor_match = (not brand) or f_vendor_name == brand_norm
+            vendor_match = f_vendor_name == brand_norm if brand or no_brand else True
             diameter_match = same_diameter(f.get("diameter"), diameter)
 
             if material_match and name_match and color_match and vendor_match and diameter_match:

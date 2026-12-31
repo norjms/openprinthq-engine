@@ -843,6 +843,7 @@ _expected_print_registered_at: dict[tuple[int, str], float] = {}
 # Cleanup loop interval
 _EXPECTED_PRINT_CLEANUP_INTERVAL: int = 15 * 60  # 15 minutes
 _expected_prints_cleanup_task: asyncio.Task | None = None
+_spoolman_waiting_task: asyncio.Task | None = None
 
 _ACTIVE_PRINT_STATES: set[str] = {"RUNNING", "PRINTING", "PAUSE"}
 
@@ -9905,11 +9906,11 @@ async def _close_out_print(printer_id: int, data: dict):
                 _user = _print_user_info or {}
                 # Charge the job to the printer's assigned spool (either inventory
                 # mode). The Bambu tracker below never runs for these printers.
-                from backend.app.services.job_filament import queued_job_lengths
+                from backend.app.services.job_filament import outside_job_lengths, queued_job_lengths
 
                 _head_mm = await queued_job_lengths(
                     _klip_session, await _klipper_queue_item_ending(_klip_session, printer_id, data), data
-                )
+                ) or await outside_job_lengths(_klip_printer, data)
                 if data.get("filament_used_grams") is None and (data.get("filament_used_mm") or _head_mm):
                     from backend.app.services.external_usage import record_external_print_usage
 
@@ -12636,6 +12637,22 @@ async def _expected_prints_cleanup_loop() -> None:
         await asyncio.sleep(_EXPECTED_PRINT_CLEANUP_INTERVAL)
 
 
+def start_spoolman_waiting() -> None:
+    """Write the usage of prints that ended while Spoolman did not answer (OpenPrintHQ)."""
+    global _spoolman_waiting_task
+    if _spoolman_waiting_task is None:
+        from backend.app.services.spoolman_waiting import waiting_loop
+
+        _spoolman_waiting_task = asyncio.create_task(waiting_loop())
+
+
+def stop_spoolman_waiting() -> None:
+    global _spoolman_waiting_task
+    if _spoolman_waiting_task:
+        _spoolman_waiting_task.cancel()
+        _spoolman_waiting_task = None
+
+
 def start_expected_prints_cleanup() -> None:
     global _expected_prints_cleanup_task
     if _expected_prints_cleanup_task is None:
@@ -13295,6 +13312,7 @@ async def lifespan(app: FastAPI):
     # Start expected-print TTL eviction (prevents memory leak when prints are
     # registered but on_print_start never fires)
     start_expected_prints_cleanup()
+    start_spoolman_waiting()
 
     # L-2: Start periodic auth cleanup (stale TOTP + expired revoked JTIs)
     start_auth_cleanup()
@@ -13390,6 +13408,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logging.warning("Failed to shut down camera broadcasters: %s", e)
     stop_expected_prints_cleanup()
+    stop_spoolman_waiting()
     stop_auth_cleanup()
     if _plate_estimates_task is not None and not _plate_estimates_task.done():
         _plate_estimates_task.cancel()
