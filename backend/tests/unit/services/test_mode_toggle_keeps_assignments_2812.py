@@ -205,7 +205,9 @@ class TestCompletionNotifiesTheLostDebit:
             await notify_missing_spool_assignments_on_print_complete(1, [2], db, logger)
 
         mock_ws.assert_awaited_once()
-        assert mock_ws.await_args.kwargs["missing_slots"] == [{"slot": "A3", "profile": "Unknown", "color": "Unknown"}]
+        assert mock_ws.await_args.kwargs["missing_slots"] == [
+            {"slot": "A3", "profile": "Unknown", "color": "Unknown", "key": "0:2"}
+        ]
         mock_notify.assert_awaited_once()
 
     @pytest.mark.asyncio

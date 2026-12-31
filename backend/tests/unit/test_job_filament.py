@@ -13,6 +13,7 @@ import pytest
 
 from backend.app.services.external_usage import length_to_grams, record_external_print_usage
 from backend.app.services.job_filament import (
+    bgcode_metadata_end,
     job_lengths,
     lengths_until,
     outside_job_lengths,
@@ -179,7 +180,7 @@ async def test_a_job_the_hub_did_not_send_is_told_by_the_printer():
     assert await outside_job_lengths(PRINTER, stopped) == {0: 100.0, 1: 50.0}
     counted = {"status": "completed", "planned_filament_mm": [1000.0, 0, 1000.0], "filament_used_mm": 1800.0}
     assert await outside_job_lengths(PRINTER, counted) == {0: 900.0, 2: 900.0}
-    assert await outside_job_lengths(PRINTER, {"status": "completed"}) is None  # PrusaLink
+    assert await outside_job_lengths(PRINTER, {"status": "completed"}) is None
     assert await outside_job_lengths(PRINTER, {**planned, "_reconciled": True}) is None
 
 
@@ -199,3 +200,32 @@ async def test_a_u1_job_from_its_own_screen_is_divided_by_the_files_grams():
         assert await outside_job_lengths(PRINTER, early) is None  # one toolhead: charged as measured
         told.return_value = None
         assert await outside_job_lengths(PRINTER, data) is None
+
+
+@pytest.mark.parametrize("compress", [False, True])
+def test_the_metadata_of_a_binary_file_ends_at_its_first_gcode(tmp_path, compress):
+    data = _bgcode(tmp_path / "p.bgcode", compress).read_bytes()
+    first = data.index(b"filament used [mm]=9") - 10
+    assert not bgcode_metadata_end(data[:first])
+    assert bgcode_metadata_end(data)
+    assert not bgcode_metadata_end(b"; plain G-code")
+
+
+async def test_a_prusas_own_print_is_read_from_the_file_on_the_printer(monkeypatch):
+    """PrusaLink names the file and says nothing of its filament (an MK4S reprint from its own screen)."""
+
+    class Prusa:
+        asked: list[str] = []
+
+        async def planned_lengths_of(self, ref):
+            self.asked.append(ref)
+            return {0: 4000.0}
+
+    monkeypatch.setattr("backend.app.services.printer_manager.printer_manager.get_client", lambda _id: Prusa())
+    done = {"status": "completed", "printer_file": "/usb/CLIP~1.BGC"}
+    assert await outside_job_lengths(PRINTER, done) == {0: 4000.0}
+    assert await outside_job_lengths(PRINTER, {**done, "status": "cancelled", "last_progress": 25}) == {0: 1000.0}
+    assert Prusa.asked == ["/usb/CLIP~1.BGC"] * 2
+    # A printer that says it itself is not asked for the file.
+    assert await outside_job_lengths(PRINTER, {**done, "planned_filament_mm": {0: 1.0}}) == {0: 1.0}
+    assert len(Prusa.asked) == 2
