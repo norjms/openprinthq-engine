@@ -2880,10 +2880,10 @@ async def update_queue_item(
             update_data["archive_id"] = None
             update_data.setdefault("ams_mapping", None)
             update_data.setdefault("plate_id", None)
-    elif update_data.get("printer_id") and update_data["printer_id"] != item.printer_id and not item.variants:
+    elif (moved_to := update_data.get("printer_id")) and moved_to != item.printer_id and not item.variants:
         await refuse_other_machines_file(
             db,
-            update_data["printer_id"],
+            moved_to,
             await db.get(PrintArchive, item.archive_id) if item.archive_id else None,
             await db.get(LibraryFile, item.library_file_id) if item.library_file_id else None,
         )
@@ -3381,7 +3381,7 @@ async def stop_queue_item(
             logger.warning("stop_print returned False for printer %s - printer may not be connected", printer_id)
     except Exception as e:
         logger.error("Error sending stop command for queue item %s: %s", item_id, e)
-    if stop_sent and (why := await printer_refused(printer_id)):
+    if stop_sent and printer_id is not None and (why := await printer_refused(printer_id)):
         # The print goes on, so the job does too.
         stop_was_refused(printer_id)
         name = await db.scalar(select(Printer.name).where(Printer.id == printer_id))
