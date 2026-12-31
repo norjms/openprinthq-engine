@@ -2,6 +2,10 @@
 
 import io
 import re
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    import trimesh
 
 # The first that fits wins. The slicer's own sentence follows on the next line.
 _WORDS = (
@@ -58,10 +62,12 @@ def obj_as_stl(content: bytes) -> bytes:
     import trimesh
 
     try:
-        mesh = trimesh.load(io.BytesIO(content), file_type="obj", force="mesh", skip_materials=True)
+        mesh = cast(
+            "trimesh.Trimesh", trimesh.load(io.BytesIO(content), file_type="obj", force="mesh", skip_materials=True)
+        )
         faces = len(mesh.faces)
     except Exception as exc:  # noqa: BLE001  whatever the reader trips over, the file can't be used
         raise ValueError("This OBJ file can't be read. Export the model as STL or 3MF and upload that.") from exc
     if not faces:
         raise ValueError("This OBJ file holds no surfaces to slice. Export the model as STL or 3MF and upload that.")
-    return mesh.export(file_type="stl")
+    return cast(bytes, mesh.export(file_type="stl"))
