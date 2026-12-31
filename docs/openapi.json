@@ -1578,7 +1578,7 @@
       "type": "boolean"
      },
      "announcements_enabled": {
-      "default": true,
+      "default": false,
       "description": "Fetch announcements from the Bambuddy maintainers (a signed file on GitHub)",
       "title": "Announcements Enabled",
       "type": "boolean"
