@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 import paho.mqtt.client as mqtt
 
 from backend.app.services import bambu_signed_control
-from backend.app.services.client_answers import ANSWER_SECONDS, Answers, settle
+from backend.app.services.client_answers import ANSWER_SECONDS, Answer, Answers, settle
 from backend.app.services.hms_actions import HMSAction, get_actions_for_error_code
 from backend.app.services.hms_errors import alert_level_from_print_error, describe_fault
 from backend.app.utils.ams_drying import ACTIVE_DRY_STATUSES, DRY_COUNTDOWN_STALL_SECONDS
@@ -1830,7 +1830,7 @@ class BambuMQTTClient(Answers):
         # Mode off); see _send_control.
         self.last_signed_result: bambu_signed_control.SignedResult | None = None
         # Commands whose answer somebody may wait for, by command and sequence_id.
-        self._answers: dict[tuple[str, str], Future] = {}
+        self._answers: dict[tuple[str, str], Answer] = {}
         self._is_dual_nozzle: bool = False  # Set when device.extruder.info has >= 2 entries
         self._message_log: deque[MQTTLogEntry] = deque(maxlen=100)
         self._logging_enabled: bool = False
@@ -8338,7 +8338,7 @@ class BambuMQTTClient(Answers):
             if self.on_state_change:
                 self.on_state_change(self.state)
 
-    def _expect(self, body: dict, patience: float = ANSWER_SECONDS) -> Future | None:
+    def _expect(self, body: dict, patience: float = ANSWER_SECONDS) -> Answer | None:
         """Wait for the printer's answer to this command: it names the command and its sequence_id."""
         name = str(body.get("command"))
         if name.startswith("extrusion_cali"):

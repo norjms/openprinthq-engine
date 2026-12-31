@@ -18,8 +18,20 @@ from fastapi import HTTPException
 #: How long a route waits for a printer's answer. One that says nothing by then has taken it, as far as anybody knows.
 ANSWER_SECONDS = 2.5
 
+
+class Answer(Future):
+    """What a printer will say to one command: None for a yes, else the reason for its no."""
+
+    def __init__(self, patience: float = ANSWER_SECONDS, wanted: bool = False) -> None:
+        super().__init__()
+        #: How long a route waits for it. 0 for one that takes far longer than anybody waits.
+        self.patience = patience
+        #: Somebody pressed a button, not the engine by itself.
+        self.wanted = wanted
+
+
 # The answers asked for while a marked route runs.
-_waiting: ContextVar[list[Future] | None] = ContextVar("printer_answers", default=None)
+_waiting: ContextVar[list[Answer] | None] = ContextVar("printer_answers", default=None)
 
 
 def settle(answer: Future | None, said: str | None) -> None:
@@ -56,14 +68,14 @@ def tells_a_refusal(route):
 
     @functools.wraps(route)
     async def told(*args, **kwargs):
-        answers: list[Future] = []
+        answers: list[Answer] = []
         mark = _waiting.set(answers)
         try:
             done = await route(*args, **kwargs)
         finally:
             _waiting.reset(mark)
-        answers = [a for a in answers if getattr(a, "patience", ANSWER_SECONDS) > 0]
-        end = time.monotonic() + max([getattr(a, "patience", ANSWER_SECONDS) for a in answers], default=0)
+        answers = [a for a in answers if a.patience > 0]
+        end = time.monotonic() + max([a.patience for a in answers], default=0)
         for answer in answers:
             if why := await heard(answer, max(0.05, end - time.monotonic())):
                 raise HTTPException(409, f"The printer did not do it: {why}")
@@ -75,18 +87,16 @@ def tells_a_refusal(route):
 class Answers:
     """For a client that hears what the printer says to a command."""
 
-    _control_answer: Future | None = None
+    _control_answer: Answer | None = None
 
-    def _asked(self, patience: float = ANSWER_SECONDS) -> Future:
-        self._control_answer = answer = Future()
-        answer.patience = patience
+    def _asked(self, patience: float = ANSWER_SECONDS) -> Answer:
         waiting = _waiting.get()
-        answer.wanted = waiting is not None  # somebody pressed a button, not the engine by itself
+        self._control_answer = answer = Answer(patience, wanted=waiting is not None)
         if waiting is not None:
             waiting.append(answer)
         return answer
 
     async def control_refused(self, timeout: float = 5.0) -> str | None:
-        if getattr(self._control_answer, "patience", None) == 0:
-            return None  # its answer takes far longer than anybody waits for
+        if self._control_answer is not None and self._control_answer.patience == 0:
+            return None
         return await heard(self._control_answer, timeout)
