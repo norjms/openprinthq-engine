@@ -15,6 +15,7 @@ import logging
 from collections.abc import Callable
 
 from backend.app.services.bambu_mqtt import PrinterState
+from backend.app.services.client_answers import Answers, settle
 from backend.app.services.flashforge.status_map import (
     apply_about,
     apply_machine_status,
@@ -31,7 +32,7 @@ _ACTIVE_STATES = frozenset({"RUNNING", "PAUSE"})
 _COMPLETE_THRESHOLD = 99.0
 
 
-class FlashForgeClient:
+class FlashForgeClient(Answers):
     def __init__(
         self,
         ip_address: str,
@@ -230,12 +231,17 @@ class FlashForgeClient:
     def _command(self, cmd: str) -> bool:
         if not self._loop:
             return False
+        answer = self._asked()
 
         async def _do() -> None:
             try:
-                await self._send_command(cmd)
+                said = await self._send_command(cmd)
+                # "CMD M25 Received." and "ok", with what went wrong between them.
+                no = [line for line in said.split("\n") if "error" in line.lower() or "fail" in line.lower()]
+                settle(answer, no[0][:300] if no else None)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] FlashForge command %r failed: %s", self.serial_number, cmd, exc)
+                settle(answer, "it did not answer")
 
         try:
             asyncio.run_coroutine_threadsafe(_do(), self._loop)

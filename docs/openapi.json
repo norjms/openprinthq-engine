@@ -29071,6 +29071,18 @@
       ],
       "title": "Last Hotend Addr"
      },
+     "late_refusal": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Late Refusal"
+     },
      "layer_num": {
       "anyOf": [
        {

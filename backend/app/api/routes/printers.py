@@ -83,6 +83,7 @@ from backend.app.services.bambu_ftp import (
     get_storage_info_async,
     list_files_result_async,
 )
+from backend.app.services.client_answers import tells_a_refusal
 from backend.app.services.hms_actions import HMSAction
 from backend.app.services.pause_eta import next_pause
 from backend.app.services.print_storage import ftp_probe_paths, print_file_reachable_over_ftp
@@ -1404,6 +1405,7 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         firmware_version=state.firmware_version,
         developer_mode=state.developer_mode if state else None,
         signed_control=control_is_signed(printer_id, state),
+        late_refusal=state.late_refusal if state else None,
         klipper_controls=(
             state.raw_data.get("klipper_controls") if isinstance(state.raw_data.get("klipper_controls"), dict) else None
         ),
@@ -2885,6 +2887,7 @@ _DRYING_SCREEN_ONLY_DETAIL = drying_preflight.SCREEN_ONLY_DETAIL
 
 
 @router.post("/{printer_id}/drying/start")
+@tells_a_refusal
 async def start_drying(
     printer_id: int,
     ams_id: int,
@@ -2937,6 +2940,7 @@ async def start_drying(
 
 
 @router.post("/{printer_id}/drying/stop")
+@tells_a_refusal
 async def stop_drying(
     printer_id: int,
     ams_id: int,
@@ -2975,6 +2979,7 @@ async def stop_drying(
 
 
 @router.post("/{printer_id}/print-options")
+@tells_a_refusal
 async def set_print_option(
     printer_id: int,
     module_name: str,
@@ -3043,6 +3048,7 @@ async def set_print_option(
 
 
 @router.post("/{printer_id}/ams-backup")
+@tells_a_refusal
 async def set_ams_backup(
     printer_id: int,
     enabled: bool,
@@ -3113,6 +3119,7 @@ async def get_inventory_remain(
 
 
 @router.post("/{printer_id}/calibration")
+@tells_a_refusal
 async def start_calibration(
     printer_id: int,
     bed_leveling: bool = False,
@@ -4183,6 +4190,7 @@ async def delete_ams_label(
 
 
 @router.post("/{printer_id}/print/stop")
+@tells_a_refusal
 async def stop_print(
     printer_id: int,
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
@@ -4254,6 +4262,7 @@ async def clear_plate(
 
 
 @router.post("/{printer_id}/print/pause")
+@tells_a_refusal
 async def pause_print(
     printer_id: int,
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
@@ -4281,6 +4290,7 @@ async def pause_print(
 
 
 @router.post("/{printer_id}/print/resume")
+@tells_a_refusal
 async def resume_print(
     printer_id: int,
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
@@ -4308,6 +4318,7 @@ async def resume_print(
 
 
 @router.post("/{printer_id}/print-speed")
+@tells_a_refusal
 async def set_print_speed(
     printer_id: int,
     mode: int = Query(..., ge=1, le=4, description="Speed mode (1=silent, 2=standard, 3=sport, 4=ludicrous)"),
@@ -4334,6 +4345,7 @@ async def set_print_speed(
 
 
 @router.post("/{printer_id}/temperature/nozzle")
+@tells_a_refusal
 async def set_nozzle_temperature(
     printer_id: int,
     target: int = Query(..., ge=0, le=320, description="Target nozzle temperature in Celsius; 0 turns heating off"),
@@ -4367,6 +4379,7 @@ async def set_nozzle_temperature(
 
 
 @router.post("/{printer_id}/temperature/bed")
+@tells_a_refusal
 async def set_bed_temperature(
     printer_id: int,
     target: int = Query(..., ge=0, le=140, description="Target bed temperature in Celsius; 0 turns heating off"),
@@ -4391,6 +4404,7 @@ async def set_bed_temperature(
 
 
 @router.post("/{printer_id}/temperature/chamber")
+@tells_a_refusal
 async def set_chamber_temperature(
     printer_id: int,
     target: int = Query(
@@ -4433,6 +4447,7 @@ async def set_chamber_temperature(
 
 
 @router.post("/{printer_id}/fan-speed")
+@tells_a_refusal
 async def set_fan_speed(
     printer_id: int,
     fan: str = Query(
@@ -4504,6 +4519,7 @@ async def set_fan_speed(
 
 
 @router.post("/{printer_id}/select-extruder")
+@tells_a_refusal
 async def select_extruder(
     printer_id: int,
     extruder: int = Query(..., ge=0, le=1, description="Extruder index (0=right, 1=left)"),
@@ -4529,6 +4545,7 @@ async def select_extruder(
 
 
 @router.post("/{printer_id}/airduct-mode")
+@tells_a_refusal
 async def set_airduct_mode(
     printer_id: int,
     mode: str = Query(..., description="Airduct mode: 'cooling' or 'heating'"),
@@ -4557,6 +4574,7 @@ async def set_airduct_mode(
 
 
 @router.post("/{printer_id}/timelapse")
+@tells_a_refusal
 async def set_timelapse(
     printer_id: int,
     enabled: bool = Query(..., description="True to record a timelapse, False to stop"),
@@ -4587,6 +4605,7 @@ async def set_timelapse(
 
 
 @router.post("/{printer_id}/liveview")
+@tells_a_refusal
 async def set_liveview(
     printer_id: int,
     enabled: bool = Query(..., description="True to enable the camera feed, False to disable"),
@@ -4616,6 +4635,7 @@ async def set_liveview(
 
 
 @router.post("/{printer_id}/chamber-light")
+@tells_a_refusal
 async def set_chamber_light(
     printer_id: int,
     on: bool = Query(..., description="True to turn on, False to turn off"),
@@ -4646,6 +4666,7 @@ async def set_chamber_light(
 # (gated via hasattr); calling them on a Bambu printer returns a clean 400.
 # ---------------------------------------------------------------------------
 @router.post("/{printer_id}/klipper/level")
+@tells_a_refusal
 async def klipper_level(
     printer_id: int,
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
@@ -4661,6 +4682,7 @@ async def klipper_level(
 
 
 @router.post("/{printer_id}/klipper/emergency-stop")
+@tells_a_refusal
 async def klipper_emergency_stop(
     printer_id: int,
     _=RequirePermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
@@ -4676,6 +4698,7 @@ async def klipper_emergency_stop(
 
 
 @router.post("/{printer_id}/klipper/set-temp")
+@tells_a_refusal
 async def klipper_set_temp(
     printer_id: int,
     heater: str = Query(..., description="'nozzle' or 'bed'"),
@@ -4744,6 +4767,7 @@ def _is_held(printer_id: int) -> bool:
 
 
 @router.post("/{printer_id}/gcode")
+@tells_a_refusal
 async def send_printer_gcode(
     printer_id: int,
     command: str = Body(..., embed=True, max_length=2000),
@@ -4769,6 +4793,7 @@ async def send_printer_gcode(
 
 
 @router.post("/{printer_id}/bed-jog")
+@tells_a_refusal
 async def bed_jog(
     printer_id: int,
     distance: float = Query(
@@ -4858,6 +4883,7 @@ async def bed_jog(
 
 
 @router.post("/{printer_id}/xy-jog")
+@tells_a_refusal
 async def xy_jog(
     printer_id: int,
     x: float = Query(0, description="Signed relative X movement in mm"),
@@ -4895,6 +4921,7 @@ async def xy_jog(
 
 
 @router.post("/{printer_id}/extruder-jog")
+@tells_a_refusal
 async def extruder_jog(
     printer_id: int,
     distance: float = Query(
@@ -4929,6 +4956,7 @@ async def extruder_jog(
 
 
 @router.post("/{printer_id}/home-axes")
+@tells_a_refusal
 async def home_axes(
     printer_id: int,
     axes: str = Query(
@@ -5080,6 +5108,7 @@ async def _home_after_hotend_pickup(printer_id: int, target: int, hms_before: se
 
 
 @router.post("/{printer_id}/hms/clear")
+@tells_a_refusal
 async def clear_hms_errors(
     printer_id: int,
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
@@ -5257,6 +5286,7 @@ async def get_printable_objects(
 
 
 @router.post("/{printer_id}/print/skip-objects")
+@tells_a_refusal
 async def skip_objects(
     printer_id: int,
     object_ids: list[int],
@@ -5594,6 +5624,7 @@ def _refuse_foreign_ams3h_tray(tray_id: int | None, layout: TrayLayout) -> None:
 
 
 @router.post("/{printer_id}/ams/load")
+@tells_a_refusal
 async def ams_load(
     printer_id: int,
     tray_id: int = Query(
@@ -5669,6 +5700,7 @@ async def ams_load(
 
 
 @router.post("/{printer_id}/ams/unload")
+@tells_a_refusal
 async def ams_unload(
     printer_id: int,
     tray_id: int | None = Query(
@@ -5712,6 +5744,7 @@ async def ams_unload(
 
 
 @router.post("/{printer_id}/hms/execute-action")
+@tells_a_refusal
 async def execute_hms_action(
     printer_id: int,
     body: HmsActionBody,

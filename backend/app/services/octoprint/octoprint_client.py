@@ -19,7 +19,7 @@ from concurrent.futures import Future
 import httpx
 
 from backend.app.services.bambu_mqtt import PrinterState
-from backend.app.services.client_answers import Answers, settle
+from backend.app.services.client_answers import Answers, settle, why_not
 from backend.app.services.octoprint.status_map import apply_octoprint_status
 
 logger = logging.getLogger(__name__)
@@ -32,17 +32,6 @@ _COMPLETE_THRESHOLD = 99.0
 
 # Bambu-style state vocabulary used for transition detection.
 _ACTIVE_STATES = frozenset({"RUNNING", "PAUSE"})
-
-
-def _why_not(status_code: int) -> str | None:
-    """What an answer to pause, resume or stop says, in words. None for a yes."""
-    if status_code < 400:
-        return None
-    if status_code in (401, 403):
-        return "it does not accept the key saved for it"
-    if status_code in (404, 409):
-        return "it can't do that right now"
-    return f"it answered with error {status_code}"
 
 
 class OctoPrintClient(Answers):
@@ -224,7 +213,7 @@ class OctoPrintClient(Answers):
                     if resp.status_code >= 400:
                         logger.warning("[%s] OctoPrint POST %s -> %s", self.serial_number, path, resp.status_code)
                     nothing_to_stop = resp.status_code == 409 and (json or {}).get("command") == "cancel"
-                    settle(answer, None if nothing_to_stop else _why_not(resp.status_code))
+                    settle(answer, None if nothing_to_stop else why_not(resp.status_code))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] OctoPrint POST %s failed: %s", self.serial_number, path, exc)
                 settle(answer, "it did not answer")
@@ -266,20 +255,20 @@ class OctoPrintClient(Answers):
 
     def send_gcode(self, gcode: str) -> bool:
         cmds = [c for c in gcode.split("\n") if c.strip()]
-        return self._post("/api/printer/command", {"commands": cmds})
+        return self._post("/api/printer/command", {"commands": cmds}, self._asked())
 
     def set_chamber_light(self, on: bool) -> bool:
         return False  # not modelled for OctoPrint
 
     # -- convenience controls ----------------------------------------------
     def set_nozzle_temp(self, temp: float) -> bool:
-        return self._post("/api/printer/tool", {"command": "target", "targets": {"tool0": int(temp)}})
+        return self._post("/api/printer/tool", {"command": "target", "targets": {"tool0": int(temp)}}, self._asked())
 
     def set_bed_temp(self, temp: float) -> bool:
-        return self._post("/api/printer/bed", {"command": "target", "target": int(temp)})
+        return self._post("/api/printer/bed", {"command": "target", "target": int(temp)}, self._asked())
 
     def home(self, axes: list[str] | None = None) -> bool:
-        return self._post("/api/printer/printhead", {"command": "home", "axes": axes or ["x", "y", "z"]})
+        return self._post("/api/printer/printhead", {"command": "home", "axes": axes or ["x", "y", "z"]}, self._asked())
 
 
 class PrusaLinkClient(OctoPrintClient):
@@ -363,7 +352,7 @@ class PrusaLinkClient(OctoPrintClient):
                     if r.status_code == 204 or r.status_code >= 400:
                         logger.warning("[%s] PrusaLink: no job to %s (%s)", self.serial_number, action, r.status_code)
                         gone = r.status_code in (204, 404)
-                        settle(answer, None if gone and action == "stop" else _why_not(409 if gone else r.status_code))
+                        settle(answer, None if gone and action == "stop" else why_not(409 if gone else r.status_code))
                         return
                     job_id = (r.json() or {}).get("id")
                     if job_id is None:
@@ -374,7 +363,7 @@ class PrusaLinkClient(OctoPrintClient):
                     resp = await (client.delete(url) if action == "stop" else client.put(f"{url}/{action}"))
                     if resp.status_code >= 400:
                         logger.warning("[%s] PrusaLink %s -> %s", self.serial_number, action, resp.status_code)
-                    settle(answer, _why_not(resp.status_code))
+                    settle(answer, why_not(resp.status_code))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] PrusaLink %s failed: %s", self.serial_number, action, exc)
                 settle(answer, "it did not answer")

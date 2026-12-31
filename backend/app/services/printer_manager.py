@@ -620,6 +620,15 @@ class PrinterManager:
         except Exception as e:
             logger.warning("Failed to send plate-clear notification for printer %d: %s", printer_id, e)
 
+    async def _keep_token(self, printer_id: int, token: str) -> None:
+        """Keep the token somebody allowed on the printer's screen, so that a restart doesn't ask there again."""
+        from backend.app.core.database import async_session
+
+        async with async_session() as db:
+            if printer := await db.get(Printer, printer_id):
+                printer.moonraker_api_key = token
+                await db.commit()
+
     async def _printer_info_from_db(self, printer_id: int) -> PrinterInfo | None:
         """Name and serial for a printer with no registered client."""
         from backend.app.core.database import async_session
@@ -1046,6 +1055,7 @@ class PrinterManager:
                 on_print_running_observed=on_print_running_observed,
                 on_layer_change=on_layer_change,
                 on_bed_temp_update=on_bed_temp_update,
+                on_token=lambda token: self._schedule_async(self._keep_token(printer_id, token)),
             )
             client.connect(loop=self._loop or asyncio.get_event_loop())
         elif transport in (TRANSPORT_ELEGOO, TRANSPORT_ELEGOO_CC2):
@@ -2072,6 +2082,7 @@ def printer_state_to_dict(
         "developer_mode": state.developer_mode,
         # Developer Mode off but commands signed through OBN, so control works.
         "signed_control": control_is_signed(printer_id, state),
+        "late_refusal": state.late_refusal,
         # Filament Track Switch. Both fields have to travel on the WebSocket, not
         # only on the REST status: the frontend shallow-merges each push over its
         # cached status, so a field that is absent here keeps whatever the last

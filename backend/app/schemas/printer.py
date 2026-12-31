@@ -759,6 +759,9 @@ class PrinterStatus(BaseModel):
     # so moves, temperatures and prints still reach the printer. UIs show the
     # Developer Mode warning only when this is False.
     signed_control: bool = False
+    # The last signed command this printer turned down: {"reason", "at" (Unix time)}. Its answer comes after the request
+    # that sent it was answered, so a page shows it when "at" changes.
+    late_refusal: dict | None = None
     # AMS Filament Backup ("auto-switch" to a second spool when one runs out).
     # True = ON, False = OFF, None = unknown / unsupported (A1 family — protocol field
     # not yet identified). UI treats None as "status unavailable", not as a hard disable.
