@@ -17,6 +17,7 @@ from collections.abc import Callable
 import httpx
 
 from backend.app.services.bambu_mqtt import PrinterState
+from backend.app.services.client_answers import Answers, settle, why_not
 from backend.app.services.snapmaker.status_map import apply_snapmaker_status
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,7 @@ _COMPLETE_THRESHOLD = 99.0
 _ACTIVE_STATES = frozenset({"RUNNING", "PAUSE"})
 
 
-class SnapmakerClient:
+class SnapmakerClient(Answers):
     """HTTP polling client for Snapmaker 2.0 / Artisan / J1 printers."""
 
     def __init__(
@@ -41,6 +42,7 @@ class SnapmakerClient:
         on_print_running_observed: Callable | None = None,
         on_layer_change: Callable | None = None,
         on_bed_temp_update: Callable | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> None:
         self.ip_address = ip_address
         self.port = port or 8080
@@ -53,6 +55,10 @@ class SnapmakerClient:
         self._on_print_running_observed = on_print_running_observed
         self._on_layer_change = on_layer_change
         self._on_bed_temp_update = on_bed_temp_update
+        # Told the token once somebody has allowed the hub on the printer's screen, to keep it (OPHQ-342).
+        self._on_token = on_token
+        self._opened: str | None = None
+        self._kept_token = self.token
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
         self._stop = False
@@ -79,12 +85,16 @@ class SnapmakerClient:
         return self.state.connected
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str | None:
-        if self.token:
-            return self.token
-        # First connect triggers the printer's on-screen authorization dialog.
-        r = await client.post(f"{self.base_url}/connect", data={})
+        if self.token and self.token == self._opened:
+            return self.token  # open, or waiting for the answer on its screen: asking again would ask there again
+        # The first time the printer asks on its screen whether the hub may. A token it allowed before opens the
+        # connection again without asking; one that it no longer knows is dropped, and it asks anew.
+        r = await client.post(f"{self.base_url}/connect", data={"token": self.token} if self.token else {})
+        if self.token and r.status_code in (401, 403):
+            self.token = None
+            r = await client.post(f"{self.base_url}/connect", data={})
         r.raise_for_status()
-        self.token = (r.json() or {}).get("token")
+        self.token = self._opened = (r.json() or {}).get("token") or self.token
         return self.token
 
     async def _run_loop(self) -> None:
@@ -104,6 +114,7 @@ class SnapmakerClient:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] Snapmaker poll error: %s", self.serial_number, exc)
                 if self.state.connected:
+                    self._opened = None  # it may have been switched off: its token is shown again
                     self.state.connected = False
                     self.state.state = "unknown"
                     self._emit_state_change()
@@ -119,6 +130,12 @@ class SnapmakerClient:
             self.token = None
             r.raise_for_status()
         r.raise_for_status()
+        if r.status_code == 204:
+            raise httpx.HTTPError("waits for somebody to allow the hub on the printer's screen")
+        if self.token and self.token != self._kept_token:
+            self._kept_token = self.token
+            if self._on_token:
+                self._on_token(self.token)
         mapped = apply_snapmaker_status(self.state, r.json() or {})
         self._detect_transitions(mapped)
         self._signal_bed()
@@ -159,6 +176,7 @@ class SnapmakerClient:
     def _post(self, path: str, data: dict | None = None) -> bool:
         if not self._loop:
             return False
+        answer = self._asked()
 
         async def _do() -> None:
             try:
@@ -167,8 +185,10 @@ class SnapmakerClient:
                     resp = await client.post(f"{self.base_url}{path}", params=params, data=data or {})
                     if resp.status_code >= 400:
                         logger.warning("[%s] Snapmaker POST %s -> %s", self.serial_number, path, resp.status_code)
+                    settle(answer, why_not(resp.status_code))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] Snapmaker POST %s failed: %s", self.serial_number, path, exc)
+                settle(answer, "it did not answer")
 
         try:
             asyncio.run_coroutine_threadsafe(_do(), self._loop)

@@ -171,6 +171,7 @@ class MoonrakerClient(Answers):
         # Calls whose answer somebody waits for, by id, and the last start's.
         self._answers: dict[int, Future] = {}
         self._start_answer: Future | None = None
+        self._ready_task: asyncio.Task | None = None
 
         # Moonraker object name for the chamber temperature. The profile gives a
         # default, but the real name varies by Klipper config (temperature_sensor
@@ -250,9 +251,7 @@ class MoonrakerClient(Answers):
                         )
                     attempt = 0
                     logger.info("[%s] Moonraker connected at %s", self.serial_number, self._ws_url)
-                    await self._resolve_chamber_object()
-                    await self._subscribe(ws)
-                    await self._query_printer_info(ws)
+                    await self._get_ready(ws)
                     self.state.connected = True
                     self._disconnected_at = 0.0
                     self._emit_state_change()
@@ -308,6 +307,23 @@ class MoonrakerClient(Answers):
             except asyncio.CancelledError:
                 break
 
+    async def _get_ready(self, ws) -> None:
+        """Read what this printer has and ask for its status, on connecting and whenever Klipper is up again."""
+        await self._resolve_chamber_object()
+        await self._subscribe(ws)
+        await self._query_printer_info(ws)
+
+    async def _ready_again(self) -> None:
+        # Klipper started again (RESTART, FIRMWARE_RESTART, a new config). Moonraker keeps the connection but forgets
+        # what was subscribed, so the page stood still at the last temperatures until the engine restarted (OPHQ-341).
+        ws = self._ws
+        if ws is None:
+            return
+        try:
+            await self._get_ready(ws)
+        except Exception as exc:  # noqa: BLE001 - a broken connection is the run loop's to mend
+            logger.warning("[%s] Klipper is up again but can't be asked: %s", self.serial_number, exc)
+
     async def _maybe_oneshot_token(self) -> str | None:
         """Fetch a websocket oneshot token when an API key is configured.
 
@@ -335,6 +351,8 @@ class MoonrakerClient(Answers):
         if self.controls is not None:
             for name in self.controls.extruders[1:]:
                 objects[name] = ["temperature", "target"]
+            if len(self.controls.extruders) > 1:
+                objects["toolhead"] = [*objects["toolhead"], "extruder"]  # the tool that is active
             light = self.controls.light
             if light is not None and light.state_object:
                 objects[light.state_object] = None
@@ -476,6 +494,9 @@ class MoonrakerClient(Answers):
             self._klippy = {}
             self.state.raw_data["klippy_alarm"] = "shutdown" if method.endswith("shutdown") else "disconnected"
             self._emit_state_change()
+        elif method == "notify_klippy_ready":
+            if self._loop:
+                self._ready_task = self._loop.create_task(self._ready_again())
         elif method == "notify_gcode_response":
             line = str((msg.get("params") or [""])[0]).strip()
             if line.startswith("!!"):
@@ -516,6 +537,9 @@ class MoonrakerClient(Answers):
             self._chamber_object,
             extruders=self.controls.extruders if self.controls else None,
         )
+        head = objects.get("toolhead")
+        if self.controls and isinstance(head, dict) and head.get("extruder") in self.controls.extruders:
+            self.state.active_extruder = self.controls.extruders.index(head["extruder"])
         light = self.controls.light if self.controls else None
         if light is not None and light.state_object and light.state_object in objects:
             lit = light_is_on(objects.get(light.state_object))
@@ -697,7 +721,7 @@ class MoonrakerClient(Answers):
         return self._send_rpc("printer.print.resume", answer=self._asked())
 
     def send_gcode(self, gcode: str) -> bool:
-        return self._send_rpc("printer.gcode.script", {"script": gcode})
+        return self._send_rpc("printer.gcode.script", {"script": gcode}, self._asked())
 
     def set_chamber_light(self, on: bool) -> bool:
         """Switch the light discovered (or picked in settings) for this printer.
@@ -748,7 +772,7 @@ class MoonrakerClient(Answers):
         return "extruder" if nozzle == 0 else None
 
     def emergency_stop(self) -> bool:
-        return self._send_rpc("printer.emergency_stop")
+        return self._send_rpc("printer.emergency_stop", answer=self._asked())
 
     def set_nozzle_temp(self, temp: float, nozzle: int = 0) -> bool:
         # By heater name, not M104: M104 heats the ACTIVE tool, which on a

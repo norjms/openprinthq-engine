@@ -11,18 +11,21 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import ssl
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
 
 from backend.app.services import bambu_signed_control
+from backend.app.services.client_answers import ANSWER_SECONDS, Answers, settle
 from backend.app.services.hms_actions import HMSAction, get_actions_for_error_code
 from backend.app.services.hms_errors import alert_level_from_print_error, describe_fault
 from backend.app.utils.ams_drying import ACTIVE_DRY_STATUSES, DRY_COUNTDOWN_STALL_SECONDS
@@ -1584,7 +1587,30 @@ _END_OF_PRINT_PROBE_MAX_FRAMES = 400
 _END_OF_PRINT_PROBE_CLOSING_STATES = frozenset({"FINISH", "FAILED", "IDLE", "PREPARE"})
 
 
-class BambuMQTTClient:
+# What a Bambu printer without Developer Mode says to a command that isn't signed.
+_VERIFY_FAILED = 84033543
+# A signed command goes out over a session of its own, which takes seconds.
+SIGNED_ANSWER_SECONDS = 6.0
+_NOT_SIGNED = (
+    "it is not in Developer Mode, so it ignores what the hub sends. Turn on LAN Only Mode and Developer Mode in the "
+    "printer's network settings, then restart it"
+)
+
+
+def _refusal(said: dict) -> str | None:
+    """Why the printer's answer to a command is a no, in words; None for a yes."""
+    result = str(said.get("result") or "").strip().lower()
+    if not result.startswith(("fail", "err", "refus", "den")):
+        return None
+    reason = str(said.get("reason") or "").strip()
+    if said.get("err_code") == _VERIFY_FAILED or "verify failed" in reason:
+        return _NOT_SIGNED
+    if reason.lower() in ("", "success", result) or not re.search("[a-z]{3}", reason.lower()):
+        return "it gives no reason. It may be busy, or not able to do this now"
+    return reason[:300]
+
+
+class BambuMQTTClient(Answers):
     """MQTT client for Bambu Lab printer communication."""
 
     MQTT_PORT = 8883
@@ -1802,6 +1828,8 @@ class BambuMQTTClient:
         # Outcome of the latest command sent through the OBN signer (Developer
         # Mode off); see _send_control.
         self.last_signed_result: bambu_signed_control.SignedResult | None = None
+        # Commands whose answer somebody may wait for, by command and sequence_id.
+        self._answers: dict[tuple[str, str], Future] = {}
         self._is_dual_nozzle: bool = False  # Set when device.extruder.info has >= 2 entries
         self._message_log: deque[MQTTLogEntry] = deque(maxlen=100)
         self._logging_enabled: bool = False
@@ -2756,6 +2784,8 @@ class BambuMQTTClient:
 
     def _process_message(self, payload: dict):
         """Process incoming MQTT message from printer."""
+        for part in ("print", "system", "xcam"):
+            self._hear(payload.get(part))
         # Handle top-level AMS data (comes outside of "print" key)
         # Wrap in try/except to prevent breaking the MQTT connection
         if "ams" in payload:
@@ -8273,6 +8303,7 @@ class BambuMQTTClient:
                 # sequence_id, so "0" -- the printer's own -- won't do either.
                 self._sequence_id += 1
                 signed_command = {**command, "print": {**body, "sequence_id": str(self._sequence_id)}}
+            self._expect(signed_command["print"], patience=SIGNED_ANSWER_SECONDS)
             if bambu_signed_control.send_signed(
                 self.serial_number,
                 self.ip_address,
@@ -8284,19 +8315,42 @@ class BambuMQTTClient:
                 if body.get("command") == "project_file":
                     self.state.signed_project_file_at = time.monotonic()
                 return True
+            # Not signed after all: only the answer to the plain one below counts.
+            unsigned = signed_command["print"]
+            settle(self._answers.pop((str(unsigned.get("command")), str(unsigned.get("sequence_id", ""))), None), None)
         client = self._client
         if client is None:
             # Every caller checks for a client first; this only keeps the type
             # checker from seeing a publish on None.
             return False
+        for part in command.values():
+            if isinstance(part, dict) and part.get("command"):
+                self._expect(part)
         client.publish(self.topic_publish, json.dumps(command), qos=qos)
         return False
+
+    def _expect(self, body: dict, patience: float = ANSWER_SECONDS) -> None:
+        """Wait for the printer's answer to this command: it names the command and its sequence_id."""
+        name = str(body.get("command"))
+        if name.startswith("extrusion_cali"):
+            return  # known to answer "fail" to writes that it applied
+        while len(self._answers) >= 50:
+            settle(self._answers.pop(next(iter(self._answers))), None)
+        self._answers[name, str(body.get("sequence_id", ""))] = self._asked(patience)
+
+    def _hear(self, said) -> None:
+        if isinstance(said, dict) and "result" in said and said.get("command"):
+            settle(self._answers.pop((str(said["command"]), str(said.get("sequence_id", ""))), None), _refusal(said))
 
     def _on_signed_result(self, result: bambu_signed_control.SignedResult) -> None:
         # Called on the signer's worker thread once the printer has answered (or
         # the send failed). The print watchdog reads the refusal time to tell a
         # start the printer refused from a stale HMS left by an earlier command.
         self.last_signed_result = result
+        if result.accepted is not None:
+            no = {"result": "fail", "reason": result.reason, "err_code": result.err_code}
+            answer = self._answers.pop((result.command, str(result.sequence_id)), None)
+            settle(answer, None if result.accepted else _refusal(no))
         if result.command == "project_file" and result.accepted is False:
             self.state.signed_project_file_refused_at = result.at
 
@@ -8473,6 +8527,7 @@ class BambuMQTTClient:
             return False
 
         mode = "on" if on else "off"
+        # Not every printer has the second one, so only the first one's answer counts.
         # Control both chamber lights (some printers like H2D have two)
         for led_node in ["chamber_light", "chamber_light2"]:
             self._sequence_id += 1
@@ -8488,6 +8543,8 @@ class BambuMQTTClient:
                     "sequence_id": str(self._sequence_id),
                 }
             }
+            if led_node == "chamber_light":
+                self._expect(command["system"])
             self._client.publish(self.topic_publish, json.dumps(command), qos=1)
         logger.info("[%s] Set chamber lights %s (seq=%s)", self.serial_number, "on" if on else "off", self._sequence_id)
         return True
