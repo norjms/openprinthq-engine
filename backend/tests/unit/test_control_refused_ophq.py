@@ -190,9 +190,13 @@ async def test_a_signed_commands_no_comes_later(stage, reason, said):
     with patch("backend.app.services.bambu_mqtt.bambu_signed_control.send_signed", send):
         assert await _why(client, "pause_print") is None
         assert await client.control_refused() is None
+        assert client.pause_print()  # and one of the engine's own, which nobody pressed
         assert client.state.late_refusal is None
+        await asyncio.sleep(0.02)
+        told = []
+        client.on_state_change = lambda state: told.append(state.late_refusal["reason"])
         await asyncio.sleep(0.1)
-    assert client.state.late_refusal["reason"] == said
+    assert told == [said]
 
 
 async def _web(client, method, answers, *args):

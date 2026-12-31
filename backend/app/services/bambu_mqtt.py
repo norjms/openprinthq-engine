@@ -8305,7 +8305,7 @@ class BambuMQTTClient(Answers):
                 self._sequence_id += 1
                 signed_command = {**command, "print": {**body, "sequence_id": str(self._sequence_id)}}
             answer = self._expect(signed_command["print"], patience=0)
-            if answer is not None:
+            if answer is not None and answer.wanted:
                 answer.add_done_callback(self._refused_late)
             if bambu_signed_control.send_signed(
                 self.serial_number,

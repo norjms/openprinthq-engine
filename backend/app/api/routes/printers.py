@@ -4184,6 +4184,7 @@ async def delete_ams_label(
 
 
 @router.post("/{printer_id}/print/stop")
+@tells_a_refusal
 async def stop_print(
     printer_id: int,
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
@@ -4255,6 +4256,7 @@ async def clear_plate(
 
 
 @router.post("/{printer_id}/print/pause")
+@tells_a_refusal
 async def pause_print(
     printer_id: int,
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
@@ -4282,6 +4284,7 @@ async def pause_print(
 
 
 @router.post("/{printer_id}/print/resume")
+@tells_a_refusal
 async def resume_print(
     printer_id: int,
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),

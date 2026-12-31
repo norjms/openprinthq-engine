@@ -80,7 +80,9 @@ class Answers:
     def _asked(self, patience: float = ANSWER_SECONDS) -> Future:
         self._control_answer = answer = Future()
         answer.patience = patience
-        if (waiting := _waiting.get()) is not None:
+        waiting = _waiting.get()
+        answer.wanted = waiting is not None  # somebody pressed a button, not the engine by itself
+        if waiting is not None:
             waiting.append(answer)
         return answer
 
