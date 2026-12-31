@@ -402,6 +402,29 @@ def resolve_external_spools_in_mapping(
     return resolved
 
 
+def ams_ht_trays_in_mapping(ams_mapping: object) -> object:
+    """An AMS-HT's tray in a captured flat ``ams_mapping`` under its own number.
+
+    A print started on the printer's screen is announced with the firmware's
+    flat ``unit * 4 + slot``, so the one tray of an AMS-HT (units 128-135) reads
+    512, 516, ... An H2C: ``ams_mapping`` [512], its ``mapping`` [32768], which
+    is unit 128. No other tray has such a number. Bambu Studio sends 128.
+    """
+    if not isinstance(ams_mapping, list):
+        return ams_mapping
+    return [
+        value // 4
+        if isinstance(value, int) and not isinstance(value, bool) and value % 4 == 0 and is_ams_ht_id(value // 4)
+        else value
+        for value in ams_mapping
+    ]
+
+
+def url_without_query(url: object) -> str:
+    """A print file's address for the log. A cloud print's query is a signature that opens the file for an hour."""
+    return str(url).split("?", 1)[0]
+
+
 def unit_reported_absent(ams_id, ams_list: list, ams_exist_bits) -> bool:
     """Whether a push that doesn't list AMS unit ``ams_id`` says it is unplugged.
 
@@ -1935,6 +1958,8 @@ class BambuMQTTClient(Answers):
         # Whether the frame being handled carried the nozzles' snow: only then
         # may snow overrule the slot the same frame reports as tray_now.
         self._snow_in_frame = False
+        # The one extruder of a rack printer: its snow as reported (_rack_printer_fed_tray).
+        self._rack_snow: int | None = None
 
         # The captured ams_mapping lives on the state (print_ams_mapping), so
         # the status the card reads carries it; see _captured_ams_mapping.
@@ -2645,7 +2670,7 @@ class BambuMQTTClient(Answers):
                 logger.info(
                     "[%s] External project_file payload: %s",
                     self.serial_number,
-                    json.dumps(print_data),
+                    json.dumps({**print_data, "url": url_without_query(url)} if url else print_data),
                 )
 
     def _capture_report_project_file(self, print_data: dict) -> None:
@@ -2690,7 +2715,7 @@ class BambuMQTTClient(Answers):
                 self.serial_number,
                 result,
                 print_data.get("reason"),
-                print_data.get("url"),
+                url_without_query(print_data.get("url")),
             )
             self.last_start_refusal = (result, print_data.get("reason"))
             return
@@ -2701,7 +2726,7 @@ class BambuMQTTClient(Answers):
             logger.info(
                 "[%s] Print destination from the report topic: %s",
                 self.serial_number,
-                url,
+                url_without_query(url),
             )
         self.state.current_project_url = url
         self.state.last_project_url = url
@@ -2727,7 +2752,7 @@ class BambuMQTTClient(Answers):
         from backend.app.utils.printer_models import is_dual_nozzle_model
 
         return resolve_external_spools_in_mapping(
-            print_data.get("ams_mapping"),
+            ams_ht_trays_in_mapping(print_data.get("ams_mapping")),
             print_data.get("ams_mapping2"),
             self._is_dual_nozzle or is_dual_nozzle_model(self.model),
             self.tray_layout,
@@ -3734,6 +3759,14 @@ class BambuMQTTClient(Answers):
                 )
                 self.state.active_extruder = new_extruder
         extruder_info = extruder.get("info")
+        # One entry on a rack printer (H3C, P3C): it names the unit or the
+        # holder its bare tray_now slot is on (Bambuddy #3906).
+        if isinstance(extruder_info, list) and len(extruder_info) == 1:
+            entry = extruder_info[0]
+            fed = _mqtt_int(entry.get("snow")) if isinstance(entry, dict) else None
+            if fed is not None:
+                self._rack_snow = fed
+            return fed is not None
         if not isinstance(extruder_info, list) or len(extruder_info) < 2:
             return False
         # Parse H2D snow field (slot now) for accurate tray_now disambiguation
@@ -3759,6 +3792,26 @@ class BambuMQTTClient(Answers):
                     )
                 self.state.h2d_extruder_snow[ext_id] = global_tray
         return self.state.active_extruder in snow_read
+
+    def _rack_printer_fed_tray(self, layout: TrayLayout, raw_slot: int) -> int | None:
+        """The tray a rack printer's bare ``tray_now`` slot is when it is none of the rack AMS's, else None.
+
+        A spool holder and an AMS plugged into one of the inputs report their
+        slot as the same bare number as the rack AMS's own: a P3C printing from
+        holder 253 said slot 0, which read as the first slot of its AMS. The
+        nozzle's snow names the unit or the holder. One from an earlier frame
+        counts only while it agrees with the slot.
+        """
+        fed = nozzle_slot_now(self._rack_snow, layout)
+        if fed is None or not 0 <= raw_slot < RACK_SLOT_COUNT:
+            return None
+        if layout.is_external(fed):
+            fed_slot = 0
+        elif 0 <= fed <= 15 or is_ams_ht_id(fed):
+            fed_slot = layout.slot_key(fed)[1]
+        else:
+            return None  # a slot of the rack AMS itself
+        return fed if fed_slot == raw_slot or self._snow_in_frame else None
 
     def _parse_extruder_slots(self, data: dict) -> None:
         """Read which AMS slot each extruder is fed from — ``device.extruder.info``.
@@ -3901,6 +3954,9 @@ class BambuMQTTClient(Answers):
                 self._note_rack_ams(rack_layout)
                 if rack_layout.rack_units and not self._is_dual_nozzle:
                     rack_tray = rack_layout.raw_slot_to_global(parsed_tray_now)
+                    fed_tray = self._rack_printer_fed_tray(rack_layout, parsed_tray_now)
+                    if fed_tray is not None:
+                        rack_tray = fed_tray
                     # 255 (nothing on the toolhead, also mid-swap) and any
                     # external input id are kept as reported.
                     self.state.tray_now = rack_tray if rack_tray is not None else parsed_tray_now

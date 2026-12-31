@@ -9,8 +9,9 @@ says how much each of its tools takes, so with the two together a job can be cha
 
 A job from the hub's queue has its file here. For one started elsewhere, on the printer or from a slicer, the printer is
 asked: Moonraker and OctoPrint read a file's filament per tool, and a Duet counts what it fed (``outside_job_lengths``).
-PrusaLink says nothing, so a print started on the printer itself is not charged there. The file's tools are not always the toolheads: a project with eight
-filaments prints on a Snapmaker U1's four through the map the job was sent with.
+PrusaLink says only which file it printed, so the figures are read from the printer's copy of it when the print is over.
+The file's tools are not always the toolheads: a project with eight filaments prints on a Snapmaker U1's four through the
+map the job was sent with.
 """
 
 from __future__ import annotations
@@ -30,11 +31,11 @@ from backend.app.services.gcode_filaments import parse_config_lines
 
 logger = logging.getLogger(__name__)
 
-_HEAD_BYTES = 128 * 1024
-_TAIL_BYTES = 512 * 1024
+HEAD_BYTES = 128 * 1024
+TAIL_BYTES = 512 * 1024
 _MM_KEY = "filament used [mm]"
 
-_BGCODE_MAGIC = b"GCDE"
+BGCODE_MAGIC = b"GCDE"
 _BGCODE_GCODE_BLOCK = 1
 _BGCODE_THUMBNAIL_BLOCK = 5
 _BGCODE_MAX_METADATA = 4 * 1024 * 1024
@@ -55,12 +56,27 @@ def _lengths(value: str | None) -> dict[int, float]:
     return out
 
 
+def bgcode_metadata_end(data: bytes | bytearray) -> bool:
+    """Whether the start of a binary G-code file holds all the metadata: it reaches the first G-code block."""
+    if len(data) < 10 or data[:4] != BGCODE_MAGIC:
+        return False
+    checksum = 4 if struct.unpack_from("<H", data, 8)[0] == 1 else 0
+    at = 10
+    while at + 12 <= len(data):
+        kind, compression, size = struct.unpack_from("<HHI", data, at)
+        if kind == _BGCODE_GCODE_BLOCK:
+            return True
+        stored, at = (struct.unpack_from("<I", data, at + 8)[0], at + 12) if compression else (size, at + 8)
+        at += (6 if kind == _BGCODE_THUMBNAIL_BLOCK else 2) + stored + checksum
+    return False
+
+
 def _bgcode_metadata(path: Path) -> dict[str, str]:
     """The metadata of a binary G-code file (Prusa's .bgcode): its blocks before the first G-code one."""
     out: dict[str, str] = {}
     with path.open("rb") as fh:
         header = fh.read(10)
-        if len(header) < 10 or header[:4] != _BGCODE_MAGIC:
+        if len(header) < 10 or header[:4] != BGCODE_MAGIC:
             return {}
         checksum = 4 if struct.unpack("<H", header[8:10])[0] == 1 else 0
         while len(block := fh.read(8)) == 8:
@@ -88,13 +104,13 @@ def _bgcode_metadata(path: Path) -> dict[str, str]:
 def planned_lengths(path: Path) -> dict[int, float]:
     """Millimeters each tool takes, as the slicer wrote it into the G-code. Tools that take nothing are left out."""
     with path.open("rb") as fh:
-        if fh.read(4) == _BGCODE_MAGIC:
+        if fh.read(4) == BGCODE_MAGIC:
             return _lengths(_bgcode_metadata(path).get(_MM_KEY))
         fh.seek(0)
-        text = fh.read(_HEAD_BYTES)
+        text = fh.read(HEAD_BYTES)
         size = path.stat().st_size
-        if size > _HEAD_BYTES:
-            fh.seek(max(_HEAD_BYTES, size - _TAIL_BYTES))
+        if size > HEAD_BYTES:
+            fh.seek(max(HEAD_BYTES, size - TAIL_BYTES))
             text += b"\n" + fh.read()
     return _lengths(parse_config_lines(text.decode("utf-8", errors="replace")).get(_MM_KEY))
 
@@ -104,7 +120,7 @@ def lengths_until(path: Path, stop_mm: float) -> dict[int, float]:
     fed: dict[int, float] = {}
     tool, total, position, relative = 0, 0.0, 0.0, False
     with path.open("rb") as fh:
-        if fh.read(4) == _BGCODE_MAGIC:
+        if fh.read(4) == BGCODE_MAGIC:
             return {}
         fh.seek(0)
         for line in fh:
@@ -265,6 +281,12 @@ async def outside_job_lengths(printer, data: dict) -> dict[int, float] | None:
                 api_key=printer.moonraker_api_key,
             )
             shares = _numbers((told or {}).get("filament_weights"))
+        if not shares and not measured and data.get("printer_file"):
+            from backend.app.services.printer_manager import printer_manager
+
+            read = getattr(printer_manager.get_client(printer.id), "planned_lengths_of", None)
+            if read is not None:
+                shares = await read(str(data["printer_file"]))
         if not shares:
             return None
         if measured:

@@ -77,18 +77,24 @@ class TestFindingTheEarlierRun:
             filename=CARD_FILE,
             file_path=_stored_3mf(base_dir, folder),
             file_size=10,
-            print_name=f"{TITLE} - Plate 3",
             status="completed",
             created_at=datetime.now(timezone.utc) - timedelta(minutes=age_min),
             extra_data={"_print_data": {"filename": gcode, "subtask_name": subtask}},
-            **fields,
+            **{"print_name": f"{TITLE} - Plate 3", **fields},
         )
         db.add(archive)
         await db.commit()
         return archive
 
-    async def _find(self, db, *, printer_id=1, subtask=TITLE, gcode=PLATE_3, layers=None):
-        return await _archived_3mf_for_repeat(db, printer_id, subtask, gcode, layers)
+    async def _find(self, db, *, printer_id=1, subtask=TITLE, gcode=PLATE_3, layers=None, url=None):
+        return await _archived_3mf_for_repeat(db, printer_id, subtask, gcode, layers, url)
+
+    async def _queue_archive(self, db, base_dir, folder, **fields):
+        """What a print sent from the queue leaves: no ``_print_data``."""
+        archive = await self._archive(db, base_dir, folder, **{"plate_id": 3, "total_layers": 45, **fields})
+        archive.extra_data = {"sent": True}
+        await db.commit()
+        return archive
 
     @pytest.mark.asyncio
     async def test_the_same_job_on_the_same_printer_is_found(self, db_session, printers, base_dir):
@@ -172,6 +178,63 @@ class TestFindingTheEarlierRun:
         archive.extra_data = {"_print_data": "not a dict"}
         await db_session.commit()
         assert await self._find(db_session) is None
+
+    HISTORY = "file:///userdata/model/history/" + CARD_FILE.replace(" ", "_")
+
+    @pytest.mark.asyncio
+    async def test_a_print_the_queue_sent_is_found_by_the_history_copys_name(self, db_session, printers, base_dir):
+        sent = await self._queue_archive(db_session, base_dir, "14", print_name="Feet, printed for Sam")
+        found = await self._find(db_session, subtask="Something else inside", url=self.HISTORY, layers=45)
+        assert found.id == sent.id
+
+    @pytest.mark.asyncio
+    async def test_the_history_name_does_not_need_a_layer_count(self, db_session, printers, base_dir):
+        sent = await self._queue_archive(db_session, base_dir, "14", total_layers=None)
+        assert (await self._find(db_session, subtask="Else", url=self.HISTORY)).id == sent.id
+
+    @pytest.mark.asyncio
+    async def test_the_history_name_with_other_layers_or_another_plate_is_another_job(
+        self, db_session, printers, base_dir
+    ):
+        await self._queue_archive(db_session, base_dir, "14")
+        assert await self._find(db_session, subtask="Else", url=self.HISTORY, layers=46) is None
+        assert (
+            await self._find(db_session, subtask="Else", url=self.HISTORY, gcode="/data/Metadata/plate_1.gcode") is None
+        )
+
+    @pytest.mark.asyncio
+    async def test_under_the_generic_name_the_title_and_layers_decide(self, db_session, printers, base_dir):
+        sent = await self._queue_archive(db_session, base_dir, "14", print_name=TITLE)
+        generic = "file:///userdata/project_file.gcode.3mf"
+        assert (await self._find(db_session, url=generic, layers=45)).id == sent.id
+        assert (await self._find(db_session, subtask=CARD_FILE, url=generic, layers=45)).id == sent.id
+        # The title alone is no proof: any slice of the model carries it.
+        assert await self._find(db_session, url=generic, layers=None) is None
+        assert await self._find(db_session, subtask="IKEA Skadis Hook", url=generic, layers=45) is None
+
+    @pytest.mark.asyncio
+    async def test_the_history_name_beats_a_title(self, db_session, printers, base_dir):
+        named = await self._queue_archive(db_session, base_dir, "14", age_min=120, print_name="Feet")
+        titled = await self._queue_archive(db_session, base_dir, "15", age_min=10, print_name=TITLE)
+        titled.filename = "other.gcode.3mf"
+        await db_session.commit()
+        assert (await self._find(db_session, url=self.HISTORY, layers=45)).id == named.id
+
+    @pytest.mark.asyncio
+    async def test_the_newest_of_two_prints_of_one_file_wins_also_over_a_recorded_one(
+        self, db_session, printers, base_dir
+    ):
+        await self._archive(db_session, base_dir, "14", age_min=120)
+        newer = await self._queue_archive(db_session, base_dir, "15", age_min=10)
+        assert (await self._find(db_session, url=self.HISTORY, layers=45)).id == newer.id
+
+    @pytest.mark.asyncio
+    async def test_an_archive_printed_again_counts_from_its_last_run(self, db_session, printers, base_dir):
+        again = await self._queue_archive(
+            db_session, base_dir, "14", age_min=300, started_at=datetime.now(timezone.utc) - timedelta(minutes=5)
+        )
+        await self._queue_archive(db_session, base_dir, "15", age_min=60)
+        assert (await self._find(db_session, url=self.HISTORY, layers=45)).id == again.id
 
 
 # --- on_print_start wiring ---------------------------------------------------
@@ -347,7 +410,7 @@ class TestPrintAgain:
     @pytest.mark.asyncio
     async def test_looked_up_by_title_plate_and_layer_count(self, base_dir):
         run = await _print_again(base_dir, earlier=_earlier(base_dir))
-        assert run.finder.await_args.args[1:] == (1, TITLE, PLATE_3, 120)
+        assert run.finder.await_args.args[1:] == (1, TITLE, PLATE_3, 120, "file:///userdata/project_file.gcode.3mf")
 
     @pytest.mark.asyncio
     async def test_the_earlier_archive_keeps_its_own_file(self, base_dir):

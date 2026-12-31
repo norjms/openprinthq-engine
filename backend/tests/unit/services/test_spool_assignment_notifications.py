@@ -80,13 +80,13 @@ async def test_missing_assignment_broadcasts_websocket_event_and_push_notificati
     ws_kwargs = mock_ws.await_args.kwargs
     assert ws_kwargs["printer_id"] == 1
     assert ws_kwargs["printer_name"] == "Printer A"
-    assert ws_kwargs["missing_slots"] == [{"slot": "A2", "profile": "Unknown", "color": "Unknown"}]
+    assert ws_kwargs["missing_slots"] == [{"slot": "A2", "profile": "Unknown", "color": "Unknown", "key": "0:1"}]
 
     mock_notify.assert_awaited_once()
     notify_kwargs = mock_notify.await_args.kwargs
     assert notify_kwargs["printer_id"] == 1
     assert notify_kwargs["printer_name"] == "Printer A"
-    assert notify_kwargs["missing_slots"] == [{"slot": "A2", "profile": "Unknown", "color": "Unknown"}]
+    assert notify_kwargs["missing_slots"] == [{"slot": "A2", "profile": "Unknown", "color": "Unknown", "key": "0:1"}]
 
 
 def _patches(session, spoolman_mode: bool = False):
@@ -157,7 +157,9 @@ async def test_spoolman_partial_coverage_flags_only_uncovered_tray():
         await notify_missing_spool_assignments_on_print_start(1, data, logger)
 
     mock_ws.assert_awaited_once()
-    assert mock_ws.await_args.kwargs["missing_slots"] == [{"slot": "A2", "profile": "Unknown", "color": "Unknown"}]
+    assert mock_ws.await_args.kwargs["missing_slots"] == [
+        {"slot": "A2", "profile": "Unknown", "color": "Unknown", "key": "0:1"}
+    ]
     mock_notify.assert_awaited_once()
 
 
@@ -186,7 +188,9 @@ async def test_a_row_in_the_inactive_modes_table_does_not_vouch_for_a_tray():
         await notify_missing_spool_assignments_on_print_start(1, data, logger)
 
     mock_ws.assert_awaited_once()
-    assert mock_ws.await_args.kwargs["missing_slots"] == [{"slot": "A1", "profile": "Unknown", "color": "Unknown"}]
+    assert mock_ws.await_args.kwargs["missing_slots"] == [
+        {"slot": "A1", "profile": "Unknown", "color": "Unknown", "key": "0:0"}
+    ]
     mock_notify.assert_awaited_once()
 
 
