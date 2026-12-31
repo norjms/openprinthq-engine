@@ -1,5 +1,7 @@
 import logging
 
+from sqlalchemy import select
+
 from backend.app.core.database import async_session
 from backend.app.core.websocket import ws_manager
 from backend.app.models.printer import Printer
@@ -120,6 +122,7 @@ async def notify_missing_spool_assignments_on_print_start(
 
     used_global_trays = {value for value in mapping_values if value >= 0}
     if not used_global_trays:
+        await _notify_external_printer_without_spool(printer_id, logger)
         return
 
     try:
@@ -152,11 +155,38 @@ async def notify_missing_spool_assignments_on_print_start(
         logger.warning("Missing spool-assignment notification failed: %s", e)
 
 
+async def _notify_external_printer_without_spool(printer_id: int, logger: logging.Logger) -> None:
+    """The same for a printer without an AMS mapping: nothing names the toolheads a print will use, so what can be
+    said is that none of them has a spool. Only where spools are assigned at all: a farm that doesn't count filament
+    has nothing missing."""
+    from backend.app.services.printer_capabilities import is_external
+
+    try:
+        async with async_session() as db:
+            printer = await db.get(Printer, printer_id)
+            if printer is None or not is_external(printer):
+                return
+            table = SpoolmanSlotAssignment if await spoolman_owns_assignments(db) else SpoolAssignment
+            printers = set((await db.scalars(select(table.printer_id).distinct())).all())
+            if not printers or printer_id in printers:
+                return
+            state = printer_manager.get_status(printer_id)
+            holders = (state.raw_data or {}).get("vt_tray") if state else None
+            slot = "Toolheads" if isinstance(holders, list) and len(holders) > 1 else "Spool holder"
+            await _announce_missing(
+                printer_id, printer.name, [{"slot": slot, "profile": "Unknown", "color": "Unknown"}], db
+            )
+    except Exception as e:  # noqa: BLE001 - a notification must not stand in the way of a print
+        logger.warning("Missing spool-assignment notification failed: %s", e)
+
+
 async def _send_missing_assignment_notification(
     printer_id: int,
     printer_name: str,
     missing_global: list[int],
     db,
+    *,
+    print_over: bool = False,
 ) -> None:
     """Describe the unassigned trays and push them to the UI and the providers."""
     state = printer_manager.get_status(printer_id)
@@ -169,9 +199,17 @@ async def _send_missing_assignment_notification(
                 "slot": _slot_label_from_global_tray(global_id, layout),
                 "profile": profile,
                 "color": color,
+                # What a spool is assigned to there, for a client that wants to know when that has been done.
+                "key": "{}:{}".format(*layout.slot_key(global_id)),
             }
         )
 
+    await _announce_missing(printer_id, printer_name, missing_slots, db, print_over=print_over)
+
+
+async def _announce_missing(
+    printer_id: int, printer_name: str, missing_slots: list[dict[str, str]], db, *, print_over: bool = False
+) -> None:
     await ws_manager.send_missing_spool_assignment(
         printer_id=printer_id,
         printer_name=printer_name,
@@ -182,6 +220,7 @@ async def _send_missing_assignment_notification(
         printer_name=printer_name,
         missing_slots=missing_slots,
         db=db,
+        print_over=print_over,
     )
 
 
@@ -216,6 +255,8 @@ async def notify_missing_spool_assignments_on_print_complete(
     try:
         printer = await db.get(Printer, printer_id)
         printer_name = printer.name if printer else f"Printer {printer_id}"
-        await _send_missing_assignment_notification(printer_id, printer_name, sorted(set(missing_global_trays)), db)
+        await _send_missing_assignment_notification(
+            printer_id, printer_name, sorted(set(missing_global_trays)), db, print_over=True
+        )
     except Exception as e:  # noqa: BLE001 — a notification must not fail a completed print
         logger.warning("Missing spool-assignment completion notification failed: %s", e)
