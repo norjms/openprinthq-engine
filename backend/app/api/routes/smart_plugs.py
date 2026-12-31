@@ -809,6 +809,18 @@ async def control_smart_plug(
             "MQTT plugs are monitor-only. Use your MQTT broker or home automation system to control them.",
         )
 
+    if (
+        control.action != "on"
+        and not control.force
+        and plug.printer_id
+        and plug.controls_printer_power
+        and not (control.action == "toggle" and plug.last_state == "OFF")
+        and printer_manager.is_print_active(plug.printer_id)
+    ):
+        raise HTTPException(
+            409, "This printer has a print on it. Switching it off ends that print, and it cannot be resumed."
+        )
+
     service = await _get_service_for_plug(plug, db)
 
     if control.action == "on":

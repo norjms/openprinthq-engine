@@ -420,7 +420,7 @@ class TestLocations:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_sync_printers_idempotent_and_assignment_moves_spool(
+    async def test_sync_printers_idempotent_and_a_loaded_spool_keeps_its_place(
         self, async_client: AsyncClient, dual_printer, spool_factory
     ):
         state = _dual_state()
@@ -452,23 +452,29 @@ class TestLocations:
             by_printer = await async_client.get(f"/api/v1/inventory/locations?printer_id={dual_printer.id}")
             assert len(by_printer.json()) == len(rows)
 
+            shelf = (await async_client.post("/api/v1/inventory/locations", json={"name": "Shelf 2"})).json()
             spool = await spool_factory()
+            put = await async_client.patch(f"/api/v1/inventory/spools/{spool.id}", json={"location_id": shelf["id"]})
+            assert put.status_code == 200, put.text
             assigned = await async_client.post(
                 "/api/v1/inventory/assignments",
                 json={"spool_id": spool.id, "printer_id": dual_printer.id, "ams_id": 0, "tray_id": 1},
             )
             assert assigned.status_code == 200
+            # The spool keeps the place it goes back to; the slot lists it because it is loaded there.
             spool_after = (await async_client.get(f"/api/v1/inventory/spools/{spool.id}")).json()
-            assert spool_after["location_id"] == slot["id"]
+            assert spool_after["location_id"] == shelf["id"]
 
             scanned = (await async_client.get(f"/api/v1/inventory/locations/by-code/{slot['code']}")).json()
             assert scanned["spools"] == [spool.id]
             assert scanned["printer_name"] == "H2D Test"
 
-            # Un-assigning leaves the location as it was.
+            # Un-assigning leaves the location as it was, and the slot is empty.
             await async_client.delete(f"/api/v1/inventory/assignments/{dual_printer.id}/0/1")
             spool_after = (await async_client.get(f"/api/v1/inventory/spools/{spool.id}")).json()
-            assert spool_after["location_id"] == slot["id"]
+            assert spool_after["location_id"] == shelf["id"]
+            scanned = (await async_client.get(f"/api/v1/inventory/locations/by-code/{slot['code']}")).json()
+            assert scanned["spools"] == []
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -571,6 +577,7 @@ def spoolman_client():
     client.get_spools = AsyncMock(return_value=[])
     client.merge_spool_extra = AsyncMock(return_value={"id": 0, "extra": {}})
     client.update_spool = AsyncMock(return_value=SPOOLMAN_SPOOL)
+    client.update_spool_full = AsyncMock(return_value=SPOOLMAN_SPOOL)
     with (
         patch("backend.app.api.routes.spoolman_inventory._get_client", AsyncMock(return_value=client)),
         patch("backend.app.api.routes.inventory._ensure_spoolman_client", AsyncMock(return_value=client)),
@@ -611,7 +618,17 @@ class TestSpoolmanSlotExtruder:
             assert ok.status_code == 200
             assert ok.json()["extruder_index"] == 1
             assert ok.json()["slot_location_id"] is not None
-            spoolman_client.update_spool.assert_awaited_with(spool_id=42, location="H2D Test - AMS B slot 1")
+            spoolman_client.update_spool.assert_not_awaited()  # its place is the shelf it goes back to
+            spoolman_client.update_spool_full.assert_not_awaited()
+
+            # The slot's own row says what is in it, and a slot's name kept as the place goes off with the spool.
+            spoolman_client.get_all_spools = AsyncMock(return_value=[SPOOLMAN_SPOOL])
+            places = (await async_client.get("/api/v1/inventory/locations")).json()
+            row = next(x for x in places if x["name"] == "H2D Test - AMS B slot 1")
+            assert row["spool_count"] == 1
+            assert (await async_client.get(f"/api/v1/inventory/locations/by-code/{row['code']}")).json()["spools"] == [
+                42
+            ]
 
             listed = await async_client.get("/api/v1/spoolman/inventory/slot-assignments/all")
             assert listed.json()[0]["extruder_index"] == 1
@@ -624,3 +641,33 @@ class TestSpoolmanSlotExtruder:
             assert slot["assignment"]["color"] == "#00FF00"
             assert slot["assignment"]["remaining_g"] == 750.0
             assert slot["extruder_index"] == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_a_slots_name_goes_off_as_the_place(
+        self, async_client: AsyncClient, dual_printer, spoolman_settings, spoolman_client
+    ):
+        state = _dual_state()
+        with (
+            patch.object(printer_manager, "get_status", return_value=state),
+            patch.object(printer_manager, "get_client", return_value=None),
+        ):
+            await async_client.post("/api/v1/inventory/locations/sync-printers")
+            body = {"spoolman_spool_id": 42, "printer_id": dual_printer.id, "ams_id": 1, "tray_id": 0, "move": True}
+            for place, cleared in (
+                ("H2D Test - AMS B slot 1", True),
+                ("H3C - AMS 32 slot 5", True),
+                ("Shelf 2", False),
+            ):
+                spoolman_client.get_spool.return_value = {**SPOOLMAN_SPOOL, "location": place}
+                for call in (
+                    async_client.post("/api/v1/spoolman/inventory/slot-assignments", json=body),
+                    async_client.delete("/api/v1/spoolman/inventory/slot-assignments/42"),
+                ):
+                    spoolman_client.update_spool_full.reset_mock()
+                    answer = await call
+                    assert answer.status_code == 200
+                    assert answer.json()["storage_location"] == (None if cleared else place)
+                    assert spoolman_client.update_spool_full.await_count == int(cleared)
+                    if cleared:
+                        spoolman_client.update_spool_full.assert_awaited_with(42, clear_location=True)

@@ -120,7 +120,7 @@ from backend.app.services.printer_media import (
     remove_printer_files_zip,
     start_printer_files_job,
 )
-from backend.app.services.slicer_filament_resolver import _ORCA_PROFILE_ID, lookup_orca_filament_id
+from backend.app.services.slicer_filament_resolver import _ORCA_PROFILE_ID, lookup_orca_filament_id, slot_calibration
 from backend.app.services.slot_nozzle import reports_two_nozzles, resolve_slot_nozzle
 from backend.app.services.webrtc_camera import apply_go2rtc_fields
 from backend.app.services.wled import WLEDResponseError, wled_manager
@@ -3412,7 +3412,7 @@ async def configure_ams_slot(
     tray_color: str = Query(...),
     nozzle_temp_min: int = Query(...),
     nozzle_temp_max: int = Query(...),
-    cali_idx: int = Query(-1),
+    cali_idx: int | None = Query(None),
     nozzle_diameter: str = Query("0.4"),
     setting_id: str = Query(""),
     kprofile_filament_id: str = Query(""),
@@ -3438,7 +3438,8 @@ async def configure_ams_slot(
         tray_color: Color in RRGGBBAA hex format (e.g., "FFFF00FF")
         nozzle_temp_min: Minimum nozzle temperature
         nozzle_temp_max: Maximum nozzle temperature
-        cali_idx: K profile calibration index (-1 for default 0.020)
+        cali_idx: K profile calibration index (-1 for default 0.020). Left out, the slot's
+            own calibration stays when it already holds this filament in this color
         nozzle_diameter: Nozzle diameter string (e.g., "0.4")
         setting_id: Full setting ID with version (e.g., "GFSL05_07") - optional
         kprofile_filament_id: K profile's filament_id for proper K profile linking
@@ -3722,6 +3723,11 @@ async def configure_ams_slot(
 
     if not success:
         raise HTTPException(status_code=500, detail="Failed to send filament configuration command")
+
+    if cali_idx is None:
+        from backend.app.services.spool_relocation import _live_tray
+
+        cali_idx = slot_calibration(_live_tray(printer_id, ams_id, tray_id), filament_id_for_kprofile, tray_color)
 
     # Method 1: Select existing calibration profile by cali_idx
     # Do NOT include setting_id — BambuStudio never sends it in extrusion_cali_sel,
