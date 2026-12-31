@@ -1,12 +1,18 @@
 """What the history pages ask: a period by the person's own day, every video, and power that is a guess (OPHQ-350)."""
 
 from datetime import datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select, text
 
 from backend.app.core.database import _migrate_energy_estimated
+from backend.app.models.archive import PrintArchive
 from backend.app.models.print_log import PrintLogEntry
+from backend.tests.integration.test_external_print_confirmation_1898 import (
+    _clear_print_state,  # noqa: F401 - autouse fixture
+    _drive_print_start,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -58,3 +64,24 @@ async def test_power_that_was_a_guess_says_so_after_the_update(async_client, db_
     assert dict(map(tuple, rows)) == {"guess": True, "read": False, "plug": False, "none": False}
     stats = (await async_client.get("/api/v1/archives/stats")).json()
     assert stats["energy_estimated_prints"] == 1
+
+
+async def test_a_printer_of_another_make_is_not_searched_for_its_file(test_engine, db_session, printer_factory):
+    """The search over FTPS took a minute and a half, and a print stopped before it was over had no archive of its own."""
+    printer = await printer_factory(connection_type="klipper", model="Creality K1")
+    search = AsyncMock(return_value=False)
+    await _drive_print_start(
+        test_engine,
+        printer,
+        download_ok=False,
+        extra_patches=[patch("backend.app.main.download_file_async", new=search)],
+    )
+    assert not search.await_count
+    archive = (await db_session.scalars(select(PrintArchive).where(PrintArchive.printer_id == printer.id))).one()
+    assert archive.status == "printing" and archive.extra_data["no_3mf_reason"] is None
+    # A Bambu Lab printer is searched as before.
+    bambu = await printer_factory()
+    await _drive_print_start(
+        test_engine, bambu, download_ok=False, extra_patches=[patch("backend.app.main.download_file_async", new=search)]
+    )
+    assert search.await_count

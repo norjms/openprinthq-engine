@@ -169,6 +169,7 @@ from backend.app.services.print_scheduler import scheduler as print_scheduler
 from backend.app.services.print_storage import (
     REASON_FTP_TRANSFER_FAILED,
     REASON_FTPS_COOLOFF,
+    StorageVerdict,
     external_storage_present,
     ftp_probe_paths,
     print_file_reachable_over_ftp,
@@ -6291,7 +6292,14 @@ async def on_print_start(printer_id: int, data: dict):
         # then the whole sweep below (six filenames x five directories x four
         # retries, then the directory walk) is ~110 connections that cannot
         # succeed. Skip it and say why (#2780).
-        storage = print_file_reachable_over_ftp(printer_manager.get_status(printer_id))
+        if is_bambu(printer):
+            storage = print_file_reachable_over_ftp(printer_manager.get_status(printer_id))
+        else:
+            # Only a Bambu Lab printer serves files this way. The sweep took a
+            # minute and a half on every other make, and until it was over the
+            # print had no archive: one stopped in that time was written on
+            # the printer's print before it.
+            storage = StorageVerdict(reachable=False)
 
         # Set when a lookup is abandoned because the printer's FTPS cool-off is
         # running rather than because the file is somewhere unreachable. The
@@ -6388,7 +6396,7 @@ async def on_print_start(printer_id: int, data: dict):
             logger.info(
                 "Skipping the 3MF lookup for printer %s: %s — %s",
                 printer_id,
-                storage.reason,
+                storage.reason or "not a Bambu Lab printer",
                 "no copy of it on external storage either"
                 if storage.probe_filename
                 else "the print file is not on storage Bambuddy can read over FTPS, so no path would find it",
