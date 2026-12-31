@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from backend.app.api.routes.library import _patch_process_bed_type
+from backend.app.api.routes.library import _bed_type_for, _patch_process_bed_type
 from backend.app.api.routes.pipeline_runs import _slice_request_from_pipeline
 from backend.app.models.slicer_pipeline import SlicerPipeline
 from backend.app.schemas.slicer import PresetRef, SliceRequest
@@ -192,3 +192,32 @@ class TestAPipelineSavedWithAHiddenStandardPreset:
         assert schema(**fields, bed_type="Cool Plate (SuperTack)").bed_type == "Supertack Plate"
         with pytest.raises(ValidationError, match="unknown bed_type"):
             schema(**fields, bed_type="Glass Plate")
+
+
+class TestThePlateWhenNoneIsNamed:
+    """The command line slices for the Cool Plate then: 35 C on a Prusa, a refusal of PETG on a Bambu (OPHQ-346)."""
+
+    @pytest.mark.parametrize(
+        ("preset", "printer", "is_3mf", "plate"),
+        [
+            ("Bambu Lab H2D 0.4 nozzle", {}, False, "Textured PEI Plate"),
+            ("Bambu Lab H2D 0.4 nozzle", {}, True, None),  # a project knows its own
+            ("Prusa MK4S 0.4 nozzle", {}, False, "High Temp Plate"),
+            ("Prusa MK4S 0.4 nozzle", {}, True, "High Temp Plate"),  # not the plate of the printer it was made for
+            ("Voron 2.4 350 0.4 nozzle", {}, True, "High Temp Plate"),
+            ("Snapmaker U1 (0.4 nozzle)", {}, False, "Textured PEI Plate"),
+            ("17", {"inherits": "Bambu Lab H2C 0.4 nozzle"}, True, None),  # a person's own printer
+            ("17", {"inherits": "Snapmaker U1 (0.4 nozzle)"}, True, "Textured PEI Plate"),
+            ("17", {"name": "My printer", "default_bed_type": "Textured PEI Plate"}, True, "Textured PEI Plate"),
+            ("17", {"name": "My printer", "default_bed_type": "Whatever"}, False, "High Temp Plate"),
+        ],
+    )
+    def test_by_printer(self, preset, printer, is_3mf, plate):
+        assert _bed_type_for(preset, json.dumps(printer), "{}", is_3mf) == plate
+
+    def test_the_process_preset_decides_when_it_names_one(self):
+        process = json.dumps({"curr_bed_type": "Cool Plate"})
+        assert _bed_type_for("Prusa MK4S 0.4 nozzle", "{}", process, False) is None
+
+    def test_text_that_is_no_json_is_no_trouble(self):
+        assert _bed_type_for("Prusa MK4S 0.4 nozzle", "x", "[]", False) == "High Temp Plate"

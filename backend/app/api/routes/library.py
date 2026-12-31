@@ -83,7 +83,13 @@ from backend.app.schemas.library import (
     ZipExtractResponse,
     ZipExtractResult,
 )
-from backend.app.schemas.slicer import ORCA_ONLY_BED_TYPES, SliceRequest, SliceResponse
+from backend.app.schemas.slicer import (
+    BED_TYPES,
+    ORCA_ONLY_BED_TYPES,
+    SliceRequest,
+    SliceResponse,
+    canonical_bed_type,
+)
 from backend.app.services import mesh_integrity
 from backend.app.services.archive import ThreeMFParser, estimate_filament_cost
 from backend.app.services.design_settings import (
@@ -118,6 +124,7 @@ from backend.app.services.slice_output_check import (
     unresolved_filament_message,
     unresolved_filament_slots,
 )
+from backend.app.services.slice_words import obj_as_stl
 from backend.app.services.stl_thumbnail import MIN_USABLE_STL_BYTES, generate_stl_thumbnail
 from backend.app.utils import file_fits
 from backend.app.utils.filename import (
@@ -4174,6 +4181,33 @@ async def get_library_file_filament_requirements(
     }
 
 
+def _bed_type_for(printer_preset_id: str, printer_json: str, process_json: str, is_3mf: bool) -> str | None:
+    """The build plate to slice for when the caller names none; None leaves it to the file.
+
+    Without one the slicer command line falls back to "Cool Plate": 35 C for PLA on a Prusa or a Voron, and a refusal
+    of PETG and ABS on a Bambu Lab printer. Only Bambu Lab's printers are sliced by plate. For every other maker
+    OrcaSlicer itself takes the printer's own default, else its smooth hot plate, whatever the file was made for.
+    """
+
+    def read(text: str) -> dict:
+        try:
+            found = json.loads(text)
+        except json.JSONDecodeError:
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    if read(process_json).get("curr_bed_type"):  # the person's own process says which
+        return None
+    profile = read(printer_json)
+    names = [str(printer_preset_id), str(profile.get("inherits") or ""), str(profile.get("name") or "")]
+    if any(name.startswith("Bambu Lab") for name in names):
+        return None if is_3mf else "Textured PEI Plate"
+    default = canonical_bed_type(str(profile.get("default_bed_type") or ""))
+    if default in BED_TYPES:
+        return default
+    return "Textured PEI Plate" if any(name.startswith("Snapmaker U1") for name in names) else "High Temp Plate"
+
+
 def _patch_process_bed_type(process_json: str, bed_type: str) -> str:
     """Overwrite ``curr_bed_type`` in a process-profile JSON before forwarding
     to the slicer sidecar.
@@ -4557,8 +4591,14 @@ async def _run_slicer_with_fallback(
     # Without this, slicing an STL of ABS onto a process preset whose
     # default is "Cool Plate" fails with "Plate 1: Cool Plate does not
     # support filament 1" — the reporter's exact scenario.
-    if request.bed_type:
-        presets["process"] = _patch_process_bed_type(presets["process"], request.bed_type)
+    bed_type = request.bed_type or _bed_type_for(
+        request.printer_preset.id if request.printer_preset else "",
+        presets["printer"],
+        presets["process"],
+        model_filename.lower().endswith(".3mf"),
+    )
+    if bed_type:
+        presets["process"] = _patch_process_bed_type(presets["process"], bed_type)
 
     # Slicer routing — pick the sidecar URL by preferred_slicer.
     # The per-install URL setting (Settings UI → Slicer card) wins; an
@@ -5060,7 +5100,9 @@ async def _run_slicer_with_fallback(
         not used_embedded_settings
         and request.printer_preset is not None
         and request.printer_preset.source == "standard"
-        and start_gcode_is_missing(result.content, export_3mf=bool(request.export_3mf))
+        and start_gcode_is_missing(
+            result.content, export_3mf=bool(request.export_3mf), printer_preset_name=request.printer_preset.id
+        )
     ):
         logger.error(
             "Slice for printer preset %r came back without start G-code (%s); refusing it",
@@ -5588,8 +5630,8 @@ async def slice_library_file(
                 "as one of those first."
             ),
         )
-    if not (src_lower.endswith(".stl") or src_lower.endswith(".3mf")):
-        raise HTTPException(status_code=400, detail="Source file must be STL or 3MF")
+    if not src_lower.endswith((".stl", ".3mf", ".obj")):
+        raise HTTPException(status_code=400, detail="Only STL, OBJ and 3MF files can be sliced")
 
     src_path = Path(app_settings.base_dir) / lib_file.file_path
     if not src_path.exists():
@@ -5598,6 +5640,12 @@ async def slice_library_file(
     # Capture inputs the bg task needs — the request DB session is closed
     # before the background task runs.
     model_bytes = src_path.read_bytes()
+    if src_lower.endswith(".obj"):
+        # The slicing service takes STL and 3MF only; an OBJ holds the same triangles.
+        try:
+            model_bytes = await asyncio.to_thread(obj_as_stl, model_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     folder_id = lib_file.folder_id
     if request.output_folder_id is not None:
         folder_id = (await get_writable_folder(db, request.output_folder_id, actor)).id
@@ -5625,6 +5673,8 @@ async def slice_library_file(
             src_print_name = candidate.strip()
     src_ext = Path(lib_file.filename).suffix.lower() or ".3mf"
     model_filename = f"{src_print_name}{src_ext}" if src_print_name else lib_file.filename
+    if src_ext == ".obj":
+        model_filename = f"{Path(model_filename).stem}.stl"
 
     # Block a cross-nozzle-class re-slice (single-nozzle <-> H2D) up front.
     # Fires only when the source is itself a sliced file (carries
