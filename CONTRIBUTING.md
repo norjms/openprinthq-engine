@@ -38,6 +38,18 @@ This keeps everyone on the same page, avoids wasted effort on changes that may n
 
 ## Documentation Requirements
 
+### This fork: the OpenPrintHQ user guide
+
+norjms/openprinthq-engine is the engine inside OpenPrintHQ. **Every change here works out what the OpenPrintHQ user guide
+needs, in the same work.** The chapters are `docs/guide*.md` in [openprinthq](https://github.com/norjms/openprinthq), shown
+under Help in the hub and at [openprinthq.com/guide](https://openprinthq.com/guide/). When people can see a change (what a
+printer reports or does, a setting, an alert), update its chapter and its picture there and link that pull request under
+"User guide" in this one. When the guide needs nothing, say why there.
+
+The rest of this section is Bambuddy's own rule, for changes meant for that project.
+
+### Bambuddy
+
 Features and user-visible behavior changes **must** include matching documentation updates in the docs repos:
 
 - **[bambuddy-wiki](https://github.com/maziggy/bambuddy-wiki)** — end-user guide (installation, configuration, feature walkthroughs, reference)
