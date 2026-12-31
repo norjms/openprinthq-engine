@@ -61,3 +61,16 @@ not fail the queue item.
 OctoPrint has no explicit success flag. A print that returns to Operational
 counts as completed when its last progress was 99 percent or more, otherwise
 cancelled. Temperatures go to `tool0` and the bed only.
+
+## Filament used, per spool
+
+A job from the queue is charged to the spools assigned to the printer (external slot 255, tray = toolhead):
+
+- **Klipper** reports how much filament was fed in all. The sliced file's `filament used [mm]` says how it divides over
+  the tools, and the map the job was sent with says which toolhead each tool was. A job that stopped early is read up to
+  the measured length, so a color that only comes later costs nothing.
+- **PrusaLink, OctoPrint and the others** report no length. A finished job counts as the file says, a stopped one by its
+  progress, which is an estimate. `.gcode`, `.gcode.3mf` and Prusa's binary `.bgcode` are read.
+- A job started on the printer itself has no file here. A Klipper printer's is charged when it used one toolhead; the
+  others' are not charged.
+- An end the engine only learned of afterwards, because it was not running, is not charged.

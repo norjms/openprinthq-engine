@@ -413,7 +413,10 @@ class TestPictures:
         with patch("backend.app.api.routes.camera._snapshot_response", side_effect=snapshot) as taken:
             yield taken
 
-    async def test_one_printer_and_all_of_them(self, farm, db_session, camera):
+    async def test_one_printer_and_all_of_them(self, farm, db_session, camera, monkeypatch):
+        # One at a time: the SQLite tests share a single connection, so the refused picture's rollback could take back
+        # the other picture's camera token before it was saved. The app gives each request a connection of its own.
+        monkeypatch.setattr("backend.app.services.chat_agent.agent.PICTURES_AT_ONCE", 1)
         agent = ChatAgent(_cfg())
         await _link(agent, db_session, farm["users"]["viewer"], platform="discord", channel="900", team=None)
         ask = lambda text: agent.handle_message(msg(text, platform="discord", channel="900", team=None))  # noqa: E731
