@@ -120,9 +120,19 @@ loaded on each track) converted to an AMS unit id.
   `GET /spoolman/inventory/slot-assignments/all` include `extruder_index`. The
   Spoolman assign response also has `slot_location_id`.
 
-When the slot has a bound location row (see sync-printers below), assigning
-also moves the spool there: `location_id` in the local inventory, the Spoolman
-`location` text in Spoolman mode. Un-assigning leaves the location alone.
+A spool's own place (`location_id` in the local inventory, the Spoolman `location`
+text in Spoolman mode) stays when it is assigned: it is where the spool is kept
+and goes back to. Older versions wrote the slot's name there; that name is taken
+off when the spool is assigned or un-assigned. A slot's location row still lists
+the spool in it (`spools`, `spool_count`).
+
+A spool can be in one place only: send `"move": true` with an assignment, and it
+leaves the slot it was in.
+
+A Bambu slot keeps the flow calibration (K value) chosen on the printer when no
+calibration is stored for the spool and the slot already held the same filament
+in the same color. Anything else goes back to the printer's default. The same
+holds for `POST /printers/{id}/slots/{ams}/{tray}/configure` without `cali_idx`.
 
 ## What is loaded
 
@@ -175,7 +185,7 @@ Lookups are case-insensitive and fold I/L to 1 and O to 0 after the prefix.
   the `external` holders, with parents linked. Rows are matched on
   `(kind, printer_id, ams_id, tray_id)`, so a second run only adds what is new.
   Names are `<printer>`, `<printer> - AMS A`, `<printer> - AMS A slot 2`,
-  `<printer> - HT 1`, `<printer> - External left`. Returns every printer-bound
+  `<printer> - AMS 3H slot 5` (H3C), `<printer> - AMS-B slot 2` (P3C), `<printer> - HT 1`, `<printer> - External left`. Returns every printer-bound
   location.
 
 ## Labels

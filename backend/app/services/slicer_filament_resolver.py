@@ -291,6 +291,23 @@ def reusable_slot_filament_id(
     return ""
 
 
+def slot_calibration(tray: dict | None, tray_info_idx: str | None, tray_color: str | None) -> int:
+    """The flow calibration (``cali_idx``) a slot keeps when nothing says which one its spool has, or -1 for the default.
+
+    The printer files calibrations under the filament id. So the one that is
+    chosen stays only when the slot already held that filament, and in the same
+    color: then linking a spool or saving the slot only describes what was in it.
+    """
+    if not tray or not tray_info_idx or (tray.get("tray_info_idx") or "").strip() != tray_info_idx:
+        return -1
+    if (tray.get("tray_color") or "")[:6].upper() != (tray_color or "").lstrip("#")[:6].upper():
+        return -1
+    try:
+        return max(-1, int(tray.get("cali_idx")))
+    except (TypeError, ValueError):
+        return -1
+
+
 async def resolve_slicer_filament(
     *,
     db: AsyncSession,

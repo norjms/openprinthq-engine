@@ -72,7 +72,11 @@ from backend.app.services.location_service import (
     resolve_spoolman_location_string,
 )
 from backend.app.services.printer_manager import PrinterManager, printer_manager
-from backend.app.services.slicer_filament_resolver import resolve_slicer_filament, reusable_slot_filament_id
+from backend.app.services.slicer_filament_resolver import (
+    resolve_slicer_filament,
+    reusable_slot_filament_id,
+    slot_calibration,
+)
 from backend.app.services.slot_nozzle import resolve_slot_nozzle
 from backend.app.services.spool_filament_preset import forget_spoolman_spool_own_preset, resolve_spoolman_preset
 from backend.app.services.spoolman import (
@@ -1940,9 +1944,9 @@ async def assign_spoolman_slot(
 
     Raises 404 if the printer does not exist or the spool is not found in Spoolman,
     and 409 (with ``allowed``) when ``extruder_index`` is not on the slot's
-    filament path. When the slot has a bound location row (created by
-    ``POST /inventory/locations/sync-printers``) the spool's Spoolman
-    ``location`` text is set to that location's name; otherwise it is untouched.
+    filament path. The spool's Spoolman ``location`` stays: it is where the
+    spool is kept, and where it goes back to. Only the name of a printer's slot,
+    which this used to write there, is taken off.
     """
 
     client = await _get_client(db)
@@ -1955,6 +1959,7 @@ async def assign_spoolman_slot(
     from backend.app.services.printer_hardware import (
         ExtruderNotAllowed,
         find_slot_location,
+        is_slot_place,
         resolve_assignment_extruder,
     )
 
@@ -2027,7 +2032,7 @@ async def assign_spoolman_slot(
             # commit while another move of the spool is writing (#1606 test).
             slot_location = await find_slot_location(db, body.printer_id, body.ams_id, body.tray_id)
             slot_location_id = slot_location.id if slot_location is not None else None
-            slot_location_name = slot_location.name if slot_location is not None else None
+            old_slot_place = await is_slot_place(db, spool.get("location"))
             await db.commit()
             slot_unlink_grace.forget_slot(body.printer_id, body.ams_id, body.tray_id)
         except Exception as exc:
@@ -2074,17 +2079,9 @@ async def assign_spoolman_slot(
 
     mapped = _map_spoolman_spool(spool)
 
-    # Move the spool to the slot's location row when one exists.
-    if slot_location_name is not None:
-        try:
-            await client.update_spool(spool_id=body.spoolman_spool_id, location=slot_location_name)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Spoolman location update to %r failed for spool %d: %s",
-                slot_location_name,
-                body.spoolman_spool_id,
-                exc,
-            )
+    if old_slot_place:
+        await _clear_slot_place(client, body.spoolman_spool_id)
+        mapped["storage_location"] = None
 
     # Fetch K-profiles before the MQTT try block so we can use async DB access.
     kp_rows_result = await db.execute(
@@ -2336,20 +2333,24 @@ async def assign_spoolman_slot(
                     body.tray_id,
                 )
             else:
-                # No stored K-profile for this spool — always reset the slot to
-                # Default K (cali_idx=-1). The live cali_idx belongs to whatever
-                # filament was there before, so preserving it would apply the
-                # wrong filament's calibration to the new spool.
+                # No stored K-profile for this spool. The calibration somebody
+                # chose on the printer stays when the slot already held this
+                # filament in this color; otherwise it belongs to what was there
+                # before, and the slot goes to Default K (cali_idx=-1).
+                kept_cali_idx = slot_calibration(
+                    _live_slot_tray(state, body.ams_id, body.tray_id), effective_tray_info_idx, tray_color
+                )
                 mqtt_client.extrusion_cali_sel(
                     ams_id=body.ams_id,
                     tray_id=body.tray_id,
-                    cali_idx=-1,
+                    cali_idx=kept_cali_idx,
                     filament_id=effective_tray_info_idx,
                     nozzle_diameter=nozzle_diameter,
                 )
                 logger.info(
-                    "No stored K-profile for Spoolman spool %d — reset slot to Default K (cali_idx=-1)",
+                    "No stored K-profile for Spoolman spool %d: the slot's calibration is cali_idx=%d now",
                     body.spoolman_spool_id,
+                    kept_cali_idx,
                 )
 
             # Read-back verification, as the built-in assign registers it (#2582):
@@ -2372,7 +2373,9 @@ async def assign_spoolman_slot(
                     tray_id=body.tray_id,
                     tray_info_idx=effective_tray_info_idx,
                     tray_color=tray_color,
-                    cali_idx=matching_kp.cali_idx if matching_kp and matching_kp.cali_idx is not None else -1,
+                    cali_idx=matching_kp.cali_idx
+                    if matching_kp and matching_kp.cali_idx is not None
+                    else kept_cali_idx,
                 )
                 # Fresh telemetry for the check to compare against.
                 mqtt_client.request_status_update()
@@ -2401,6 +2404,16 @@ async def assign_spoolman_slot(
     return response
 
 
+async def _clear_slot_place(client: SpoolmanClient, spool_id: int) -> bool:
+    """Take a slot's name off as the spool's place. Best effort: the slot itself is already written."""
+    try:
+        await client.update_spool_full(spool_id, clear_location=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not clear the slot's name as the place of Spoolman spool %d: %s", spool_id, exc)
+        return False
+    return True
+
+
 @router.delete("/slot-assignments/{spoolman_spool_id}")
 async def unassign_spoolman_slot(
     spoolman_spool_id: int = Path(..., gt=0),
@@ -2410,7 +2423,8 @@ async def unassign_spoolman_slot(
 ) -> dict:
     """Remove the local slot assignment for a Spoolman spool.
 
-    Spoolman's own ``spool.location`` field is NOT touched — it is user-managed.
+    Spoolman's own ``spool.location`` stays: it is where the spool is kept. Only
+    a slot's name, which assigning used to write there, is taken off.
     """
     client = await _get_client(db)
 
@@ -2439,6 +2453,10 @@ async def unassign_spoolman_slot(
     try:
         async with _translate_spoolman_errors():
             spool = await client.get_spool(spoolman_spool_id)
+        from backend.app.services.printer_hardware import is_slot_place
+
+        if await is_slot_place(db, spool.get("location")) and await _clear_slot_place(client, spoolman_spool_id):
+            spool = {**spool, "location": None}
         return _map_spoolman_spool(spool)
     except HTTPException as exc:
         if exc.status_code != 404:

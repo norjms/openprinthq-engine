@@ -94,7 +94,11 @@ from backend.app.services.location_service import (
     rename_location as rename_location_record,
 )
 from backend.app.services.material_number import apply_material_number_inheritance
-from backend.app.services.slicer_filament_resolver import resolve_slicer_filament, reusable_slot_filament_id
+from backend.app.services.slicer_filament_resolver import (
+    resolve_slicer_filament,
+    reusable_slot_filament_id,
+    slot_calibration,
+)
 from backend.app.services.slot_nozzle import resolve_slot_nozzle
 from backend.app.services.spool_csv import (
     MAX_CSV_IMPORT_BYTES,
@@ -384,23 +388,28 @@ async def apply_spool_to_slot_via_mqtt(
             nozzle_diameter=nozzle_diameter,
         )
     else:
-        # No stored K-profile for this spool — always reset the slot to Default
-        # K (cali_idx=-1). The live cali_idx on the slot belongs to whatever
-        # filament was there before, so preserving it would apply the wrong
-        # filament's calibration to the new spool. Default K is the firmware's
-        # documented "no specific profile" value (see BambuClient.extrusion_cali_sel
-        # docstring).
-        cali_filament_id = spool.slicer_filament or effective_tray_info_idx
+        # No stored K-profile for this spool. The calibration somebody chose on
+        # the printer stays when the slot already held this filament in this
+        # color; otherwise it belongs to what was there before, and the slot goes
+        # to Default K (cali_idx=-1), the firmware's documented "no specific
+        # profile" value (see BambuClient.extrusion_cali_sel docstring).
+        from backend.app.services.spool_relocation import _live_tray
+
+        kept_cali_idx = slot_calibration(_live_tray(printer_id, ams_id, tray_id), effective_tray_info_idx, tray_color)
+        cali_filament_id = (
+            effective_tray_info_idx if kept_cali_idx >= 0 else spool.slicer_filament or effective_tray_info_idx
+        )
         client.extrusion_cali_sel(
             ams_id=ams_id,
             tray_id=tray_id,
-            cali_idx=-1,
+            cali_idx=kept_cali_idx,
             filament_id=cali_filament_id,
             nozzle_diameter=nozzle_diameter,
         )
         logger.info(
-            "No stored K-profile for spool %d — reset slot to Default K (cali_idx=-1)",
+            "No stored K-profile for spool %d: the slot's calibration is cali_idx=%d now",
             spool.id,
+            kept_cali_idx,
         )
 
     # Register a read-back verification so the next AMS pushes can confirm the
@@ -409,7 +418,7 @@ async def apply_spool_to_slot_via_mqtt(
     # the Default-K reset above), and the client fires on_assignment_verified
     # on match/timeout. Colour is informational only — the match keys on the
     # filament id the slicer echoes back.
-    verify_cali_idx = matching_kp.cali_idx if (matching_kp and matching_kp.cali_idx is not None) else -1
+    verify_cali_idx = matching_kp.cali_idx if (matching_kp and matching_kp.cali_idx is not None) else kept_cali_idx
     client.register_assignment_verification(
         ams_id=ams_id,
         tray_id=tray_id,
@@ -672,6 +681,23 @@ async def _ensure_spoolman_client(settings: dict[str, str]) -> SpoolmanClient | 
     return client
 
 
+def _slot_of(location: Location) -> tuple[int, int, int] | None:
+    """(printer, ams, tray) of a printer slot's location row, else None."""
+    if location.kind not in ("ams_slot", "external") or location.printer_id is None or location.ams_id is None:
+        return None
+    return location.printer_id, location.ams_id, location.tray_id or 0
+
+
+async def _loaded_by_slot(db: AsyncSession, *, spoolman: bool) -> dict[tuple[int, int, int], int]:
+    """Which spool each slot holds. A loaded spool's own place is its shelf, not the slot."""
+    from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+
+    model = SpoolmanSlotAssignment if spoolman else SpoolAssignment
+    spool_id = SpoolmanSlotAssignment.spoolman_spool_id if spoolman else SpoolAssignment.spool_id
+    rows = await db.execute(select(model.printer_id, model.ams_id, model.tray_id, spool_id))
+    return {(printer, ams, tray): spool for printer, ams, tray, spool in rows}
+
+
 async def _spool_counts_for_locations(
     db: AsyncSession,
     locations: list[Location],
@@ -710,11 +736,13 @@ async def _spool_counts_for_locations(
                     except ValueError:
                         continue
                     by_key[key] = by_key.get(key, 0) + 1
-                return {loc.id: by_key.get(loc.name_key, 0) for loc in locations}
+                loaded = await _loaded_by_slot(db, spoolman=True)
+                return {loc.id: by_key.get(loc.name_key, 0) or int(_slot_of(loc) in loaded) for loc in locations}
 
     counts: dict[int, int] = {}
+    loaded = await _loaded_by_slot(db, spoolman=False)
     for loc in locations:
-        counts[loc.id] = await count_internal_spools_at_location(db, loc.id)
+        counts[loc.id] = await count_internal_spools_at_location(db, loc.id) or int(_slot_of(loc) in loaded)
     return counts
 
 
@@ -945,6 +973,10 @@ async def get_location_by_code(
             select(Spool.id).where(Spool.location_id == location.id, Spool.archived_at.is_(None)).order_by(Spool.id)
         )
         spool_ids = [r[0] for r in rows.all()]
+    if (slot := _slot_of(location)) is not None:
+        held = (await _loaded_by_slot(db, spoolman=source == "spoolman")).get(slot)
+        if held is not None and held not in spool_ids:
+            spool_ids.append(held)
 
     printer_name = None
     if location.printer_id is not None:
@@ -1005,10 +1037,12 @@ async def sync_printer_locations(
         for slot in paths["slots"]:
             ams_id, tray_id = slot["ams_id"], slot["tray_id"]
             if ams_id == hw.EXTERNAL_AMS_ID:
-                name = f"{printer.name} - {hw.slot_label(ams_id, tray_id, count, paths['toolhead_count'])}"
+                name = (
+                    f"{printer.name} - {hw.slot_label(ams_id, tray_id, count, paths['toolhead_count'], paths['rack'])}"
+                )
                 loc = await _upsert("external", printer.id, ams_id, tray_id, name, printer_loc)
-                if paths["toolhead_count"] and loc.name == f"{printer.name} - External":
-                    # Made before the hub knew this printer has a spool per toolhead. Its code stays.
+                if (paths["toolhead_count"] or paths["rack"]) and loc.name == f"{printer.name} - External":
+                    # Made before the hub knew this printer has a spool per toolhead or hotend. Its code stays.
                     assign_location_name(loc, await _unique_name(name))
                 continue
             unit = unit_locs.get(ams_id)
@@ -1017,14 +1051,13 @@ async def sync_printer_locations(
                     "ams", printer.id, ams_id, None, f"{printer.name} - {hw.unit_label(ams_id)}", printer_loc
                 )
                 unit_locs[ams_id] = unit
-            await _upsert(
-                "ams_slot",
-                printer.id,
-                ams_id,
-                tray_id,
-                f"{printer.name} - {hw.slot_label(ams_id, tray_id, count)}",
-                unit,
-            )
+                if unit.name == f"{printer.name} - AMS {ams_id}":
+                    # Made before the units with a rack had a name. Its code stays, and so do the slots' below.
+                    assign_location_name(unit, await _unique_name(f"{printer.name} - {hw.unit_label(ams_id)}"))
+            name = f"{printer.name} - {hw.slot_label(ams_id, tray_id, count)}"
+            loc = await _upsert("ams_slot", printer.id, ams_id, tray_id, name, unit)
+            if loc.name == f"{printer.name} - AMS {ams_id} slot {tray_id + 1}" and loc.name != name:
+                assign_location_name(loc, await _unique_name(name))
 
     try:
         await db.commit()
@@ -2742,7 +2775,7 @@ async def assign_spool(
     from backend.app.models.printer import Printer
     from backend.app.services.printer_hardware import (
         ExtruderNotAllowed,
-        find_slot_location,
+        is_slot_place,
         resolve_assignment_extruder,
     )
 
@@ -2755,7 +2788,6 @@ async def assign_spool(
             )
         except ExtruderNotAllowed as exc:
             return JSONResponse(status_code=409, content={"detail": str(exc), "allowed": exc.allowed})
-    slot_location = await find_slot_location(db, data.printer_id, data.ams_id, data.tray_id)
 
     # 2. Get current AMS tray state for fingerprint + existing filament ID.
     # tray_state: Bambu firmware reports 11=loaded, 9=empty, 10=spool present
@@ -2875,11 +2907,11 @@ async def assign_spool(
                 extruder_index=extruder_index,
             )
             db.add(assignment)
-            # Installing a spool moves it to the slot's location row when one exists
-            # (see POST /inventory/locations/sync-printers). Un-assigning leaves it.
-            if slot_location is not None:
-                spool.location_id = slot_location.id
-                spool.storage_location = slot_location.name
+            # The spool's place stays: it is where the spool is kept. Only a slot's
+            # name, which installing used to write there, is taken off.
+            if await is_slot_place(db, spool.storage_location):
+                spool.location_id = None
+                spool.storage_location = None
             await spool_swaps.record_assignment(
                 db, data.printer_id, data.ams_id, data.tray_id, data.spool_id, spool_swaps.INVENTORY
             )
@@ -3045,6 +3077,12 @@ async def unassign_spool(
         if not assignment:
             raise HTTPException(404, "Assignment not found")
 
+        from backend.app.services.printer_hardware import is_slot_place
+
+        spool = await db.get(Spool, assignment.spool_id)
+        if spool is not None and await is_slot_place(db, spool.storage_location):
+            spool.location_id = None
+            spool.storage_location = None
         await db.delete(assignment)
         await db.commit()
 
