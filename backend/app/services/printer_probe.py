@@ -142,6 +142,10 @@ async def _check(client: httpx.AsyncClient, ip: str, transport: str, port: int) 
         resp = await _get(client, ip, port, "/rr_status?type=1")
         if resp is not None and resp.status == 200 and isinstance(resp.body, dict) and "status" in resp.body:
             return True
+        if resp is not None and resp.status == 401:  # it has a password: only its sign-in answers
+            resp = await _get(client, ip, port, "/rr_connect?password=reprap")
+            if resp is not None and isinstance(resp.body, dict) and "err" in resp.body:
+                return True
         resp = await _get(client, ip, port, "/machine/status")
         return resp is not None and resp.status == 200 and isinstance(resp.body, dict) and "state" in resp.body
     if transport == "snapmaker":

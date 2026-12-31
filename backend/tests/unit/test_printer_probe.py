@@ -181,8 +181,8 @@ async def test_a_duet_s_password_is_tried_and_the_session_closed():
 
     def handler(request):
         asked.append(request.url.path)
-        if request.url.path == "/rr_status":
-            return httpx.Response(200, json={"status": "I"})
+        if request.url.path == "/rr_status":  # with a password it says nothing before the sign-in
+            return httpx.Response(401)
         if request.url.path == "/rr_connect":
             return httpx.Response(200, json={"err": 0 if request.url.params["password"] == "p@ss&1" else 1})
         return httpx.Response(200, json={"err": 0})
