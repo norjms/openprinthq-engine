@@ -5,9 +5,10 @@ Provides endpoints for discovering Bambu Lab printers on the local network.
 Supports both SSDP discovery (for native installs) and subnet scanning (for Docker).
 """
 
+import ipaddress
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from backend.app.core.auth import RequirePermissionIfAuthEnabled
@@ -47,6 +48,34 @@ class SubnetScanRequest(BaseModel):
 
     subnet: str  # CIDR notation, e.g., "192.168.1.0/24"
     timeout: float = 1.0  # Connection timeout per host
+
+
+def _network(typed: str) -> str:
+    """The network to scan as somebody typed it, or a 400 that says how to write one.
+
+    A scan of something else ended at once and found nothing, as if no printer were there (OPHQ-339).
+    """
+    typed = typed.strip()
+    try:
+        network = ipaddress.ip_network(typed, strict=False)
+    except ValueError:
+        raise HTTPException(
+            400,
+            {
+                "code": "not_a_network",
+                "message": f'"{typed[:60]}" is not a network. Write it like 192.168.1.0/24, or one address '
+                "like 192.168.1.50.",
+            },
+        ) from None
+    if network.version != 4 or network.prefixlen < 16:
+        raise HTTPException(
+            400,
+            {
+                "code": "network_too_large",
+                "message": f"{network} is too large to scan. Pick a part of it, like 192.168.1.0/24.",
+            },
+        )
+    return str(network)
 
 
 class SubnetScanStatus(BaseModel):
@@ -158,10 +187,11 @@ async def start_subnet_scan(
     Args:
         request: Subnet to scan in CIDR notation (e.g., "192.168.1.0/24")
     """
+    network = _network(request.subnet)
     # Start scan in background
     spawn_background_task(
-        subnet_scanner.scan_subnet(request.subnet, request.timeout),
-        name=f"subnet-scan-{request.subnet}",
+        subnet_scanner.scan_subnet(network, request.timeout),
+        name=f"subnet-scan-{network}",
     )
 
     # Return immediate status
@@ -212,9 +242,10 @@ async def start_klipper_scan(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.DISCOVERY_SCAN),
 ):
     """Start a subnet scan for Klipper/Moonraker printers (port 7125)."""
+    network = _network(request.subnet)
     spawn_background_task(
-        moonraker_scanner.scan_subnet(request.subnet, request.timeout),
-        name=f"moonraker-scan-{request.subnet}",
+        moonraker_scanner.scan_subnet(network, request.timeout),
+        name=f"moonraker-scan-{network}",
     )
     scanned, total = moonraker_scanner.progress
     return SubnetScanStatus(
@@ -280,9 +311,8 @@ async def start_others_scan(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.DISCOVERY_SCAN),
 ):
     """Start a subnet scan for printers that are neither Bambu Lab's nor Klipper's."""
-    spawn_background_task(
-        other_scanner.scan_subnet(request.subnet, request.timeout), name=f"others-scan-{request.subnet}"
-    )
+    network = _network(request.subnet)
+    spawn_background_task(other_scanner.scan_subnet(network, request.timeout), name=f"others-scan-{network}")
     return _others_status()
 
 

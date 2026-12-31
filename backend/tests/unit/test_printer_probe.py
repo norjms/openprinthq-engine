@@ -77,6 +77,7 @@ async def test_nothing_answers_gives_no_suggestions():
     r = await _probe(_refuse_all, "192.168.1.250", "klipper", 7125)
     assert r == {
         "ok": False,
+        "key_ok": None,
         "connection_type": "klipper",
         "port": 7125,
         "label": "Klipper (Moonraker)",
@@ -141,3 +142,56 @@ async def test_other_programs_on_a_printer_s_port_are_no_printers():
         assert {"connection_type": kind, "port": port} not in [
             {k: s[k] for k in ("connection_type", "port")} for s in r["suggestions"]
         ]
+
+
+# -- the key or password (OPHQ-339): a wrong one was saved without a word --------------------------------------------
+
+
+def _asks_for(key: str, path: str, refused: int = 401):
+    def handler(request):
+        let_in = request.headers.get("x-api-key") == key
+        if request.url.path == "/api/version" and not let_in:
+            return httpx.Response(refused, headers={"WWW-Authenticate": 'Digest realm="Printer API"'}, text="")
+        if request.url.path == path:
+            if not let_in:
+                return httpx.Response(refused, json={"error": {"code": refused, "message": "Unauthorized"}})
+            return httpx.Response(200, json={"text": "OctoPrint 1.10", "result": {"klippy_state": "ready"}})
+        return httpx.Response(404, json={})
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    ("kind", "path", "refused"),
+    [("prusalink", "/api/v1/status", 401), ("octoprint", "/api/version", 403), ("klipper", "/server/info", 401)],
+)
+async def test_a_wrong_or_missing_key_is_said_and_the_right_one_too(kind, path, refused):
+    handler = _asks_for("right", path, refused)
+    for key, ok in (("right", True), (" right ", True), ("wrong", False), ("", False), (None, False)):
+        r = await _probe(handler, "192.0.2.9", kind, 80, key)
+        assert (r["ok"], r["key_ok"]) == (True, ok), (kind, key)
+
+
+async def test_a_printer_that_asks_for_no_key_is_fine_without_one():
+    assert (await _probe(_u1_handler, "192.0.2.9", "klipper", 7125))["key_ok"] is True
+
+
+async def test_a_duet_s_password_is_tried_and_the_session_closed():
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        if request.url.path == "/rr_status":  # with a password it says nothing before the sign-in
+            return httpx.Response(401)
+        if request.url.path == "/rr_connect":
+            return httpx.Response(200, json={"err": 0 if request.url.params["password"] == "p@ss&1" else 1})
+        return httpx.Response(200, json={"err": 0})
+
+    assert (await _probe(handler, "192.0.2.9", "duet", 80, "p@ss&1"))["key_ok"] is True
+    assert asked[-1] == "/rr_disconnect"
+    assert (await _probe(handler, "192.0.2.9", "duet", 80, "nope"))["key_ok"] is False
+
+
+async def test_a_printer_without_a_key_to_try_says_nothing_about_it():
+    r = await _probe(_refuse_all, "192.0.2.9", "flashforge", 8899, "x", tcp_open=True)
+    assert r["ok"] is True and r["key_ok"] is None

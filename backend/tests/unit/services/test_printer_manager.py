@@ -719,6 +719,23 @@ class TestPrinterManager:
             mock_instance.disconnect.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_test_connection_says_when_the_printer_sends_nothing(self, manager):
+        """OPHQ-339: with a wrong serial number the printer lets us in and never says a word."""
+        with patch("backend.app.services.printer_manager.BambuMQTTClient") as MockClient:
+            client = MockClient.return_value
+            client.state.connected = True
+            client.report_messages_since_connect = 0
+            with (
+                patch.object(manager, "PROBE_REPORT_SECONDS", 0.2),
+                patch.object(manager, "PROBE_POLL_INTERVAL_SECONDS", 0.05),
+            ):
+                result = await manager.test_connection("192.168.1.100", "00M09A123456780", "12345678")
+                assert result["success"] is True and result["heard"] is False
+                client.report_messages_since_connect = 1
+                result = await manager.test_connection("192.168.1.100", "00M09A123456789", "12345678")
+                assert result["heard"] is True
+
+    @pytest.mark.asyncio
     async def test_test_connection_polls_and_returns_early_on_connect(self, manager):
         """#1445: a slow printer that finishes its handshake mid-probe must
         not be reported as a failure. Previously a fixed 2s sleep meant P1S

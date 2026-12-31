@@ -2474,6 +2474,20 @@ async def run_migrations(conn):
         event.remove(sync_conn, "before_cursor_execute", _pg_ddl_if_not_exists)
 
 
+async def _short_bambu_model_names(conn) -> None:
+    """A Bambu Lab printer added from the hub carried the slicer's name for its model ("Bambu Lab X1 Carbon"), which
+    none of the checks for what it can do knew (OPHQ-339). New ones are written the short way."""
+    from sqlalchemy import text
+
+    from backend.app.utils.printer_models import bambu_model_name
+
+    rows = await conn.execute(text("SELECT id, model FROM printers WHERE connection_type = 'bambu'"))
+    for printer_id, model in rows.fetchall():
+        name = bambu_model_name(model)
+        if name and name != model:
+            await conn.execute(text("UPDATE printers SET model = :m WHERE id = :i"), {"m": name, "i": printer_id})
+
+
 async def _run_migrations(conn):
     """Run all schema migrations and data backfills on startup.
 
@@ -5567,6 +5581,8 @@ async def _run_migrations(conn):
     # columns hold connection details for the latter. Existing rows default to
     # "bambu" so behaviour is unchanged.
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN connection_type VARCHAR(20) DEFAULT 'bambu'")
+    await _short_bambu_model_names(conn)
+
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN moonraker_port INTEGER DEFAULT 7125")
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN moonraker_api_key VARCHAR(255)")
 
