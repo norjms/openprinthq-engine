@@ -52,6 +52,7 @@ APPLIED: frozenset[tuple[str, str]] = frozenset(
         ("print_queue", "archive_id"),
         ("project_bom_items", "archive_id"),
         ("spool_usage_history", "archive_id"),
+        ("spoolman_waiting_usage", "archive_id"),
         # spool
         ("spool_usage_history", "spool_id"),
         ("telegram_pending_verdicts", "archive_id"),
@@ -89,6 +90,7 @@ APPLIED: frozenset[tuple[str, str]] = frozenset(
         # printing, charging its filament to the deleted printer's spools.
         ("active_print_sessions", "printer_id"),
         ("active_print_spoolman", "printer_id"),
+        ("spoolman_waiting_usage", "printer_id"),
         ("pipeline_jobs", "assigned_printer_id"),
         ("slicer_pipelines", "target_printer_id"),
         # A deleted printer's spools would stay "assigned" to it (SA-1).

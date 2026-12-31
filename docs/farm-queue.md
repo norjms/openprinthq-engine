@@ -4,6 +4,18 @@ These features make the queue behave like a print farm's dispatcher. They apply 
 printer model (`target_model`) or a printer group (`target_group_id`); an item pinned to one printer keeps
 the existing start-time checks.
 
+## Which printer a file fits, and the plate
+
+Every job is checked against its printer when it is added, when it is moved and before it starts
+(`backend/app/utils/file_fits.py`). The machine comes from the slicer's `printer_model`: stored for a 3MF, read from the
+file for plain G-code. A Bambu Lab file never goes to another make, two makes never share a file, and two machines of one
+make that the engine knows by name don't either. A file or a printer that doesn't say what it is passes. A refused job is
+a 400 with the reason; one that is in the queue already waits with it and leaves its printer free for the others.
+
+`require_plate_clear` (on for a new installation) keeps the next job from starting until the plate is marked as cleared:
+`POST /api/v1/printers/{id}/clear-plate`, the printer's own screen where that is supported, or an automatic eject. An
+installation that had printers before this was the default keeps its old behaviour.
+
 ## Hardware matching
 
 When the scheduler looks for an idle printer for an item, each candidate must fit the file:

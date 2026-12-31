@@ -104,6 +104,7 @@ def _fake_state(**overrides):
         "wired_network": None,
         "ams_filament_backup": None,
         "developer_mode": None,
+        "late_refusal": None,
         "nozzles": [],
         "ams_extruder_map": {},
         "print_ams_mapping": None,

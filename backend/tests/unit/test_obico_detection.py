@@ -782,7 +782,7 @@ class TestCheckPrinterUsesCachedFrameUrl:
 
         mock_client.get.assert_not_called()
         assert svc._last_error is not None
-        assert "bambuddy_internal_url" in svc._last_error
+        assert "no address is set" in svc._last_error
 
     @pytest.mark.asyncio
     async def test_successful_cycle_clears_previous_error(self):
@@ -916,7 +916,7 @@ class TestNoVerdictIsNotSafe:
 
         entry = svc.get_per_printer()[1]
         assert entry["class"] == "error"
-        assert "External URL" in entry["error"]
+        assert "no address is set" in entry["error"]
 
     @pytest.mark.asyncio
     async def test_a_recovered_printer_goes_back_to_a_real_verdict(self):

@@ -142,7 +142,7 @@ class AppSettings(BaseModel):
     check_printer_firmware: bool = Field(default=True, description="Check for printer firmware updates from Bambu Lab")
     include_beta_updates: bool = Field(default=False, description="Include beta/prerelease versions in update checks")
     announcements_enabled: bool = Field(
-        default=True, description="Fetch announcements from the Bambuddy maintainers (a signed file on GitHub)"
+        default=False, description="Fetch announcements from the Bambuddy maintainers (a signed file on GitHub)"
     )
     announcements_all_users: bool = Field(
         default=False, description="Show announcements to every signed-in user, not only administrators"
@@ -519,7 +519,7 @@ class AppSettings(BaseModel):
 
     # Plate-clear confirmation for queue scheduling
     require_plate_clear: bool = Field(
-        default=False,
+        default=True,
         description="Require per-printer plate-clear confirmation before starting queued prints on finished printers",
     )
     prusa_screen_clears_plate: bool = Field(

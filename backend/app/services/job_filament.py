@@ -7,7 +7,9 @@ says how much each of its tools takes, so with the two together a job can be cha
   up to that length, because a color that only comes at the top was not used yet;
 * it reports none: the file's own figures, and for a job that ended early the part of them the progress stands for.
 
-Only a job from the hub's queue has a file here. The file's tools are not always the toolheads: a project with eight
+A job from the hub's queue has its file here. For one started elsewhere, on the printer or from a slicer, the printer is
+asked: Moonraker and OctoPrint read a file's filament per tool, and a Duet counts what it fed (``outside_job_lengths``).
+PrusaLink says nothing, so a print started on the printer itself is not charged there. The file's tools are not always the toolheads: a project with eight
 filaments prints on a Snapmaker U1's four through the map the job was sent with.
 """
 
@@ -230,4 +232,54 @@ async def queued_job_lengths(db, item, data: dict) -> dict[int, float] | None:
         )
     except Exception as exc:  # noqa: BLE001 - accounting must not break print-complete handling
         logger.warning("Queue item %s: could not read what each toolhead used: %s", item.id, exc)
+        return None
+
+
+def _numbers(value) -> dict[int, float]:
+    """``{tool: amount}`` of a list or of ``{"tool0": ...}``-style keys, without the tools that take nothing."""
+    pairs = enumerate(value) if isinstance(value, list) else value.items() if isinstance(value, dict) else ()
+    out: dict[int, float] = {}
+    for tool, amount in pairs:
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount > 0:
+            out[int(tool)] = float(amount)
+    return out
+
+
+async def outside_job_lengths(printer, data: dict) -> dict[int, float] | None:
+    """Millimeters per toolhead for a job the hub did not send, from what the printer knows of it. Never raises."""
+    if data.get("_reconciled"):
+        return None
+    try:
+        measured = data.get("filament_used_mm")
+        measured = float(measured) if isinstance(measured, (int, float)) and measured > 0 else None
+        heads = data.get("toolheads_used") or []
+        shares = _numbers(data.get("planned_filament_mm"))
+        if not shares and measured and len(set(heads)) > 1:
+            # Moonraker gives grams per tool: the same division, near enough, between spools of one print.
+            from backend.app.services.klipper import moonraker_files
+
+            told = await moonraker_files.file_info(
+                printer.ip_address,
+                str(data.get("filename") or ""),
+                port=printer.moonraker_port or 7125,
+                api_key=printer.moonraker_api_key,
+            )
+            shares = _numbers((told or {}).get("filament_weights"))
+        if not shares:
+            return None
+        if measured:
+            lengths = _scaled(shares, measured)
+        elif data.get("status", "completed") == "completed":
+            lengths = shares
+        else:
+            part = min(max(float(data.get("last_progress") or 0), 0.0), 100.0) / 100.0
+            lengths = {tool: mm * part for tool, mm in shares.items()}
+        by_head = _to_heads(lengths, _int_list(data.get("toolhead_map")))
+        if heads and measured and data.get("status") != "completed":
+            # A job that ended early did not reach every color: only the toolheads that ran are charged.
+            ran = {head: mm for head, mm in by_head.items() if head in heads}
+            by_head = _scaled(ran, measured)
+        return {head: mm for head, mm in by_head.items() if mm > 0} or None
+    except Exception as exc:  # noqa: BLE001 - accounting must not break print-complete handling
+        logger.warning("Printer %s: could not tell what each toolhead used: %s", getattr(printer, "id", None), exc)
         return None

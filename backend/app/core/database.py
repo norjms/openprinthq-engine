@@ -741,6 +741,7 @@ async def init_db():
         spoolbuddy_device,
         spoolman_k_profile,
         spoolman_slot_assignment,
+        spoolman_waiting_usage,
         user,
         user_email_pref,
         user_otp_code,
@@ -2471,6 +2472,20 @@ async def run_migrations(conn):
         await _run_migrations(conn)
     finally:
         event.remove(sync_conn, "before_cursor_execute", _pg_ddl_if_not_exists)
+
+
+async def _short_bambu_model_names(conn) -> None:
+    """A Bambu Lab printer added from the hub carried the slicer's name for its model ("Bambu Lab X1 Carbon"), which
+    none of the checks for what it can do knew (OPHQ-339). New ones are written the short way."""
+    from sqlalchemy import text
+
+    from backend.app.utils.printer_models import bambu_model_name
+
+    rows = await conn.execute(text("SELECT id, model FROM printers WHERE connection_type = 'bambu'"))
+    for printer_id, model in rows.fetchall():
+        name = bambu_model_name(model)
+        if name and name != model:
+            await conn.execute(text("UPDATE printers SET model = :m WHERE id = :i"), {"m": name, "i": printer_id})
 
 
 async def _run_migrations(conn):
@@ -5566,6 +5581,8 @@ async def _run_migrations(conn):
     # columns hold connection details for the latter. Existing rows default to
     # "bambu" so behaviour is unchanged.
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN connection_type VARCHAR(20) DEFAULT 'bambu'")
+    await _short_bambu_model_names(conn)
+
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN moonraker_port INTEGER DEFAULT 7125")
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN moonraker_api_key VARCHAR(255)")
 
@@ -5939,6 +5956,7 @@ async def _run_migrations(conn):
     # the seeded rows, then name the spools that came in without one.
     await _migrate_relabel_bambu_silk_plus_colors(conn)
     await _migrate_fill_rfid_color_names(conn)
+    await _migrate_plate_clear_default(conn)
 
     # Migration: drop the AMS slot markers an older Bambuddy wrote into
     # Spoolman and the location sync then imported as storage locations.
@@ -6172,6 +6190,8 @@ async def _run_migrations(conn):
         conn,
         "CREATE UNIQUE INDEX IF NOT EXISTS ix_print_log_entries_confirm_token ON print_log_entries (confirm_token)",
     )
+
+    await _migrate_energy_estimated(conn)
 
     # Migration: each plate's estimate on the archive (#3375). Nullable, no
     # default; filled from the archived 3MF after startup
@@ -8023,6 +8043,47 @@ async def _migrate_fill_rfid_color_names(conn) -> None:
         if named:
             logger.info("Named %d RFID-added spool(s) from the colour catalogue", named)
         await conn.execute(text('INSERT INTO settings ("key", value) VALUES (:k, :v)'), {"k": flag, "v": "true"})
+
+
+async def _migrate_energy_estimated(conn) -> None:
+    """A run's power that is a guess says so (OPHQ-350). Rows from before are
+    the ones that hold exactly the guess: 100 watts for the time the print
+    took, with no reading of a plug."""
+    from sqlalchemy import text
+
+    await _safe_execute(conn, "ALTER TABLE print_log_entries ADD COLUMN energy_estimated BOOLEAN")
+    async with conn.begin_nested():
+        await conn.execute(
+            text(
+                "UPDATE print_log_entries SET energy_estimated = :yes WHERE energy_estimated IS NULL"
+                " AND energy_kwh IS NOT NULL AND energy_start_kwh IS NULL AND duration_seconds IS NOT NULL"
+                " AND ABS(energy_kwh - duration_seconds * 0.1 / 3600.0) < 0.001"
+            ),
+            {"yes": True},
+        )
+        await conn.execute(
+            text("UPDATE print_log_entries SET energy_estimated = :no WHERE energy_estimated IS NULL"), {"no": False}
+        )
+
+
+async def _migrate_plate_clear_default(conn) -> None:
+    """Write down whether queued jobs wait for a cleared plate (OPHQ).
+
+    New installs wait: without it the next job starts on top of the last
+    print. An install that already has printers and never chose keeps what it
+    did until now, which was not to wait, as its queue would stop otherwise.
+    """
+    from sqlalchemy import text
+
+    async with conn.begin_nested():
+        chosen = (await conn.execute(text("SELECT 1 FROM settings WHERE \"key\" = 'require_plate_clear'"))).first()
+        if chosen:
+            return
+        in_use = (await conn.execute(text("SELECT 1 FROM printers LIMIT 1"))).first()
+        await conn.execute(
+            text('INSERT INTO settings ("key", value) VALUES (:k, :v)'),
+            {"k": "require_plate_clear", "v": "false" if in_use else "true"},
+        )
 
 
 async def _migrate_backfill_variant_groups(conn) -> None:

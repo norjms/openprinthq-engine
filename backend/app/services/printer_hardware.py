@@ -26,6 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.models.location import Location
 from backend.app.models.printer import Printer
 from backend.app.models.printer_hardware import PrinterFilamentPath, PrinterNozzle
+from backend.app.services.location_service import is_ams_slot_location, location_name_key
+from backend.app.utils.tray_ids import AMS3H_UNIT_ID, P3C_AMS_UNIT_ID, external_tray_id as external_input_id
 
 logger = logging.getLogger(__name__)
 
@@ -501,16 +503,22 @@ def toolhead_count(state: Any) -> int:
     return len(trays) if isinstance(trays, list) else 0
 
 
-def slot_label(ams_id: int, tray_id: int, nozzle_count: int = 1, toolheads: int = 0) -> str:
+#: The units of the printers with a hotend rack, as Bambu Studio names them. The number is not a letter's.
+_RACK_UNITS = {AMS3H_UNIT_ID: "AMS 3H", P3C_AMS_UNIT_ID: "AMS-B"}
+
+
+def slot_label(ams_id: int, tray_id: int, nozzle_count: int = 1, toolheads: int = 0, rack: bool = False) -> str:
     if ams_id == EXTERNAL_AMS_ID:
         if toolheads:
             return f"Toolhead {tray_id + 1}"
+        if rack:  # one holder per hotend: input 255 feeds hotend 1, 247 hotend 9
+            return f"External H{256 - external_input_id(tray_id)}"
         if nozzle_count >= 2:
             return "External left" if tray_id == 0 else "External right"
         return "External" if tray_id == 0 else f"External {tray_id + 1}"
     if ams_id >= 128:
         return f"HT {ams_id - 128 + 1}"
-    return f"AMS {_ams_letter(ams_id)} slot {tray_id + 1}"
+    return f"{unit_label(ams_id)} slot {tray_id + 1}"
 
 
 def unit_label(ams_id: int) -> str:
@@ -518,7 +526,7 @@ def unit_label(ams_id: int) -> str:
         return "External"
     if ams_id >= 128:
         return f"HT {ams_id - 128 + 1}"
-    return f"AMS {_ams_letter(ams_id)}"
+    return _RACK_UNITS.get(ams_id) or f"AMS {_ams_letter(ams_id)}"
 
 
 def _ams_type(ams_id: int) -> str:
@@ -650,7 +658,8 @@ async def compute_filament_paths(db: AsyncSession, printer: Printer) -> dict:
             for tid in [0] if row.ams_id >= 128 else [0, 1, 2, 3]:
                 _add((row.ams_id, tid))
     heads = toolhead_count(state)
-    for tid in range(heads or (2 if count >= 2 else 1)):
+    rack = any(ams_id in _RACK_UNITS for ams_id, _ in slot_keys)
+    for tid in range(heads or (2 if count >= 2 or rack else 1)):
         _add((EXTERNAL_AMS_ID, tid))
 
     manual_slot = {(r.ams_id, r.tray_id): r for r in manual if r.tray_id is not None}
@@ -662,7 +671,7 @@ async def compute_filament_paths(db: AsyncSession, printer: Printer) -> dict:
         sp = SlotPath(
             ams_id=ams_id,
             tray_id=tray_id,
-            label=slot_label(ams_id, tray_id, count, heads),
+            label=slot_label(ams_id, tray_id, count, heads, rack),
             ams_type=_ams_type(ams_id),
         )
         row = manual_slot.get((ams_id, tray_id)) or manual_unit.get(ams_id)
@@ -689,6 +698,7 @@ async def compute_filament_paths(db: AsyncSession, printer: Printer) -> dict:
     return {
         "nozzle_count": count,
         "toolhead_count": heads,
+        "rack": rack,
         "track_switch": {
             "installed": switch["installed"],
             "source": switch["source"],
@@ -762,6 +772,26 @@ async def replace_manual_paths(
 # ---------------------------------------------------------------------------
 # Slot locations
 # ---------------------------------------------------------------------------
+
+
+async def is_slot_place(db: AsyncSession, place: str | None) -> bool:
+    """Whether a spool's place is only the name of a printer's slot.
+
+    Putting a spool in a slot used to write the slot's name as its place, which
+    lost the shelf it came from, and it stayed there once the spool was out
+    (OPHQ-353). It no longer does; what was written before is recognized here.
+    """
+    if not place or not place.strip():
+        return False
+    if is_ams_slot_location(place) or re.search(r" - AMS (32|33)( slot \d+)?$", place):
+        # The second: what the rack units were called before they had a name.
+        return True
+    try:
+        key = location_name_key(place)
+    except ValueError:
+        return False
+    found = await db.execute(select(Location.id).where(Location.name_key == key, Location.printer_id.is_not(None)))
+    return found.scalars().first() is not None
 
 
 async def find_slot_location(db: AsyncSession, printer_id: int, ams_id: int, tray_id: int) -> Location | None:

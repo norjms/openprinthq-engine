@@ -112,7 +112,9 @@ _MAX_PROBE_FILENAME_LENGTH = 255
 class StorageVerdict:
     """Whether an FTPS sweep for this print's file is worth running.
 
-    ``reachable`` False always carries a ``reason``; True never does.
+    ``reachable`` False always carries a ``reason`` here; True never does. The
+    print-start handler makes one of its own without a reason, for a printer
+    that isn't a Bambu Lab one and has no such file service.
 
     ``probe_filename`` is the exact name the dispatch gave, present only on an
     unreachable verdict and only when the URL named a ``.3mf``. It is the

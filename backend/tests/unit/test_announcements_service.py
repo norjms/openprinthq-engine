@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import pytest_asyncio
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select
@@ -284,10 +285,25 @@ class TestReadState:
         assert not await svc.mark_read(db_session, "nope", None)
 
 
+@pytest_asyncio.fixture
+async def announcements_on(db_session):
+    """OpenPrintHQ has them off until somebody turns them on."""
+    await svc._set(db_session, svc.ENABLED_KEY, "true")
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_fetched_until_somebody_turns_it_on(db_session):
+    with patch.object(svc, "_download", AsyncMock()) as download:
+        assert await svc.refresh(db_session) is None
+    download.assert_not_called()
+
+
+@pytest.mark.usefixtures("announcements_on")
 class TestRefresh:
     @pytest.mark.asyncio
     async def test_switched_off_fetches_nothing(self, db_session):
-        db_session.add(Settings(key=svc.ENABLED_KEY, value="false"))
+        await svc._set(db_session, svc.ENABLED_KEY, "false")
         await db_session.commit()
         with patch.object(svc, "_download", AsyncMock()) as download:
             assert await svc.refresh(db_session) is None

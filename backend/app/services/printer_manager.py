@@ -620,6 +620,15 @@ class PrinterManager:
         except Exception as e:
             logger.warning("Failed to send plate-clear notification for printer %d: %s", printer_id, e)
 
+    async def _keep_token(self, printer_id: int, token: str) -> None:
+        """Keep the token somebody allowed on the printer's screen, so that a restart doesn't ask there again."""
+        from backend.app.core.database import async_session
+
+        async with async_session() as db:
+            if printer := await db.get(Printer, printer_id):
+                printer.moonraker_api_key = token
+                await db.commit()
+
     async def _printer_info_from_db(self, printer_id: int) -> PrinterInfo | None:
         """Name and serial for a printer with no registered client."""
         from backend.app.core.database import async_session
@@ -1046,6 +1055,7 @@ class PrinterManager:
                 on_print_running_observed=on_print_running_observed,
                 on_layer_change=on_layer_change,
                 on_bed_temp_update=on_bed_temp_update,
+                on_token=lambda token: self._schedule_async(self._keep_token(printer_id, token)),
             )
             client.connect(loop=self._loop or asyncio.get_event_loop())
         elif transport in (TRANSPORT_ELEGOO, TRANSPORT_ELEGOO_CC2):
@@ -1261,7 +1271,10 @@ class PrinterManager:
 
         if printer_id in self._clients:
             client = self._clients[printer_id]
-            if client.mark_power_off():
+            # Only the Bambu client waits for a timeout. The others ask their printer every few seconds and see it
+            # go by themselves (OPHQ-361: the missing method made switching off any of them end in an error).
+            mark = getattr(client, "mark_power_off", None)
+            if mark is not None and mark():
                 logger.info("Marking printer %s as offline (smart plug power off)", printer_id)
                 # Trigger the status change callback to broadcast via WebSocket
                 if self._on_status_change:
@@ -1396,6 +1409,8 @@ class PrinterManager:
     # headroom they need instead of getting falsely rejected.
     PROBE_TIMEOUT_SECONDS = 8.0
     PROBE_POLL_INTERVAL_SECONDS = 0.2
+    # How long the printer gets, once it let us in, to say anything about itself.
+    PROBE_REPORT_SECONDS = 8.0
 
     async def test_connection(
         self,
@@ -1425,8 +1440,19 @@ class PrinterManager:
             while not client.state.connected and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(self.PROBE_POLL_INTERVAL_SECONDS)
 
+            # The printer lets anybody in who has its access code, whatever serial number they ask about. With a
+            # wrong one it never says a word, and the printer stood there as connected with nothing known (OPHQ-339).
+            deadline = asyncio.get_running_loop().time() + self.PROBE_REPORT_SECONDS
+            while (
+                client.state.connected
+                and not client.report_messages_since_connect
+                and asyncio.get_running_loop().time() < deadline
+            ):
+                await asyncio.sleep(self.PROBE_POLL_INTERVAL_SECONDS)
+
             result = {
                 "success": client.state.connected,
+                "heard": bool(client.report_messages_since_connect),
                 "state": client.state.state if client.state.connected else None,
                 "model": client.state.raw_data.get("device_model"),
                 # Why the probe failed, when the printer told us: one of the
@@ -2056,6 +2082,7 @@ def printer_state_to_dict(
         "developer_mode": state.developer_mode,
         # Developer Mode off but commands signed through OBN, so control works.
         "signed_control": control_is_signed(printer_id, state),
+        "late_refusal": state.late_refusal,
         # Filament Track Switch. Both fields have to travel on the WebSocket, not
         # only on the REST status: the frontend shallow-merges each push over its
         # cached status, so a field that is absent here keeps whatever the last

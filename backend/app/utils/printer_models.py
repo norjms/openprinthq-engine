@@ -613,3 +613,54 @@ def normalize_printer_model(raw_model: str | None) -> str | None:
     # Strip "Bambu Lab " prefix for unknown models
     stripped = raw_model.replace("Bambu Lab ", "").strip()
     return stripped or None
+
+
+def _spelled(names) -> dict[str, str]:
+    return {" ".join(name.lower().split()): name for name in names}
+
+
+# How a Bambu Lab printer's model may be written, lower case, to how the rest of the app writes it.
+_BAMBU_MODEL_NAMES: dict[str, str] = {
+    **_spelled(PRINTER_MODEL_MAP.values()),
+    **{" ".join(name.lower().split()): short for name, short in PRINTER_MODEL_MAP.items()},
+    **{name.lower().removeprefix("bambu lab "): short for name, short in PRINTER_MODEL_MAP.items()},
+    **_spelled(PRINTER_MODEL_ID_MAP),
+}
+
+
+def bambu_model_name(raw: str | None) -> str | None:
+    """The model of a Bambu Lab printer as the checks in this app know it (OPHQ-339).
+
+    "Bambu Lab X1 Carbon", the name slicers use, becomes "X1C": what a printer can do (chamber, nozzles, hotends)
+    is looked up by the short name or by the printer's own code. A code ("N10") stays as it is. An unknown name is
+    kept without the maker.
+    """
+    name = " ".join((raw or "").split())
+    if not name:
+        return None
+    known = _BAMBU_MODEL_NAMES.get(name.lower())
+    if known:
+        return known
+    return name[len("Bambu Lab ") :] if name.lower().startswith("bambu lab ") else name
+
+
+# The first characters of a serial number, where they belong to one model only. An H2D's "094" is not among them:
+# other models of its series have been seen with it.
+_SERIAL_PREFIX_MODELS = {
+    "00M": "X1C",
+    "00W": "X1",
+    "03W": "X1E",
+    "01P": "P1S",
+    "01S": "P1P",
+    "030": "A1 Mini",
+    "039": "A1",
+    "22E": "P2S",
+    "31B": "H2C",
+    "32X": "H3C",
+    "331": "P3C",
+}
+
+
+def model_from_serial(serial: str | None) -> str | None:
+    """The model a Bambu Lab serial number says, or None where it doesn't say for sure."""
+    return _SERIAL_PREFIX_MODELS.get((serial or "").strip().upper()[:3])
