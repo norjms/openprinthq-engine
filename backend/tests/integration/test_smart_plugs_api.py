@@ -305,6 +305,34 @@ class TestSmartPlugsAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    async def test_off_while_printing_needs_a_yes(
+        self,
+        async_client: AsyncClient,
+        smart_plug_factory,
+        printer_factory,
+        mock_tasmota_service,
+        db_session,
+        monkeypatch,
+    ):
+        """Two quick presses must not end a running print with a hot nozzle (OPHQ-361)."""
+        from backend.app.api.routes import smart_plugs
+
+        printer = await printer_factory(name="Busy")
+        plug = await smart_plug_factory(name="Busy plug", printer_id=printer.id, last_state="ON")
+        monkeypatch.setattr(smart_plugs.printer_manager, "is_print_active", lambda pid: pid == printer.id)
+        url = f"/api/v1/smart-plugs/{plug.id}/control"
+        for action in ("off", "toggle"):
+            response = await async_client.post(url, json={"action": action})
+            assert response.status_code == 409
+            assert "has a print on it" in response.json()["detail"]
+        mock_tasmota_service.turn_off.assert_not_called()
+        mock_tasmota_service.toggle.assert_not_called()
+        assert (await async_client.post(url, json={"action": "on"})).status_code == 200
+        assert (await async_client.post(url, json={"action": "off", "force": True})).status_code == 200
+        mock_tasmota_service.turn_off.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_control_invalid_action(self, async_client: AsyncClient, smart_plug_factory, db_session):
         """Verify invalid action returns error."""
         plug = await smart_plug_factory()
