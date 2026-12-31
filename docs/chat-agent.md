@@ -85,7 +85,7 @@ someone deletes it.
 
 ### In OpenPrintHQ
 
-The engine has no sign-in of its own there. An owner opens **Farm settings > Discord**, chooses what the person may do
+The engine has no sign-in of its own there. An owner opens **Settings > Alerts > Discord bot**, chooses what the person may do
 (look, or look and control) and gives them the code. `POST /chat-agent/link-codes` with `{"access": "look"}` or
 `{"access": "control"}` makes it, for one of two accounts without a password that exist only for this (`access.py`).
 
@@ -171,7 +171,7 @@ so a token already used by another bot must not be reused here.
 4. In Discord, **User Settings > Advanced > Developer Mode** on. Right-click each channel
    the bot should answer in, **Copy Channel ID**; right-click the server, **Copy Server ID**
    (optional, to restrict to that server).
-5. In OpenPrintHQ: **Farm settings > Discord**. In the engine's own pages: **Settings > Chat Agent**. Turn on the agent and Discord, paste the
+5. In OpenPrintHQ: **Settings > Alerts > Discord bot**. In the engine's own pages: **Settings > Chat Agent**. Turn on the agent and Discord, paste the
    token, list the channel IDs, optionally the server ID, **Save**.
 
 ## Configuration reference
