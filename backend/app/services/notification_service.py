@@ -2102,8 +2102,12 @@ class NotificationService:
         printer_name: str,
         missing_slots: list[dict[str, str]],
         db: AsyncSession,
+        print_over: bool = False,
     ):
-        """Handle print-start event when required trays are missing spool assignments."""
+        """Handle print-start event when required trays are missing spool assignments.
+
+        ``print_over``: the print has ended and could not be charged to them.
+        """
         if not missing_slots:
             return
 
@@ -2123,6 +2127,9 @@ class NotificationService:
             "printer": printer_name,
             "missing_slots": missing_slot_names,
             "missing_slot_details": missing_profile_details,
+            # For a webhook: the slots a spool is assigned to ("0:2,255:8"; empty when any slot of the printer will do).
+            "missing_slot_keys": ",".join(slot["key"] for slot in missing_slots if slot.get("key")),
+            "print_over": print_over,
         }
 
         title, message = await self._build_message_from_template(db, "print_missing_spool_assignment", variables)

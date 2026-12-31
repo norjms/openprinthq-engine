@@ -185,6 +185,8 @@ async def _send_missing_assignment_notification(
     printer_name: str,
     missing_global: list[int],
     db,
+    *,
+    print_over: bool = False,
 ) -> None:
     """Describe the unassigned trays and push them to the UI and the providers."""
     state = printer_manager.get_status(printer_id)
@@ -197,13 +199,17 @@ async def _send_missing_assignment_notification(
                 "slot": _slot_label_from_global_tray(global_id, layout),
                 "profile": profile,
                 "color": color,
+                # What a spool is assigned to there, for a client that wants to know when that has been done.
+                "key": "{}:{}".format(*layout.slot_key(global_id)),
             }
         )
 
-    await _announce_missing(printer_id, printer_name, missing_slots, db)
+    await _announce_missing(printer_id, printer_name, missing_slots, db, print_over=print_over)
 
 
-async def _announce_missing(printer_id: int, printer_name: str, missing_slots: list[dict[str, str]], db) -> None:
+async def _announce_missing(
+    printer_id: int, printer_name: str, missing_slots: list[dict[str, str]], db, *, print_over: bool = False
+) -> None:
     await ws_manager.send_missing_spool_assignment(
         printer_id=printer_id,
         printer_name=printer_name,
@@ -214,6 +220,7 @@ async def _announce_missing(printer_id: int, printer_name: str, missing_slots: l
         printer_name=printer_name,
         missing_slots=missing_slots,
         db=db,
+        print_over=print_over,
     )
 
 
@@ -248,6 +255,8 @@ async def notify_missing_spool_assignments_on_print_complete(
     try:
         printer = await db.get(Printer, printer_id)
         printer_name = printer.name if printer else f"Printer {printer_id}"
-        await _send_missing_assignment_notification(printer_id, printer_name, sorted(set(missing_global_trays)), db)
+        await _send_missing_assignment_notification(
+            printer_id, printer_name, sorted(set(missing_global_trays)), db, print_over=True
+        )
     except Exception as e:  # noqa: BLE001 — a notification must not fail a completed print
         logger.warning("Missing spool-assignment completion notification failed: %s", e)
