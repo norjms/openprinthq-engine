@@ -6174,6 +6174,8 @@ async def _run_migrations(conn):
         "CREATE UNIQUE INDEX IF NOT EXISTS ix_print_log_entries_confirm_token ON print_log_entries (confirm_token)",
     )
 
+    await _migrate_energy_estimated(conn)
+
     # Migration: each plate's estimate on the archive (#3375). Nullable, no
     # default; filled from the archived 3MF after startup
     # (``print_cost_estimate.fill_plate_estimates``).
@@ -8024,6 +8026,27 @@ async def _migrate_fill_rfid_color_names(conn) -> None:
         if named:
             logger.info("Named %d RFID-added spool(s) from the colour catalogue", named)
         await conn.execute(text('INSERT INTO settings ("key", value) VALUES (:k, :v)'), {"k": flag, "v": "true"})
+
+
+async def _migrate_energy_estimated(conn) -> None:
+    """A run's power that is a guess says so (OPHQ-350). Rows from before are
+    the ones that hold exactly the guess: 100 watts for the time the print
+    took, with no reading of a plug."""
+    from sqlalchemy import text
+
+    await _safe_execute(conn, "ALTER TABLE print_log_entries ADD COLUMN energy_estimated BOOLEAN")
+    async with conn.begin_nested():
+        await conn.execute(
+            text(
+                "UPDATE print_log_entries SET energy_estimated = :yes WHERE energy_estimated IS NULL"
+                " AND energy_kwh IS NOT NULL AND energy_start_kwh IS NULL AND duration_seconds IS NOT NULL"
+                " AND ABS(energy_kwh - duration_seconds * 0.1 / 3600.0) < 0.001"
+            ),
+            {"yes": True},
+        )
+        await conn.execute(
+            text("UPDATE print_log_entries SET energy_estimated = :no WHERE energy_estimated IS NULL"), {"no": False}
+        )
 
 
 async def _migrate_plate_clear_default(conn) -> None:

@@ -679,6 +679,7 @@ async def list_archives(
     tz: str | None = Query(
         None, max_length=64, description="IANA zone the dates are calendar days in; the server's when omitted"
     ),
+    has_timelapse: bool | None = Query(None, description="Only prints with a video, or only those without"),
     limit: int = 50,
     offset: int = 0,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -704,6 +705,7 @@ async def list_archives(
         visible_to_user_id=visible_to_user_id,
         printer_scope=printer_scope,
         day_zone=day_zone(tz),
+        has_timelapse=has_timelapse,
     )
 
     # Get sets of duplicate hashes and duplicate (name, hash) pairs (efficient single queries),
@@ -1800,6 +1802,10 @@ async def get_archive_stats(
     cost_result = await db.execute(select(func.sum(PrintLogEntry.cost)).where(*base_conditions))
     total_cost = cost_result.scalar() or 0
 
+    guessed_power = await db.scalar(
+        select(func.count(PrintLogEntry.id)).where(PrintLogEntry.energy_estimated.is_(True), *base_conditions)
+    )
+
     wear_result = await db.execute(select(func.sum(PrintLogEntry.wear_cost)).where(*base_conditions))
     total_wear_cost = wear_result.scalar() or 0
 
@@ -1954,6 +1960,7 @@ async def get_archive_stats(
         average_time_accuracy=average_accuracy,
         time_accuracy_by_printer=accuracy_by_printer if accuracy_by_printer else None,
         total_energy_kwh=round(total_energy_kwh, 3),
+        energy_estimated_prints=guessed_power or 0,
         total_energy_cost=round(total_energy_cost, 3),
         total_wear_cost=round(total_wear_cost, 2),
         energy_data_warming_up=energy_data_warming_up,
