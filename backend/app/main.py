@@ -148,6 +148,11 @@ from backend.app.services.bambu_ftp import (
 )
 from backend.app.services.bambu_mqtt import PrinterState
 from backend.app.services.camera_light import camera_light
+from backend.app.services.cloud_print_file import (
+    cloud_print_filename,
+    fetch_cloud_print_file,
+    is_cloud_print_url,
+)
 from backend.app.services.energy_plug import energy_plug_candidates, select_energy_reading
 from backend.app.services.esphome import esphome_service
 from backend.app.services.github_backup import github_backup_service
@@ -4572,26 +4577,67 @@ _fallback_recovery_locks: dict[int, asyncio.Lock] = {}
 _REPEAT_LOOKBACK = 200
 
 
+def _printed_file_key(name: str | None) -> str:
+    """A print file's name for comparing: no folder, no 3MF ending, spaces as
+    underscores (Bambu's tools swap them), upper and lower case alike."""
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    for ending in (".gcode.3mf", ".3mf", ".gcode"):
+        if base.endswith(ending):
+            base = base[: -len(ending)]
+            break
+    return base.replace(" ", "_")
+
+
+def _history_file_key(project_url: str | None) -> str:
+    """The job's name out of the printer's own history copy, or "".
+
+    H2 and later keep every print under ``file:///userdata/model/history/`` with
+    the file name it was sent as; older firmware calls each one
+    ``project_file.gcode.3mf``, which names nothing.
+    """
+    if not project_url or not project_url.startswith("file:///userdata/"):
+        return ""
+    from urllib.parse import unquote
+
+    key = _printed_file_key(unquote(project_url.split("?", 1)[0]))
+    return "" if key == "project_file" else key
+
+
 async def _archived_3mf_for_repeat(
-    db, printer_id: int, subtask_name: str | None, gcode_file: str | None, total_layers: int | None
+    db,
+    printer_id: int,
+    subtask_name: str | None,
+    gcode_file: str | None,
+    total_layers: int | None,
+    project_url: str | None = None,
 ):
     """The newest archive of the job this printer is running again, with its 3MF.
 
     A "Print again" on the printer's screen never names the file on the card:
-    it reports its own history copy under a generic name
-    (``file:///userdata/project_file.gcode.3mf``), the 3MF's internal title as
+    it reports its own history copy, the 3MF's internal title as
     ``subtask_name`` and the plate as ``gcode_file`` -- and the title is often
     not the card file's name, so every lookup built from it misses (#3307).
-    An earlier run that was archived recorded that same title and plate in its
-    ``_print_data``, and holds the 3MF.
 
-    Same printer, same title, same plate, a 3MF still on disk. A layer count
-    known on both sides must agree: the same title and plate re-sliced is
-    another job. None when nothing matches.
+    Same printer, same plate, a 3MF still on disk, and one of, in this order:
+
+    * the earlier run recorded that same title and plate in its
+      ``_print_data``;
+    * the printer's history copy carries the name the archive's file was sent
+      as. A print the queue sent has no ``_print_data``, so this is what finds
+      it;
+    * the title is the archive's name or its file's name, and the layer counts
+      are known on both sides and agree.
+
+    A layer count known on both sides must always agree: the same title and
+    plate re-sliced is another job. None when nothing matches.
     """
     from backend.app.models.archive import PrintArchive
 
-    if not subtask_name or not gcode_file:
+    if not gcode_file:
+        return None
+    title_key = _printed_file_key(subtask_name)
+    history_key = _history_file_key(project_url)
+    if not title_key and not history_key:
         return None
     rows = (
         (
@@ -4603,26 +4649,48 @@ async def _archived_3mf_for_repeat(
                     PrintArchive.file_path.isnot(None),
                     PrintArchive.file_path != "",
                 )
-                .order_by(PrintArchive.created_at.desc(), PrintArchive.id.desc())
+                # An archive a later run was printed on counts from that run.
+                .order_by(
+                    func.coalesce(PrintArchive.started_at, PrintArchive.created_at).desc(), PrintArchive.id.desc()
+                )
                 .limit(_REPEAT_LOOKBACK)
             )
         )
         .scalars()
         .all()
     )
+    plate = parse_plate_id(gcode_file)
+    by_history = by_title = None
     for archive in rows:
+        if total_layers and archive.total_layers and archive.total_layers != total_layers:
+            continue
         extra = archive.extra_data if isinstance(archive.extra_data, dict) else {}
         run = extra.get("_print_data")
-        if not isinstance(run, dict):
-            continue
-        if run.get("subtask_name") != subtask_name or run.get("filename") != gcode_file:
-            continue
-        if total_layers and archive.total_layers and archive.total_layers != total_layers:
+        run = run if isinstance(run, dict) else {}
+        recorded = (
+            bool(subtask_name) and run.get("subtask_name") == subtask_name and run.get("filename") == gcode_file
+        )
+        same_plate = not (plate and archive.plate_id and archive.plate_id != plate)
+        named = _printed_file_key(archive.filename)
+        history = bool(history_key) and same_plate and named == history_key
+        titled = (
+            bool(title_key)
+            and same_plate
+            and bool(total_layers and archive.total_layers)
+            and title_key in (named, _printed_file_key(archive.print_name))
+        )
+        if not (recorded or (history and by_history is None) or (titled and by_title is None)):
             continue
         if not (app_settings.base_dir / archive.file_path).is_file():
             continue
-        return archive
-    return None
+        if recorded:
+            # A newer one the history copy names is the file that was printed last.
+            return by_history or archive
+        if history and by_history is None:
+            by_history = archive
+        if titled and by_title is None:
+            by_title = archive
+    return by_history or by_title
 
 
 async def _recover_fallback_archive(archive_id: int, source_3mf: Path, printer_id: int, *, price: bool = True) -> bool:
@@ -5548,8 +5616,10 @@ async def on_print_start(printer_id: int, data: dict):
     # resets on progress below 5 while not printing, which a printer that goes
     # from FINISH at 100% straight into a new print at a preparation-phase 85%
     # never shows. This callback does not fire after a Bambuddy restart (#1304)
-    # or on resume from pause, so it cannot repeat a milestone mid-print.
-    _last_progress_milestone[printer_id] = 0
+    # or on resume from pause, so it cannot repeat a milestone mid-print. A start
+    # seen late (_archive_start_seen_late) leaves the ones that passed alone.
+    if not data.get("already_running"):
+        _last_progress_milestone[printer_id] = 0
     _kill_switch_notification_tasks.pop(printer_id, None)
 
     # #1721: drop any leftover pre-captured finish frame from a prior print
@@ -5640,7 +5710,7 @@ async def on_print_start(printer_id: int, data: dict):
         logger.info(
             f"[PLATE CHECK] printer_id={printer_id}, plate_detection_enabled={printer.plate_detection_enabled if printer else 'NO PRINTER'}"
         )
-        if printer and printer.plate_detection_enabled:
+        if printer and printer.plate_detection_enabled and not data.get("already_running"):
             logger.info("[PLATE CHECK] ENTERING plate detection code for printer %s", printer_id)
             # Release the pooled DB connection before the plate-detection camera
             # work (a 2.5s light-settle sleep + FTP/camera capture). Only the
@@ -6389,6 +6459,19 @@ async def on_print_start(printer_id: int, data: dict):
                         storage.reason,
                     )
 
+        # A print sent through Bambu's cloud: the printer was given the address of
+        # the file, and it is good for the first hour.
+        if not storage.reachable and not downloaded_filename and is_bambu(printer):
+            print_url = getattr(printer_manager.get_status(printer_id), "current_project_url", None)
+            if is_cloud_print_url(print_url):
+                cloud_name = cloud_print_filename(subtask_name, printer_id)
+                cloud_path = app_settings.archive_dir / "temp" / f"cloud_{printer_id}_{cloud_name}"
+                if await fetch_cloud_print_file(print_url, cloud_path):
+                    downloaded_filename = cloud_name
+                    temp_path = cloud_path
+                    cache_3mf_download(printer_id, cloud_name, cloud_path)
+                    logger.info("Read the file of printer %s's print from Bambu's cloud: %s", printer_id, cloud_name)
+
         if not storage.reachable and not downloaded_filename:
             # Same opening words whether or not a probe ran, because that is
             # the phrase support asks people to grep for — only the tail says
@@ -6604,6 +6687,7 @@ async def on_print_start(printer_id: int, data: dict):
                 subtask_name,
                 filename,
                 reported_layers if isinstance(reported_layers, int) and reported_layers > 0 else None,
+                getattr(printer_manager.get_status(printer_id), "current_project_url", None),
             )
             if earlier is not None:
                 reuse_name = Path(earlier.filename or "").name or f"archive_{earlier.id}.3mf"
@@ -8334,6 +8418,69 @@ async def _restore_usage_tracking_session(printer_id: int, state, db, logger) ->
         logger.exception("[RESTART] Failed to restore usage-tracking session for printer %s", printer_id)
 
 
+# How long a print found running gets for the reconcile to close the print
+# before it, and for its own archive to turn up, before it counts as new.
+_LATE_START_WAIT_S = 30.0
+
+
+async def _archive_start_seen_late(printer_id: int, data: dict) -> bool:
+    """Take up a print that was started while the engine was away.
+
+    The first status after a start of the engine never counts as a print start
+    (#1304), since most often it is a print the engine saw start before. One
+    somebody started at the printer in between then had no archive, no run and
+    no filament counted. It is told apart by what is missing: nothing is open
+    for this printer. The rest is an ordinary start, without the plate check,
+    which would pause a print for the parts it has already laid down.
+    """
+    logger = logging.getLogger(__name__)
+    await asyncio.sleep(_LATE_START_WAIT_S)
+    state = printer_manager.get_status(printer_id)
+    if state is None or not state.connected or (state.state or "").upper() not in ("RUNNING", "PAUSE"):
+        return False
+    if (state.subtask_name or "") != (data.get("subtask_name") or ""):
+        # Another print since: its own start was seen.
+        return False
+    if is_internal_printer_job(data.get("filename", ""), data.get("subtask_name", "")):
+        return False
+
+    from backend.app.api.routes.settings import get_setting
+    from backend.app.models.archive import PrintArchive
+    from backend.app.models.printer import Printer
+    from backend.app.models.print_log import INCLUDE_OPEN_RUNS
+    from backend.app.services.print_log import open_run_on_printer
+
+    async with async_session() as db:
+        printer = await db.get(Printer, printer_id)
+        if printer is None or not printer.auto_archive:
+            return False
+        keep = await get_setting(db, "auto_archive")
+        if keep is not None and keep.lower() != "true":
+            return False
+        if await open_run_on_printer(db, printer_id) is not None:
+            return False
+        # Also one in the bin: it was thrown away, not missed.
+        job_id = str(state.subtask_id or "").strip()
+        known = [PrintArchive.status == "printing"]
+        if job_id not in ("", "0"):
+            known.append(PrintArchive.subtask_id == job_id)
+        seen = await db.scalar(
+            select(PrintArchive.id)
+            .where(PrintArchive.printer_id == printer_id, or_(*known))
+            .limit(1)
+            .execution_options(**{INCLUDE_OPEN_RUNS: True})
+        )
+        if seen is not None:
+            return False
+    logger.info(
+        "[RESTART] Printer %s started %s while the engine was away; taking it up now",
+        printer_id,
+        data.get("subtask_name") or data.get("filename"),
+    )
+    await on_print_start(printer_id, {**data, "already_running": True})
+    return True
+
+
 async def on_print_running_observed(printer_id: int, data: dict):
     """Restart-recovery for a print that started before Bambuddy came up.
 
@@ -8348,6 +8495,8 @@ async def on_print_running_observed(printer_id: int, data: dict):
     pre-upload.
     """
     logger = logging.getLogger(__name__)
+
+    spawn_background_task(_archive_start_seen_late(printer_id, data), name=f"late-print-start-{printer_id}")
 
     async with async_session() as db:
         from backend.app.models.printer import Printer

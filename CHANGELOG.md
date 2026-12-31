@@ -4,10 +4,17 @@ All notable changes to Bambuddy will be documented in this file.
 
 ## [Unreleased] - OpenPrintHQ engine
 
+### Fixed
+- **The slot that feeds a P3C or H3C** - A spool holder, a regular AMS or an AMS-HT on one of the inputs was read as the first slot of the printer's own AMS, so runout notes and slot changes named the wrong spool. An AMS-HT in a print started on the screen was read as slot 512 and never charged.
+- **Signed file addresses are not logged** - The address of a print sent through Bambu's cloud opens the file for an hour. It is logged without its signature.
+
 ### Changed
 - **No announcements unless you ask for them** - The engine fetched a file with messages from Bambuddy's makers every six hours, and no page of the hub or the farm shows them. `announcements_enabled` is off now until somebody turns it on.
 
 ### Added
+- **A print started again at the printer counts** - "Print again" on a Bambu printer's screen now finds the job it repeats by the file name the printer keeps, or by its title and layer count, also when that job came from the queue. The new run gets the file, its picture and its grams. A print sent through Bambu's cloud has its file read while the link the printer was given still works, so it is counted too, and so is printing it again. A print started while the engine was off is taken up half a minute after the engine is back, without the plate check.
+- **A print started on a Prusa itself is charged to its spool** - PrusaLink names only the file, so the engine reads what it takes from the printer's copy when the print is over. A stopped print counts by its progress. See `docs/external-printers.md`.
+- **A print without a spool is reported on every kind of printer** - `print_missing_spool_assignment` also comes when a Klipper, Prusa or OctoPrint printer starts a print with no spool assigned, on a farm that assigns spools.
 - **What every toolhead used** - A job from the queue on a printer that isn't a Bambu is charged to every spool that fed it, not only when it used one toolhead. The sliced file says what each tool takes, the printer how much was fed in all, and a job that stopped early leaves out the filament it never reached. PrusaLink and OctoPrint report no length, so there the file and the progress count: a Prusa's prints come off its spool now. See `docs/external-printers.md`.
 - **A spool added without its maker gets its name from its tag** - A tag the printer could not decode was added as bare "PLA" from Generic. Once the same tag is read in full, in that printer or another, the entry moves to the right filament and keeps its grams.
 - **Each toolhead of a Snapmaker U1 is a slot** - with a location and a code of its own, and a spool put there in the hub is told to the printer (`printer_told` in the answer). Run `POST /inventory/locations/sync-printers` once to get the codes.

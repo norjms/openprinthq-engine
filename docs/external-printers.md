@@ -73,8 +73,12 @@ A job from the queue is charged to the spools assigned to the printer (external 
   progress, which is an estimate. `.gcode`, `.gcode.3mf` and Prusa's binary `.bgcode` are read.
 - A job that wasn't sent from here has no file here, so the printer has to say what it takes. A Klipper printer measures
   it, and with more than one toolhead its file's weight per tool divides it. OctoPrint and Duet say what the file asks for
-  per tool; a stopped job counts by its progress. **PrusaLink says nothing about it**, so a print started on a Prusa itself
-  or sent from PrusaSlicer is not charged: take it off by hand, or send it through the queue.
+  per tool; a stopped job counts by its progress.
+- **PrusaLink** names only the file. When a print started on a Prusa itself, or sent from PrusaSlicer, is over, the engine
+  reads the file's `filament used [mm]` from the printer: of a `.bgcode` only the start, a plain `.gcode` whole, since the
+  printer ignores ranges. It needs the file to still be on the USB stick. A stopped print counts by its progress.
+- A print that starts with no spool assigned to the printer sends `print_missing_spool_assignment`. A spool assigned
+  before the print ends is charged for all of it.
 - An end the engine only learned of afterwards, because it was not running, is not charged.
 
 When Spoolman does not answer as a print ends, its usage is kept and written once Spoolman is back (looked at every

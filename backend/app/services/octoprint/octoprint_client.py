@@ -176,6 +176,7 @@ class OctoPrintClient(Answers):
             done["last_progress"] = self.state.progress
             done["print_duration"] = self.state.raw_data.get("print_duration")
             done["planned_filament_mm"] = self.state.raw_data.get("planned_filament_mm")
+            done["printer_file"] = self.state.raw_data.get("printer_file")
             if self._on_print_complete:
                 self._on_print_complete(done)
 
@@ -389,10 +390,13 @@ class PrusaLinkClient(OctoPrintClient):
         print before would be a wrong one."""
         told = job.get("file") or {}
         job_id = job.get("id")
+        if told:
+            self._remember_file(told)
         if told or job_id is None:
             return told.get("display_name") or told.get("name")
         if self._job_named and self._job_named[0] == job_id:
             return self._job_named[1]
+        self.state.raw_data["printer_file"] = None  # the print before's
         try:
             answer = await client.get(f"{self.base_url}/api/v1/job")
             now_on = (answer.json() if answer.status_code == 200 else None) or {}
@@ -402,8 +406,24 @@ class PrusaLinkClient(OctoPrintClient):
         name = str(file.get("display_name") or file.get("name") or "")
         if now_on.get("id") == job_id and name:
             self._job_named = (job_id, name)
+            self._remember_file(file)
             return name
         return ""
+
+    def _remember_file(self, file: dict) -> None:
+        """Where the printer serves the file it prints, for reading what it takes once the print is over."""
+        refs = file.get("refs")
+        ref = refs.get("download") if isinstance(refs, dict) else None
+        self.state.raw_data["printer_file"] = ref if isinstance(ref, str) and ref.startswith("/") else None
+
+    async def planned_lengths_of(self, ref: str) -> dict[int, float]:
+        """Millimeters each tool takes, read from the printer's copy of the file at ``ref``. Raises when it can't be."""
+        from backend.app.services.octoprint.prusalink_file import read_planned_lengths
+
+        if not ref.startswith("/") or ref.startswith("//"):
+            return {}
+        async with httpx.AsyncClient(timeout=20.0, headers=self._headers(), verify=False) as client:
+            return await read_planned_lengths(client, f"{self.base_url}{ref}")
 
     async def _fetch_status(self, client: httpx.AsyncClient) -> tuple[dict, dict]:
         # Translate PrusaLink /api/v1/status into the OctoPrint shape our mapper
