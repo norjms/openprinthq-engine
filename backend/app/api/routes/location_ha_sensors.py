@@ -135,7 +135,7 @@ async def list_bindable_entities(
     if not ha_settings["ha_url"] or not ha_settings["ha_token"]:
         raise HTTPException(
             400,
-            "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant.",
+            "Home Assistant not configured. Give its address and token in the farm's settings, under Sensors, Connections.",
         )
 
     entities = await homeassistant_service.list_display_entities(ha_settings["ha_url"], ha_settings["ha_token"], search)

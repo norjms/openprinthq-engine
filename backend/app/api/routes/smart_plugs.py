@@ -572,7 +572,8 @@ async def list_ha_entities(
 
     if not ha_url or not ha_token:
         raise HTTPException(
-            400, "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant."
+            400,
+            "Home Assistant not configured. Give its address and token in the farm's settings, under Sensors, Connections.",
         )
 
     entities = await homeassistant_service.list_entities(ha_url, ha_token, search)
@@ -597,7 +598,8 @@ async def list_ha_sensor_entities(
 
     if not ha_url or not ha_token:
         raise HTTPException(
-            400, "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant."
+            400,
+            "Home Assistant not configured. Give its address and token in the farm's settings, under Sensors, Connections.",
         )
 
     sensors = await homeassistant_service.list_sensor_entities(ha_url, ha_token)
