@@ -62,6 +62,7 @@ def tells_a_refusal(route):
             done = await route(*args, **kwargs)
         finally:
             _waiting.reset(mark)
+        answers = [a for a in answers if getattr(a, "patience", ANSWER_SECONDS) > 0]
         end = time.monotonic() + max([getattr(a, "patience", ANSWER_SECONDS) for a in answers], default=0)
         for answer in answers:
             if why := await heard(answer, max(0.05, end - time.monotonic())):
@@ -84,4 +85,6 @@ class Answers:
         return answer
 
     async def control_refused(self, timeout: float = 5.0) -> str | None:
+        if getattr(self._control_answer, "patience", None) == 0:
+            return None  # its answer takes far longer than anybody waits for
         return await heard(self._control_answer, timeout)

@@ -1405,6 +1405,7 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         firmware_version=state.firmware_version,
         developer_mode=state.developer_mode if state else None,
         signed_control=control_is_signed(printer_id, state),
+        late_refusal=state.late_refusal if state else None,
         klipper_controls=(
             state.raw_data.get("klipper_controls") if isinstance(state.raw_data.get("klipper_controls"), dict) else None
         ),

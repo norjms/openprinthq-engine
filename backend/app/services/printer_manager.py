@@ -2079,6 +2079,7 @@ def printer_state_to_dict(
         "developer_mode": state.developer_mode,
         # Developer Mode off but commands signed through OBN, so control works.
         "signed_control": control_is_signed(printer_id, state),
+        "late_refusal": state.late_refusal,
         # Filament Track Switch. Both fields have to travel on the WebSocket, not
         # only on the REST status: the frontend shallow-merges each push over its
         # cached status, so a field that is absent here keeps whatever the last

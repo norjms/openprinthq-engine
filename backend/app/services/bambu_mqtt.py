@@ -1441,6 +1441,9 @@ class PrinterState:
     # Developer LAN mode: parsed from MQTT "fun" field bit 0x20000000
     # True = dev mode ON (no encryption), False = dev mode OFF (encryption required), None = unknown
     developer_mode: bool | None = None
+    # A signed command the printer turned down: {"reason", "at"}. Signing takes ten seconds or more, so whoever sent it
+    # reads it here (OPHQ-340).
+    late_refusal: dict | None = None
     # AMS Filament Backup: bit 18 of top-level print.cfg hex on new-protocol Bambu
     # printers (H/X/P/H2 families). True=ON, False=OFF, None=unknown (e.g. A1 family
     # which uses the old protocol path; field not yet found). Consumers must treat
@@ -1589,8 +1592,6 @@ _END_OF_PRINT_PROBE_CLOSING_STATES = frozenset({"FINISH", "FAILED", "IDLE", "PRE
 
 # What a Bambu printer without Developer Mode says to a command that isn't signed.
 _VERIFY_FAILED = 84033543
-# A signed command goes out over a session of its own, which takes seconds.
-SIGNED_ANSWER_SECONDS = 6.0
 _NOT_SIGNED = (
     "it is not in Developer Mode, so it ignores what the hub sends. Turn on LAN Only Mode and Developer Mode in the "
     "printer's network settings, then restart it"
@@ -8303,7 +8304,9 @@ class BambuMQTTClient(Answers):
                 # sequence_id, so "0" -- the printer's own -- won't do either.
                 self._sequence_id += 1
                 signed_command = {**command, "print": {**body, "sequence_id": str(self._sequence_id)}}
-            self._expect(signed_command["print"], patience=SIGNED_ANSWER_SECONDS)
+            answer = self._expect(signed_command["print"], patience=0)
+            if answer is not None:
+                answer.add_done_callback(self._refused_late)
             if bambu_signed_control.send_signed(
                 self.serial_number,
                 self.ip_address,
@@ -8329,14 +8332,21 @@ class BambuMQTTClient(Answers):
         client.publish(self.topic_publish, json.dumps(command), qos=qos)
         return False
 
-    def _expect(self, body: dict, patience: float = ANSWER_SECONDS) -> None:
+    def _refused_late(self, answer: Future) -> None:
+        if why := answer.result():
+            self.state.late_refusal = {"reason": why, "at": time.time()}
+            if self.on_state_change:
+                self.on_state_change(self.state)
+
+    def _expect(self, body: dict, patience: float = ANSWER_SECONDS) -> Future | None:
         """Wait for the printer's answer to this command: it names the command and its sequence_id."""
         name = str(body.get("command"))
         if name.startswith("extrusion_cali"):
-            return  # known to answer "fail" to writes that it applied
+            return None  # known to answer "fail" to writes that it applied
         while len(self._answers) >= 50:
             settle(self._answers.pop(next(iter(self._answers))), None)
-        self._answers[name, str(body.get("sequence_id", ""))] = self._asked(patience)
+        self._answers[name, str(body.get("sequence_id", ""))] = answer = self._asked(patience)
+        return answer
 
     def _hear(self, said) -> None:
         if isinstance(said, dict) and "result" in said and said.get("command"):
@@ -8347,10 +8357,13 @@ class BambuMQTTClient(Answers):
         # the send failed). The print watchdog reads the refusal time to tell a
         # start the printer refused from a stale HMS left by an earlier command.
         self.last_signed_result = result
-        if result.accepted is not None:
-            no = {"result": "fail", "reason": result.reason, "err_code": result.err_code}
-            answer = self._answers.pop((result.command, str(result.sequence_id)), None)
-            settle(answer, None if result.accepted else _refusal(no))
+        answer = self._answers.pop((result.command, str(result.sequence_id)), None)
+        if result.accepted is not False:
+            settle(answer, None)
+        elif result.stage == "reply":
+            settle(answer, _refusal({"result": "fail", "reason": result.reason, "err_code": result.err_code}))
+        else:
+            settle(answer, "the signed command could not be delivered to it")
         if result.command == "project_file" and result.accepted is False:
             self.state.signed_project_file_refused_at = result.at
 

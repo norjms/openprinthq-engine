@@ -169,18 +169,30 @@ async def test_a_bambu_that_says_nothing_has_taken_it(monkeypatch):
     assert ("extrusion_cali_set", "7") not in client._answers
 
 
-async def test_a_signed_commands_no_comes_from_the_signer():
+@pytest.mark.parametrize(
+    ("stage", "reason", "said"),
+    [
+        ("reply", "the plate is not clear", "the plate is not clear"),
+        ("connect", None, "the signed command could not be delivered to it"),
+    ],
+)
+async def test_a_signed_commands_no_comes_later(stage, reason, said):
+    """Signing takes ten seconds or more: nobody waits for it, and the page reads the answer from the status."""
     client, _ = _bambu(lambda body: None)
     client.state.developer_mode = False
 
     def send(serial, ip, code, command, qos, on_result):
         body = command["print"]
-        no = SignedResult(body["command"], body["sequence_id"], False, "answered", None, "the plate is not clear")
+        no = SignedResult(body["command"], body["sequence_id"], False, stage, None, reason)
         asyncio.get_running_loop().call_later(0.05, on_result, no)
         return True
 
     with patch("backend.app.services.bambu_mqtt.bambu_signed_control.send_signed", send):
-        assert await _why(client, "pause_print") == "the plate is not clear"
+        assert await _why(client, "pause_print") is None
+        assert await client.control_refused() is None
+        assert client.state.late_refusal is None
+        await asyncio.sleep(0.1)
+    assert client.state.late_refusal["reason"] == said
 
 
 async def _web(client, method, answers, *args):
