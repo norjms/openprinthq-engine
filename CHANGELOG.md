@@ -82,6 +82,7 @@ All notable changes to Bambuddy will be documented in this file.
 
 ### Fixed
 - **Power that was only a guess says so** - A printer without a smart plug has its prints counted at 100 watts. The run now carries `energy_estimated`, and the statistics say how many of the prints counted are guesses (`energy_estimated_prints`). Runs from before are marked too.
+- **A print stopped in its first minutes is filed under its own name** - On a printer that isn't a Bambu Lab one, the start of a print looked for its file over FTPS for a minute and a half, which only Bambu Lab printers have. A print that ended before that was written on the printer's print before it, and one without any left no archive at all. The search is left out there.
 - **Every print that has a video** - `GET /api/v1/archives/?has_timelapse=true` lists them, however old. A page that looked at the newest prints only missed the rest.
 - **A print on a Prusa has its file's name** - PrusaLink's status says only the job's number, so prints on an MK4, MK4S, MINI or XL were kept without a name, in the history and in messages. The name is asked once for each print.
 - **Pause, resume and stop say when the printer refused** - Klipper, PrusaLink and OctoPrint answer; a no is a 409 with the reason, and a job whose stop was refused stays a printing job. It said sent, and the print went on.
