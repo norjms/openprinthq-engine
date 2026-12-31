@@ -7,6 +7,12 @@
 <!-- Link to the issue this PR addresses (if applicable) -->
 Fixes #
 
+## User guide
+
+<!-- For norjms/openprinthq-engine. Can people see this change in OpenPrintHQ (what a printer reports or does, a setting,
+     an alert)? Then update its chapter in docs/guide*.md of norjms/openprinthq and link that pull request here.
+     If not, say why in a few words. -->
+
 ## Documentation
 
 <!--
