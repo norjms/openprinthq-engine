@@ -300,7 +300,9 @@ async def get_printer_loaded(
             {
                 "ams_id": hw.EXTERNAL_AMS_ID,
                 "tray_id": tray_id,
-                "label": hw.slot_label(hw.EXTERNAL_AMS_ID, tray_id, paths["nozzle_count"], paths["toolhead_count"]),
+                "label": hw.slot_label(
+                    hw.EXTERNAL_AMS_ID, tray_id, paths["nozzle_count"], paths["toolhead_count"], paths["rack"]
+                ),
                 "ams_type": "External",
                 "extruders": [0],
                 "fixed": True,
@@ -337,7 +339,7 @@ async def get_printer_loaded(
             {
                 "ams_id": ams_id,
                 "tray_id": tray_id,
-                "label": hw.slot_label(ams_id, tray_id, paths["nozzle_count"], paths["toolhead_count"]),
+                "label": hw.slot_label(ams_id, tray_id, paths["nozzle_count"], paths["toolhead_count"], paths["rack"]),
                 "ams_type": hw._ams_type(ams_id),
                 "extruders": [],
                 "fixed": False,

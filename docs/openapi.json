@@ -77574,7 +77574,7 @@
   },
   "/api/v1/printers/{printer_id}/slots/{ams_id}/{tray_id}/configure": {
    "post": {
-    "description": "Configure an AMS slot with a specific filament setting and K profile.\n\nThis sends two commands to the printer:\n1. ams_filament_setting - sets filament type, color, temperature\n2. extrusion_cali_sel - sets the K profile (pressure advance value)\n\nArgs:\n    printer_id: Database ID of the printer\n    ams_id: AMS unit ID (0-3 for regular AMS, 128-135 for HT AMS)\n    tray_id: Tray ID within the AMS (0-3)\n    tray_info_idx: Filament ID short format (e.g., \"GFL05\") or user preset ID\n    tray_type: Filament type (e.g., \"PLA\", \"PETG\")\n    tray_sub_brands: Sub-brand/profile name (e.g., \"PLA Basic\", \"PETG HF\")\n    tray_color: Color in RRGGBBAA hex format (e.g., \"FFFF00FF\")\n    nozzle_temp_min: Minimum nozzle temperature\n    nozzle_temp_max: Maximum nozzle temperature\n    cali_idx: K profile calibration index (-1 for default 0.020)\n    nozzle_diameter: Nozzle diameter string (e.g., \"0.4\")\n    setting_id: Full setting ID with version (e.g., \"GFSL05_07\") - optional\n    kprofile_filament_id: K profile's filament_id for proper K profile linking\n    k_value: Direct K value to set (0.0 to skip direct K value setting)\n    orca_profile_id: Orca Cloud profile the slot is being set to. With no\n        tray_info_idx, the profile's own filament id is looked up here\n        (#3216); the response says when none was found.",
+    "description": "Configure an AMS slot with a specific filament setting and K profile.\n\nThis sends two commands to the printer:\n1. ams_filament_setting - sets filament type, color, temperature\n2. extrusion_cali_sel - sets the K profile (pressure advance value)\n\nArgs:\n    printer_id: Database ID of the printer\n    ams_id: AMS unit ID (0-3 for regular AMS, 128-135 for HT AMS)\n    tray_id: Tray ID within the AMS (0-3)\n    tray_info_idx: Filament ID short format (e.g., \"GFL05\") or user preset ID\n    tray_type: Filament type (e.g., \"PLA\", \"PETG\")\n    tray_sub_brands: Sub-brand/profile name (e.g., \"PLA Basic\", \"PETG HF\")\n    tray_color: Color in RRGGBBAA hex format (e.g., \"FFFF00FF\")\n    nozzle_temp_min: Minimum nozzle temperature\n    nozzle_temp_max: Maximum nozzle temperature\n    cali_idx: K profile calibration index (-1 for default 0.020). Left out, the slot's\n        own calibration stays when it already holds this filament in this color\n    nozzle_diameter: Nozzle diameter string (e.g., \"0.4\")\n    setting_id: Full setting ID with version (e.g., \"GFSL05_07\") - optional\n    kprofile_filament_id: K profile's filament_id for proper K profile linking\n    k_value: Direct K value to set (0.0 to skip direct K value setting)\n    orca_profile_id: Orca Cloud profile the slot is being set to. With no\n        tray_info_idx, the profile's own filament id is looked up here\n        (#3216); the response says when none was found.",
     "operationId": "printers_configure_ams_slot",
     "parameters": [
      {
@@ -77663,9 +77663,15 @@
       "name": "cali_idx",
       "required": false,
       "schema": {
-       "default": -1,
-       "title": "Cali Idx",
-       "type": "integer"
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Cali Idx"
       }
      },
      {
@@ -85639,7 +85645,7 @@
     ]
    },
    "post": {
-    "description": "Assign a Spoolman spool to a printer AMS slot (stored in local DB).\n\nRaises 404 if the printer does not exist or the spool is not found in Spoolman,\nand 409 (with ``allowed``) when ``extruder_index`` is not on the slot's\nfilament path. When the slot has a bound location row (created by\n``POST /inventory/locations/sync-printers``) the spool's Spoolman\n``location`` text is set to that location's name; otherwise it is untouched.",
+    "description": "Assign a Spoolman spool to a printer AMS slot (stored in local DB).\n\nRaises 404 if the printer does not exist or the spool is not found in Spoolman,\nand 409 (with ``allowed``) when ``extruder_index`` is not on the slot's\nfilament path. The spool's Spoolman ``location`` stays: it is where the\nspool is kept, and where it goes back to. Only the name of a printer's slot,\nwhich this used to write there, is taken off.",
     "operationId": "spoolman_inventory_assign_spoolman_slot",
     "requestBody": {
      "content": {
@@ -85748,7 +85754,7 @@
   },
   "/api/v1/spoolman/inventory/slot-assignments/{spoolman_spool_id}": {
    "delete": {
-    "description": "Remove the local slot assignment for a Spoolman spool.\n\nSpoolman's own ``spool.location`` field is NOT touched \u2014 it is user-managed.",
+    "description": "Remove the local slot assignment for a Spoolman spool.\n\nSpoolman's own ``spool.location`` stays: it is where the spool is kept. Only\na slot's name, which assigning used to write there, is taken off.",
     "operationId": "spoolman_inventory_unassign_spoolman_slot",
     "parameters": [
      {
