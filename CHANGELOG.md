@@ -4,6 +4,9 @@ All notable changes to Bambuddy will be documented in this file.
 
 ## [Unreleased] - OpenPrintHQ engine
 
+### Changed
+- **No announcements unless you ask for them** - The engine fetched a file with messages from Bambuddy's makers every six hours, and no page of the hub or the farm shows them. `announcements_enabled` is off now until somebody turns it on.
+
 ### Added
 - **What every toolhead used** - A job from the queue on a printer that isn't a Bambu is charged to every spool that fed it, not only when it used one toolhead. The sliced file says what each tool takes, the printer how much was fed in all, and a job that stopped early leaves out the filament it never reached. PrusaLink and OctoPrint report no length, so there the file and the progress count: a Prusa's prints come off its spool now. See `docs/external-printers.md`.
 - **A spool added without its maker gets its name from its tag** - A tag the printer could not decode was added as bare "PLA" from Generic. Once the same tag is read in full, in that printer or another, the entry moves to the right filament and keeps its grams.
