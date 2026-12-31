@@ -273,14 +273,14 @@ class PlateDetectionROI(BaseModel):
 
 class PrinterUpdate(IgnoresNullForRequiredColumns):
     __orm_table__ = "printers"
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=100)
     ip_address: str | None = Field(
         default=None,
         max_length=253,
         pattern=r"^(\d{1,3}(\.\d{1,3}){3}|[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*)$",
     )
-    access_code: str | None = None
-    model: str | None = None
+    access_code: str | None = Field(default=None, max_length=20)
+    model: str | None = Field(default=None, max_length=50)
     location: str | None = None
     installed_plate: str | None = Field(default=None, max_length=60)
     notes: str | None = Field(default=None, max_length=2000)
@@ -295,7 +295,7 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     print_hours_offset: float | None = None
     moonraker_port: int | None = Field(default=None, ge=1, le=65535)
     endpoint_overrides: dict | None = None
-    moonraker_api_key: str | None = None
+    moonraker_api_key: str | None = Field(default=None, max_length=255)
     # Klipper only: the user's picks where a printer has several candidates
     # (or the discovered one is wrong): {"light": "<object>", "chamber": "<object>"},
     # "none" to say the printer has none. See services/klipper/controls.py.
@@ -759,6 +759,9 @@ class PrinterStatus(BaseModel):
     # so moves, temperatures and prints still reach the printer. UIs show the
     # Developer Mode warning only when this is False.
     signed_control: bool = False
+    # The last signed command this printer turned down: {"reason", "at" (Unix time)}. Its answer comes after the request
+    # that sent it was answered, so a page shows it when "at" changes.
+    late_refusal: dict | None = None
     # AMS Filament Backup ("auto-switch" to a second spool when one runs out).
     # True = ON, False = OFF, None = unknown / unsupported (A1 family — protocol field
     # not yet identified). UI treats None as "status unavailable", not as a hard disable.

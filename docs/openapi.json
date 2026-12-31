@@ -1578,7 +1578,7 @@
       "type": "boolean"
      },
      "announcements_enabled": {
-      "default": true,
+      "default": false,
       "description": "Fetch announcements from the Bambuddy maintainers (a signed file on GitHub)",
       "title": "Announcements Enabled",
       "type": "boolean"
@@ -2463,7 +2463,7 @@
       "type": "boolean"
      },
      "require_plate_clear": {
-      "default": false,
+      "default": true,
       "description": "Require per-printer plate-clear confirmation before starting queued prints on finished printers",
       "title": "Require Plate Clear",
       "type": "boolean"
@@ -5623,6 +5623,11 @@
       "default": false,
       "title": "Energy Data Warming Up",
       "type": "boolean"
+     },
+     "energy_estimated_prints": {
+      "default": 0,
+      "title": "Energy Estimated Prints",
+      "type": "integer"
      },
      "failed_prints": {
       "title": "Failed Prints",
@@ -24414,6 +24419,17 @@
       ],
       "title": "Energy Cost"
      },
+     "energy_estimated": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Energy Estimated"
+     },
      "energy_kwh": {
       "anyOf": [
        {
@@ -28321,6 +28337,18 @@
    },
    "PrinterProbeRequest": {
     "properties": {
+     "api_key": {
+      "anyOf": [
+       {
+        "maxLength": 255,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Api Key"
+     },
      "connection_type": {
       "maxLength": 20,
       "minLength": 1,
@@ -29043,6 +29071,18 @@
       ],
       "title": "Last Hotend Addr"
      },
+     "late_refusal": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Late Refusal"
+     },
      "layer_num": {
       "anyOf": [
        {
@@ -29439,6 +29479,7 @@
      "access_code": {
       "anyOf": [
        {
+        "maxLength": 20,
         "type": "string"
        },
        {
@@ -29688,6 +29729,7 @@
      "model": {
       "anyOf": [
        {
+        "maxLength": 50,
         "type": "string"
        },
        {
@@ -29699,6 +29741,7 @@
      "moonraker_api_key": {
       "anyOf": [
        {
+        "maxLength": 255,
         "type": "string"
        },
        {
@@ -29723,6 +29766,8 @@
      "name": {
       "anyOf": [
        {
+        "maxLength": 100,
+        "minLength": 1,
         "type": "string"
        },
        {
@@ -33350,6 +33395,11 @@
       ],
       "title": "Action",
       "type": "string"
+     },
+     "force": {
+      "default": false,
+      "title": "Force",
+      "type": "boolean"
      }
     },
     "required": [
@@ -43031,6 +43081,24 @@
        ],
        "description": "IANA zone the dates are calendar days in; the server's when omitted",
        "title": "Tz"
+      }
+     },
+     {
+      "description": "Only prints with a video, or only those without",
+      "in": "query",
+      "name": "has_timelapse",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Only prints with a video, or only those without",
+       "title": "Has Timelapse"
       }
      },
      {
@@ -71532,7 +71600,7 @@
   },
   "/api/v1/printers/probe": {
    "post": {
-    "description": "Check that a non-Bambu printer answers on the transport Add printer chose.\n\nSaves nothing. When the chosen transport doesn't answer, ``suggestions``\nlists the transports that do (OpenPrintHQ, 2026-11-30: a Snapmaker U1 was\nsaved as a Snapmaker 2.0 on a closed port and never connected).",
+    "description": "Check that a non-Bambu printer answers on the transport Add printer chose.\n\nSaves nothing. When the chosen transport doesn't answer, ``suggestions``\nlists the transports that do (OpenPrintHQ, 2026-11-30: a Snapmaker U1 was\nsaved as a Snapmaker 2.0 on a closed port and never connected).\n``key_ok`` says whether the printer takes the key or password given: False\nalso when it asks for one and none was given, None where it can't be tried.",
     "operationId": "printers_probe_printer_connection",
     "requestBody": {
      "content": {
@@ -77540,7 +77608,7 @@
   },
   "/api/v1/printers/{printer_id}/slots/{ams_id}/{tray_id}/configure": {
    "post": {
-    "description": "Configure an AMS slot with a specific filament setting and K profile.\n\nThis sends two commands to the printer:\n1. ams_filament_setting - sets filament type, color, temperature\n2. extrusion_cali_sel - sets the K profile (pressure advance value)\n\nArgs:\n    printer_id: Database ID of the printer\n    ams_id: AMS unit ID (0-3 for regular AMS, 128-135 for HT AMS)\n    tray_id: Tray ID within the AMS (0-3)\n    tray_info_idx: Filament ID short format (e.g., \"GFL05\") or user preset ID\n    tray_type: Filament type (e.g., \"PLA\", \"PETG\")\n    tray_sub_brands: Sub-brand/profile name (e.g., \"PLA Basic\", \"PETG HF\")\n    tray_color: Color in RRGGBBAA hex format (e.g., \"FFFF00FF\")\n    nozzle_temp_min: Minimum nozzle temperature\n    nozzle_temp_max: Maximum nozzle temperature\n    cali_idx: K profile calibration index (-1 for default 0.020)\n    nozzle_diameter: Nozzle diameter string (e.g., \"0.4\")\n    setting_id: Full setting ID with version (e.g., \"GFSL05_07\") - optional\n    kprofile_filament_id: K profile's filament_id for proper K profile linking\n    k_value: Direct K value to set (0.0 to skip direct K value setting)\n    orca_profile_id: Orca Cloud profile the slot is being set to. With no\n        tray_info_idx, the profile's own filament id is looked up here\n        (#3216); the response says when none was found.",
+    "description": "Configure an AMS slot with a specific filament setting and K profile.\n\nThis sends two commands to the printer:\n1. ams_filament_setting - sets filament type, color, temperature\n2. extrusion_cali_sel - sets the K profile (pressure advance value)\n\nArgs:\n    printer_id: Database ID of the printer\n    ams_id: AMS unit ID (0-3 for regular AMS, 128-135 for HT AMS)\n    tray_id: Tray ID within the AMS (0-3)\n    tray_info_idx: Filament ID short format (e.g., \"GFL05\") or user preset ID\n    tray_type: Filament type (e.g., \"PLA\", \"PETG\")\n    tray_sub_brands: Sub-brand/profile name (e.g., \"PLA Basic\", \"PETG HF\")\n    tray_color: Color in RRGGBBAA hex format (e.g., \"FFFF00FF\")\n    nozzle_temp_min: Minimum nozzle temperature\n    nozzle_temp_max: Maximum nozzle temperature\n    cali_idx: K profile calibration index (-1 for default 0.020). Left out, the slot's\n        own calibration stays when it already holds this filament in this color\n    nozzle_diameter: Nozzle diameter string (e.g., \"0.4\")\n    setting_id: Full setting ID with version (e.g., \"GFSL05_07\") - optional\n    kprofile_filament_id: K profile's filament_id for proper K profile linking\n    k_value: Direct K value to set (0.0 to skip direct K value setting)\n    orca_profile_id: Orca Cloud profile the slot is being set to. With no\n        tray_info_idx, the profile's own filament id is looked up here\n        (#3216); the response says when none was found.",
     "operationId": "printers_configure_ams_slot",
     "parameters": [
      {
@@ -77629,9 +77697,15 @@
       "name": "cali_idx",
       "required": false,
       "schema": {
-       "default": -1,
-       "title": "Cali Idx",
-       "type": "integer"
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Cali Idx"
       }
      },
      {
@@ -85605,7 +85679,7 @@
     ]
    },
    "post": {
-    "description": "Assign a Spoolman spool to a printer AMS slot (stored in local DB).\n\nRaises 404 if the printer does not exist or the spool is not found in Spoolman,\nand 409 (with ``allowed``) when ``extruder_index`` is not on the slot's\nfilament path. When the slot has a bound location row (created by\n``POST /inventory/locations/sync-printers``) the spool's Spoolman\n``location`` text is set to that location's name; otherwise it is untouched.",
+    "description": "Assign a Spoolman spool to a printer AMS slot (stored in local DB).\n\nRaises 404 if the printer does not exist or the spool is not found in Spoolman,\nand 409 (with ``allowed``) when ``extruder_index`` is not on the slot's\nfilament path. The spool's Spoolman ``location`` stays: it is where the\nspool is kept, and where it goes back to. Only the name of a printer's slot,\nwhich this used to write there, is taken off.",
     "operationId": "spoolman_inventory_assign_spoolman_slot",
     "requestBody": {
      "content": {
@@ -85714,7 +85788,7 @@
   },
   "/api/v1/spoolman/inventory/slot-assignments/{spoolman_spool_id}": {
    "delete": {
-    "description": "Remove the local slot assignment for a Spoolman spool.\n\nSpoolman's own ``spool.location`` field is NOT touched \u2014 it is user-managed.",
+    "description": "Remove the local slot assignment for a Spoolman spool.\n\nSpoolman's own ``spool.location`` stays: it is where the spool is kept. Only\na slot's name, which assigning used to write there, is taken off.",
     "operationId": "spoolman_inventory_unassign_spoolman_slot",
     "parameters": [
      {

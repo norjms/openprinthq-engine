@@ -14,10 +14,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from concurrent.futures import Future
 
 import httpx
 
 from backend.app.services.bambu_mqtt import PrinterState
+from backend.app.services.client_answers import Answers, settle, why_not
 from backend.app.services.octoprint.status_map import apply_octoprint_status
 
 logger = logging.getLogger(__name__)
@@ -32,7 +34,7 @@ _COMPLETE_THRESHOLD = 99.0
 _ACTIVE_STATES = frozenset({"RUNNING", "PAUSE"})
 
 
-class OctoPrintClient:
+class OctoPrintClient(Answers):
     flavor = "octoprint"
 
     def __init__(
@@ -153,7 +155,9 @@ class OctoPrintClient:
     # -- transitions / callbacks -------------------------------------------
     def _detect_transitions(self, mapped: str) -> None:
         prev = self._prev_state
-        if mapped == prev:
+        # "unknown" (busy, or no state in the answer) neither ends nor starts a print: taken for one, the print's
+        # end was lost and a second start counted.
+        if mapped in (prev, "unknown"):
             return
         self._prev_state = mapped
         data = {
@@ -171,6 +175,7 @@ class OctoPrintClient:
             done["status"] = self._finish_status(mapped)
             done["last_progress"] = self.state.progress
             done["print_duration"] = self.state.raw_data.get("print_duration")
+            done["planned_filament_mm"] = self.state.raw_data.get("planned_filament_mm")
             if self._on_print_complete:
                 self._on_print_complete(done)
 
@@ -197,7 +202,7 @@ class OctoPrintClient:
             self._on_state_change(self.state)
 
     # -- outbound HTTP (fire-and-forget, scheduled on the loop) -------------
-    def _post(self, path: str, json: dict | None = None) -> bool:
+    def _post(self, path: str, json: dict | None = None, answer: Future | None = None) -> bool:
         if not self._loop:
             return False
 
@@ -207,8 +212,11 @@ class OctoPrintClient:
                     resp = await client.post(f"{self.base_url}{path}", json=json)
                     if resp.status_code >= 400:
                         logger.warning("[%s] OctoPrint POST %s -> %s", self.serial_number, path, resp.status_code)
+                    nothing_to_stop = resp.status_code == 409 and (json or {}).get("command") == "cancel"
+                    settle(answer, None if nothing_to_stop else why_not(resp.status_code))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] OctoPrint POST %s failed: %s", self.serial_number, path, exc)
+                settle(answer, "it did not answer")
 
         try:
             asyncio.run_coroutine_threadsafe(_do(), self._loop)
@@ -237,30 +245,30 @@ class OctoPrintClient:
         return self._post(f"/api/files/local/{filename}", {"command": "select", "print": True})
 
     def stop_print(self) -> bool:
-        return self._post("/api/job", {"command": "cancel"})
+        return self._post("/api/job", {"command": "cancel"}, self._asked())
 
     def pause_print(self) -> bool:
-        return self._post("/api/job", {"command": "pause", "action": "pause"})
+        return self._post("/api/job", {"command": "pause", "action": "pause"}, self._asked())
 
     def resume_print(self) -> bool:
-        return self._post("/api/job", {"command": "pause", "action": "resume"})
+        return self._post("/api/job", {"command": "pause", "action": "resume"}, self._asked())
 
     def send_gcode(self, gcode: str) -> bool:
         cmds = [c for c in gcode.split("\n") if c.strip()]
-        return self._post("/api/printer/command", {"commands": cmds})
+        return self._post("/api/printer/command", {"commands": cmds}, self._asked())
 
     def set_chamber_light(self, on: bool) -> bool:
         return False  # not modelled for OctoPrint
 
     # -- convenience controls ----------------------------------------------
     def set_nozzle_temp(self, temp: float) -> bool:
-        return self._post("/api/printer/tool", {"command": "target", "targets": {"tool0": int(temp)}})
+        return self._post("/api/printer/tool", {"command": "target", "targets": {"tool0": int(temp)}}, self._asked())
 
     def set_bed_temp(self, temp: float) -> bool:
-        return self._post("/api/printer/bed", {"command": "target", "target": int(temp)})
+        return self._post("/api/printer/bed", {"command": "target", "target": int(temp)}, self._asked())
 
     def home(self, axes: list[str] | None = None) -> bool:
-        return self._post("/api/printer/printhead", {"command": "home", "axes": axes or ["x", "y", "z"]})
+        return self._post("/api/printer/printhead", {"command": "home", "axes": axes or ["x", "y", "z"]}, self._asked())
 
 
 class PrusaLinkClient(OctoPrintClient):
@@ -279,6 +287,9 @@ class PrusaLinkClient(OctoPrintClient):
 
     #: The printer's own state text from the last poll (IDLE, PRINTING, FINISHED, ...).
     _link_state: str | None = None
+
+    #: The print the printer is on: its id and the file's name. The status says only the id, so the name is asked once.
+    _job_named: tuple[int, str] | None = None
 
     def _unsupported(self, what: str) -> bool:
         logger.warning("[%s] PrusaLink cannot %s over the network", self.serial_number, what)
@@ -332,6 +343,7 @@ class PrusaLinkClient(OctoPrintClient):
     def _job_action(self, action: str) -> bool:
         if not self._loop:
             return False
+        answer = self._asked()
 
         async def _do() -> None:
             try:
@@ -339,17 +351,22 @@ class PrusaLinkClient(OctoPrintClient):
                     r = await client.get(f"{self.base_url}/api/v1/job")
                     if r.status_code == 204 or r.status_code >= 400:
                         logger.warning("[%s] PrusaLink: no job to %s (%s)", self.serial_number, action, r.status_code)
+                        gone = r.status_code in (204, 404)
+                        settle(answer, None if gone and action == "stop" else why_not(409 if gone else r.status_code))
                         return
                     job_id = (r.json() or {}).get("id")
                     if job_id is None:
                         logger.warning("[%s] PrusaLink: job has no id, cannot %s", self.serial_number, action)
+                        settle(answer, "it does not say which print it is on")
                         return
                     url = f"{self.base_url}/api/v1/job/{job_id}"
                     resp = await (client.delete(url) if action == "stop" else client.put(f"{url}/{action}"))
                     if resp.status_code >= 400:
                         logger.warning("[%s] PrusaLink %s -> %s", self.serial_number, action, resp.status_code)
+                    settle(answer, why_not(resp.status_code))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] PrusaLink %s failed: %s", self.serial_number, action, exc)
+                settle(answer, "it did not answer")
 
         try:
             asyncio.run_coroutine_threadsafe(_do(), self._loop)
@@ -366,6 +383,27 @@ class PrusaLinkClient(OctoPrintClient):
 
     def resume_print(self) -> bool:
         return self._job_action("resume")
+
+    async def _job_name(self, client: httpx.AsyncClient, job: dict) -> str | None:
+        """The file the printer prints. None between prints, "" for a print whose name it doesn't tell: the name of the
+        print before would be a wrong one."""
+        told = job.get("file") or {}
+        job_id = job.get("id")
+        if told or job_id is None:
+            return told.get("display_name") or told.get("name")
+        if self._job_named and self._job_named[0] == job_id:
+            return self._job_named[1]
+        try:
+            answer = await client.get(f"{self.base_url}/api/v1/job")
+            now_on = (answer.json() if answer.status_code == 200 else None) or {}
+        except (httpx.HTTPError, ValueError):
+            return ""  # asked again with the next look
+        file = now_on.get("file") or {}
+        name = str(file.get("display_name") or file.get("name") or "")
+        if now_on.get("id") == job_id and name:
+            self._job_named = (job_id, name)
+            return name
+        return ""
 
     async def _fetch_status(self, client: httpx.AsyncClient) -> tuple[dict, dict]:
         # Translate PrusaLink /api/v1/status into the OctoPrint shape our mapper
@@ -386,13 +424,15 @@ class PrusaLinkClient(OctoPrintClient):
         self.state.raw_data["printer_message"] = (
             "" if told.get("ok") or said.upper() in ("OK", state_text) else said[:2000]
         )
+        # Busy is a moment, not a state: in a print, between its moves or as it ends, the print goes on.
+        busy_with = self._prev_state if state_text == "BUSY" else None
         flags = {
             "operational": state_text in ("IDLE", "READY", "FINISHED", "STOPPED"),
-            "printing": state_text == "PRINTING",
+            "printing": state_text == "PRINTING" or busy_with == "RUNNING",
             # ATTENTION is the printer waiting for someone (filament runout, MMU,
             # a crash detected): the job is still there and resumes from the
             # printer, so it is a pause, not a failure.
-            "paused": state_text in ("PAUSED", "ATTENTION"),
+            "paused": state_text in ("PAUSED", "ATTENTION") or busy_with == "PAUSE",
             "error": state_text == "ERROR",
             "ready": state_text in ("IDLE", "READY"),
         }
@@ -404,9 +444,7 @@ class PrusaLinkClient(OctoPrintClient):
             },
         }
         job_json = {
-            "job": {
-                "file": {"name": (job.get("file") or {}).get("display_name") or (job.get("file") or {}).get("name")}
-            },
+            "job": {"file": {"name": await self._job_name(client, job)}},
             "progress": {
                 "completion": job.get("progress"),
                 "printTimeLeft": job.get("time_remaining"),

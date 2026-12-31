@@ -167,7 +167,9 @@ class MKSClient:
     # -- transitions --------------------------------------------------------
     def _detect_transitions(self, mapped: str) -> None:
         prev = self._prev_state
-        if mapped == prev:
+        # "unknown" (busy, or no state in the answer) neither ends nor starts a print: taken for one, the print's
+        # end was lost and a second start counted.
+        if mapped in (prev, "unknown"):
             return
         self._prev_state = mapped
         data = {

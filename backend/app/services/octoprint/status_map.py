@@ -31,6 +31,22 @@ def map_octoprint_state(flags: dict) -> str:
     return "unknown"
 
 
+def planned_filament(told) -> dict[int, float]:
+    """Millimeters per tool of the job's file. Empty while OctoPrint has not read it, and always on PrusaLink."""
+    if not isinstance(told, dict):
+        return {}
+    tools = {0: told} if "length" in told else {}
+    for key, value in told.items():
+        if key.startswith("tool") and key[4:].isdigit():
+            tools[int(key[4:])] = value
+    out = {}
+    for tool, value in tools.items():
+        length = value.get("length") if isinstance(value, dict) else None
+        if isinstance(length, (int, float)) and length > 0:
+            out[tool] = float(length)
+    return out
+
+
 def _apply_temp(temps: dict, block: dict | None, actual_key: str, target_key: str, heating_key: str | None):
     if not isinstance(block, dict):
         return
@@ -83,5 +99,8 @@ def apply_octoprint_status(state: PrinterState, printer_json: dict | None, job_j
         state.gcode_file = fname
         state.current_print = fname
         state.subtask_name = fname
+        # What OctoPrint read in the file: {"tool0": {"length": mm}}, or {"length": mm} in old versions.
+        if fname:
+            state.raw_data["planned_filament_mm"] = planned_filament((job.get("job") or {}).get("filament"))
 
     return mapped

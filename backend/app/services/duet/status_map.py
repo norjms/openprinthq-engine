@@ -128,6 +128,14 @@ def apply_duet_status(state: PrinterState, model: dict) -> str:
         state.gcode_file = fname
         state.current_print = fname
         state.subtask_name = fname
+        # What the file takes per extruder, and what was fed in all. A job that is over has neither: both are kept.
+        if fname:
+            takes = jfile.get("filament")
+            takes = takes if isinstance(takes, list) else []
+            state.raw_data["planned_filament_mm"] = [mm if isinstance(mm, (int, float)) else 0 for mm in takes]
+    fed = job.get("rawExtrusion")
+    if isinstance(fed, (int, float)) and mapped in ("RUNNING", "PAUSE"):
+        state.raw_data["filament_used_mm"] = float(fed)
     # Progress: filePosition / file size.
     size = jfile.get("size")
     pos = job.get("filePosition")

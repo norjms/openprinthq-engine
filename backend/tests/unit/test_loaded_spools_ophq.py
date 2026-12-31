@@ -176,6 +176,17 @@ def test_u1_toolheads_become_trays():
     assert trays[3]["exists"] is False and trays[3]["tray_type"] == ""
 
 
+def test_loaded_names_the_brand_and_kind_of_a_toolheads_spool():
+    from backend.app.api.routes.printer_hardware import _live_tray
+
+    trays = build_trays(_U1_TASK, _U1_DETECT, {0: True, 1: True, 2: True, 3: False})
+    state = SimpleNamespace(raw_data={"toolhead_filament": trays})
+    white = _live_tray(state, 255, 2)
+    assert (white["tray_type"], white["tray_vendor"], white["tray_subtype"]) == ("PLA", "Snapmaker", "SnapSpeed")
+    empty = _live_tray(state, 255, 3)
+    assert (empty["tray_type"], empty["tray_vendor"], empty["tray_subtype"]) == (None, None, None)
+
+
 def test_tracker_fires_only_when_the_load_changes():
     tracker = ToolheadFilamentTracker()
     tracker.detect_objects(["print_task_config", "filament_detect", "filament_motion_sensor e0_filament", "extruder"])

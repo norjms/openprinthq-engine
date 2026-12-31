@@ -961,18 +961,42 @@ async def _capture_camera_frame_bytes_uncoalesced(
         logger.info("Capturing camera frame bytes from %s using chamber image protocol (model: %s)", ip_address, model)
         return await read_chamber_image_frame(ip_address, access_code, timeout=float(timeout))
 
+    if not supports_preview_frame(model):
+        return await _capture_rtsp_frame_bytes(ip_address, access_code, model, timeout)
+
     started = time.monotonic()
-    frame = None
+
+    async def fallback() -> bytes | None:
+        return await _capture_fallback_frame_bytes(ip_address, access_code, timeout - (time.monotonic() - started))
+
+    # A camera whose video hung a moment ago would use up the caller's whole time
+    # again and leave none for the picture the live view shows: ask for that first.
+    hung = time.monotonic() < _rtsp_hung_until.get(ip_address, 0.0)
+    if hung and (frame := await fallback()):
+        return frame
     # With LAN Only Liveview off the printer closes port 322, and a capture
     # through it only starts ffmpeg to log a failure on every snapshot. The
     # live view makes the same check before it picks its source.
-    if not supports_preview_frame(model) or await rtsp_port_open(ip_address, model, timeout=min(2.0, float(timeout))):
-        frame = await _capture_rtsp_frame_bytes(ip_address, access_code, model, timeout)
+    left = timeout - (time.monotonic() - started)
+    if left < 1:
+        return None
+    if await rtsp_port_open(ip_address, model, timeout=min(2.0, left)):
+        asked = time.monotonic()
+        frame = await _capture_rtsp_frame_bytes(ip_address, access_code, model, max(1, int(left)))
+        if frame:
+            _rtsp_hung_until.pop(ip_address, None)
+            return frame
+        if time.monotonic() - asked >= RTSP_HUNG_AFTER_S:
+            _rtsp_hung_until[ip_address] = time.monotonic() + RTSP_HUNG_RETRY_S
     else:
         logger.debug("RTSP port closed on %s (LAN Only Liveview off); skipping the RTSP capture", ip_address)
-    if frame is None and supports_preview_frame(model):
-        frame = await _capture_fallback_frame_bytes(ip_address, access_code, timeout - (time.monotonic() - started))
-    return frame
+    return None if hung else await fallback()
+
+
+# A capture that ran this long without a frame was a camera that hung, not one that refused; it is asked last for a while.
+RTSP_HUNG_AFTER_S = 5.0
+RTSP_HUNG_RETRY_S = 120.0
+_rtsp_hung_until: dict[str, float] = {}
 
 
 # A printer that refused the port 6000 preview (it does while printing) is not

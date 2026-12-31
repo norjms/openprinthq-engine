@@ -85,3 +85,15 @@ def test_prusalink_status_translation():
     assert c.flavor == "prusalink"
     # The PrusaLink base URL uses the configured port.
     assert c.base_url.startswith("http://10.0.0.9")
+
+
+def test_a_jobs_filament_is_what_octoprint_read_in_the_file():
+    state = PrinterState()
+    job = {"job": {"file": {"name": "x.gcode"}, "filament": {"tool0": {"length": 810.5}, "tool1": {"length": 0}}}}
+    apply_octoprint_status(state, None, job)
+    assert state.raw_data["planned_filament_mm"] == {0: 810.5}
+    # The file's name goes away with the job; what it takes stays until the next one.
+    apply_octoprint_status(state, None, {"job": {"file": {"name": None}, "filament": None}})
+    assert state.raw_data["planned_filament_mm"] == {0: 810.5}
+    apply_octoprint_status(state, None, {"job": {"file": {"name": "y.gcode"}, "filament": {"length": 12}}})
+    assert state.raw_data["planned_filament_mm"] == {0: 12.0}

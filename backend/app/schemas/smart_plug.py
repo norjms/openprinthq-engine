@@ -259,6 +259,8 @@ class SmartPlugResponseWithSecret(SmartPlugResponse):
 
 class SmartPlugControl(BaseModel):
     action: Literal["on", "off", "toggle"]
+    # Off is refused while the plug's printer has a print on it, until the caller says that this is meant.
+    force: bool = False
 
 
 class SmartPlugEnergy(BaseModel):

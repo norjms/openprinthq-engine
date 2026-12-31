@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from urllib.parse import quote
 
 import httpx
 
 from backend.app.services.bambu_mqtt import PrinterState
+from backend.app.services.client_answers import Answers, settle, why_not
 from backend.app.services.duet.status_map import apply_duet_status, duet_firmware
 
 logger = logging.getLogger(__name__)
@@ -26,7 +28,11 @@ _ACTIVE_STATES = frozenset({"RUNNING", "PAUSE"})
 _COMPLETE_THRESHOLD = 99.0
 
 
-class DuetClient:
+# A Duet stops only a paused print; pausing takes as long as its pause macro does.
+_STOP_WHILE_PAUSING_SECONDS = 60
+
+
+class DuetClient(Answers):
     def __init__(
         self,
         ip_address: str,
@@ -102,9 +108,15 @@ class DuetClient:
                 return
         except Exception:  # noqa: BLE001
             pass
-        # Fall back to DSF (SBC).
+        # Fall back to DSF (SBC). With a password it wants a session too.
         self._mode = "dsf"
         self._session_key = None
+        try:
+            r = await client.get(f"{self.base_url}machine/connect?password={quote(self.password)}")
+            if r.status_code == 200:
+                self._session_key = str((r.json() or {}).get("sessionKey") or "") or None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            pass  # an older one without sign-in
 
     async def _fetch_model(self, client: httpx.AsyncClient) -> dict:
         if self._mode == "dsf":
@@ -179,7 +191,9 @@ class DuetClient:
     # -- transitions --------------------------------------------------------
     def _detect_transitions(self, mapped: str) -> None:
         prev = self._prev_state
-        if mapped == prev:
+        # "unknown" (busy, or no state in the answer) neither ends nor starts a print: taken for one, the print's
+        # end was lost and a second start counted.
+        if mapped in (prev, "unknown"):
             return
         self._prev_state = mapped
         data = {
@@ -200,6 +214,8 @@ class DuetClient:
                 done["status"] = "completed" if (self.state.progress or 0) >= _COMPLETE_THRESHOLD else "cancelled"
             done["last_progress"] = self.state.progress
             done["print_duration"] = self.state.raw_data.get("print_duration")
+            done["filament_used_mm"] = self.state.raw_data.get("filament_used_mm")
+            done["planned_filament_mm"] = self.state.raw_data.get("planned_filament_mm")
             if self._on_print_complete:
                 self._on_print_complete(done)
 
@@ -214,20 +230,52 @@ class DuetClient:
         if self._on_state_change:
             self._on_state_change(self.state)
 
-    # -- outbound gcode (fire-and-forget) -----------------------------------
+    # -- outbound gcode -----------------------------------------------------
+    async def _run_gcode(self, client: httpx.AsyncClient, cmd: str) -> str | None:
+        """Run one command. None when the printer did it, else why not."""
+        if self._mode == "dsf":
+            r = await client.post(f"{self.base_url}machine/code", content=cmd, headers=self._headers())
+        else:
+            r = await client.get(f"{self.base_url}rr_gcode?gcode={quote(cmd)}", headers=self._headers())
+            if r.status_code < 400:
+                await asyncio.sleep(0.3)  # the reply is kept apart, and a moment later
+                r = await client.get(f"{self.base_url}rr_reply", headers=self._headers())
+        if r.status_code >= 400:
+            return why_not(r.status_code)
+        said = r.text.strip()
+        return said[6:].strip()[:300] or "it gives no reason" if said.lower().startswith("error:") else None
+
+    async def _stop_job(self, client: httpx.AsyncClient) -> str | None:
+        no = await self._run_gcode(client, "M0")
+        if no is None or "pause" not in no.lower():
+            return no
+        if (no := await self._run_gcode(client, "M25")) is not None:
+            return no
+        end = time.monotonic() + _STOP_WHILE_PAUSING_SECONDS
+        while (no := await self._run_gcode(client, "M0")) is not None and "pause" in no.lower():
+            if time.monotonic() > end:
+                break
+            await asyncio.sleep(1)
+        return no
+
     def _gcode(self, cmd: str) -> bool:
+        return self._do_with(lambda client: self._run_gcode(client, cmd), cmd)
+
+    def _do_with(self, what, name: str) -> bool:
         if not self._loop:
             return False
+        answer = self._asked()
 
         async def _do() -> None:
             try:
                 async with httpx.AsyncClient(timeout=10.0, verify=False) as client:
-                    if self._mode == "dsf":
-                        await client.post(f"{self.base_url}machine/code", content=cmd, headers=self._headers())
-                    else:
-                        await client.get(f"{self.base_url}rr_gcode?gcode={quote(cmd)}", headers=self._headers())
+                    no = await what(client)
+                if no:
+                    logger.warning("[%s] Duet %s: %s", self.serial_number, name, no)
+                settle(answer, no)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("[%s] Duet gcode %r failed: %s", self.serial_number, cmd, exc)
+                logger.warning("[%s] Duet gcode %r failed: %s", self.serial_number, name, exc)
+                settle(answer, "it did not answer")
 
         try:
             asyncio.run_coroutine_threadsafe(_do(), self._loop)
@@ -254,7 +302,7 @@ class DuetClient:
         return self._gcode(f'M32 "0:/gcodes/{filename}"')
 
     def stop_print(self) -> bool:
-        return self._gcode("M0")
+        return self._do_with(self._stop_job, "stop")
 
     def pause_print(self) -> bool:
         return self._gcode("M25")

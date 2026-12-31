@@ -205,7 +205,7 @@ class TestSliceValidation:
             },
         )
         assert response.status_code == 400
-        assert "STL or 3MF" in response.json()["detail"]
+        assert "STL, OBJ and 3MF" in response.json()["detail"]
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -341,10 +341,10 @@ class TestSliceLibraryFile:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_bed_type_omitted_leaves_process_profile_untouched(self, async_client: AsyncClient, slice_test_setup):
-        """Companion to the override test: the patch must NOT fire when the
-        client omits bed_type, so the process preset's own curr_bed_type
-        (or absence thereof) is forwarded to the sidecar unchanged."""
+    async def test_bed_type_omitted_takes_the_plate_orcaslicer_would(self, async_client: AsyncClient, slice_test_setup):
+        """Companion to the override test: with no bed_type and none in the
+        process preset, the slicer command line would take "Cool Plate" (35 C
+        for PLA). The plate OrcaSlicer itself starts on is sent instead."""
         captured: dict = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -371,9 +371,7 @@ class TestSliceLibraryFile:
         assert response.status_code == 202
         final = await _wait_for_job(async_client, response.json()["job_id"])
         assert final["status"] == "completed", final
-        assert b"curr_bed_type" not in captured["body"], (
-            "bed_type must stay out of the process JSON when no override is set"
-        )
+        assert b'"curr_bed_type": "High Temp Plate"' in captured["body"]
 
     @pytest.mark.asyncio
     @pytest.mark.integration

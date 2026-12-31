@@ -50,6 +50,7 @@ async def write_log_entry(
     cost: float | None = None,
     energy_kwh: float | None = None,
     energy_cost: float | None = None,
+    energy_estimated: bool = False,
     wear_cost_per_hour: float | None = None,
     failure_reason: str | None = None,
     thumbnail_path: str | None = None,
@@ -115,6 +116,7 @@ async def write_log_entry(
         "cost": cost,
         "energy_kwh": energy_kwh,
         "energy_cost": energy_cost,
+        "energy_estimated": energy_estimated,
         "wear_cost": wear_cost_for_run(duration, wear_cost_per_hour),
         "duration_unmeasured": True if duration_unmeasured else None,
         "failure_reason": failure_reason,
@@ -496,7 +498,7 @@ async def compute_entry_cost(db, filament_grams, filament_type, duration_seconds
     """Best-effort per-entry cost. Filament cost is exact (grams x the spool's
     cost_per_kg, else the default_filament_cost setting). Energy is an estimate
     (duration x nominal draw x the energy rate) until a smart plug supplies a
-    real reading. Never raises — returns (filament_cost, energy_kwh, energy_cost),
+    real reading; the entry says so (``energy_estimated``). Never raises — returns (filament_cost, energy_kwh, energy_cost),
     any of which may be None."""
     cost = energy_kwh = energy_cost = None
     try:
@@ -770,3 +772,55 @@ def add_run_photo(run: PrintLogEntry | None, filename: str, *, first: bool = Fal
         return
     photos = [p for p in (run.photos or []) if p != filename]
     run.photos = [filename, *photos] if first else [*photos, filename]
+
+
+async def close_lost_runs(db: AsyncSession, idle_printers: AbstractSet[int]) -> int:
+    """End the prints whose end can't come any more (OPHQ-349), and answer how many there were.
+
+    An open run is hidden from every page until its print ends. When its
+    printer was removed under it, or its archive was deleted and the printer
+    prints nothing, no end ever reaches it. ``idle_printers`` are the ones
+    known to print nothing. When it ended is unknown: it counts as stopped,
+    with no print time. Does not commit.
+    """
+    from backend.app.models.archive import PrintArchive
+    from backend.app.models.printer import Printer
+
+    printers = set((await db.scalars(select(Printer.id))).all())
+    runs = (
+        await db.scalars(
+            select(PrintLogEntry).where(PrintLogEntry.status == RUN_OPEN).execution_options(**{INCLUDE_OPEN_RUNS: True})
+        )
+    ).all()
+    kept = set(
+        (await db.scalars(select(PrintArchive.id).where(PrintArchive.id.in_([run.archive_id for run in runs])))).all()
+    )
+    closed = 0
+    for run in runs:
+        if run.printer_id in printers and (run.archive_id in kept or run.printer_id not in idle_printers):
+            continue
+        run.status, run.completed_at = "aborted", run.started_at
+        run.duration_seconds, run.duration_unmeasured, run.failure_reason = 0, True, "noStatusUpdate"
+        closed += 1
+        await db.flush()
+        if run.archive_id in kept:
+            await mirror_latest_run(db, run.archive_id)
+    # From before runs were opened at the start: only the archive says it still prints.
+    open_archives = select(PrintLogEntry.archive_id).where(
+        PrintLogEntry.status == RUN_OPEN, PrintLogEntry.archive_id.is_not(None)
+    )
+    for archive in (
+        await db.scalars(
+            select(PrintArchive)
+            .where(
+                PrintArchive.status == "printing",
+                or_(PrintArchive.printer_id.is_(None), PrintArchive.printer_id.not_in(select(Printer.id))),
+                PrintArchive.id.not_in(open_archives),
+            )
+            .execution_options(**{INCLUDE_OPEN_RUNS: True})
+        )
+    ).all():
+        archive.status, archive.completed_at = "aborted", archive.completed_at or archive.started_at
+        archive.failure_reason = archive.failure_reason or "noStatusUpdate"
+        closed += 1
+    return closed

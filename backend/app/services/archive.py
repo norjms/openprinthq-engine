@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from defusedxml import ElementTree as ET
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, not_, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1821,6 +1821,7 @@ class ArchiveService:
         visible_printer_ids: set[int] | None = None,
         printer_scope: PrinterScope | None = None,
         day_zone: tzinfo | None = None,
+        has_timelapse: bool | None = None,
     ) -> list[PrintArchive]:
         """List archives with optional filtering.
 
@@ -1854,6 +1855,10 @@ class ArchiveService:
 
         if project_id:
             query = query.where(PrintArchive.project_id == project_id)
+
+        if has_timelapse is not None:
+            has = and_(PrintArchive.timelapse_path.is_not(None), PrintArchive.timelapse_path != "")
+            query = query.where(has if has_timelapse else not_(has))
 
         if date_from:
             dt_from = local_date_start(date_from, day_zone)

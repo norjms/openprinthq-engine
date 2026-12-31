@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from backend.app.services.slice_words import slice_failure_in_words
+
 logger = logging.getLogger(__name__)
 
 
@@ -187,7 +189,7 @@ def http_exception_to_job_error(exc) -> _SliceJobError:
     type. Handles the common case where slice helpers raise FastAPI's
     ``HTTPException`` for validation / sidecar failures.
     """
-    return _SliceJobError(exc.status_code, str(exc.detail))
+    return _SliceJobError(exc.status_code, slice_failure_in_words(str(exc.detail)))
 
 
 # Module-level singleton, started/stopped by main.py's lifespan.

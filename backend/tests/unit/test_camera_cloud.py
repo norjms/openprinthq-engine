@@ -507,6 +507,31 @@ async def test_capture_uses_a_running_cloud_stream_when_the_preview_is_refused(n
     cloud.assert_not_awaited()
 
 
+async def test_a_camera_that_hangs_is_asked_after_the_picture_the_live_view_shows(monkeypatch):
+    """Port 322 takes the call and sends nothing: the first still loses its time to it, the next ones don't (OPHQ-351)."""
+    camera_service._preview_refused_until.clear()
+    camera_service._rtsp_hung_until.clear()
+    monkeypatch.setattr(camera_service, "RTSP_HUNG_AFTER_S", 0.0)
+    rtsp = AsyncMock(return_value=None)
+    with (
+        patch.object(camera_service, "rtsp_port_open", AsyncMock(return_value=True)),
+        patch.object(camera_service, "_capture_rtsp_frame_bytes", rtsp),
+        patch.object(camera_service, "read_preview_frame", AsyncMock(return_value=None)),
+        patch.object(camera_cloud, "running_frame", return_value=None),
+        patch.object(camera_cloud, "read_cloud_frame", AsyncMock(side_effect=[None, JPEG_B, None])),
+    ):
+        capture = camera_service._capture_camera_frame_bytes_uncoalesced
+        assert await capture("192.0.2.33", "code", "H2C", 15) is None
+        assert await capture("192.0.2.33", "code", "H2C", 15) == JPEG_B
+        assert rtsp.await_count == 1
+        # Nothing from the cloud either: the video is tried again, and once it answers it comes first again.
+        rtsp.return_value = JPEG_A
+        assert await capture("192.0.2.33", "code", "H2C", 15) == JPEG_A
+        assert await capture("192.0.2.33", "code", "H2C", 15) == JPEG_A
+    assert rtsp.await_count == 3
+    camera_service._preview_refused_until.clear()
+
+
 async def test_capture_falls_back_to_the_cloud_when_the_preview_is_refused(no_preview_memory):
     preview = AsyncMock(return_value=None)
     cloud = AsyncMock(return_value=JPEG_B)

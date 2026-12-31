@@ -572,7 +572,8 @@ async def list_ha_entities(
 
     if not ha_url or not ha_token:
         raise HTTPException(
-            400, "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant."
+            400,
+            "Home Assistant not configured. Give its address and token in the farm's settings, under Sensors, Connections.",
         )
 
     entities = await homeassistant_service.list_entities(ha_url, ha_token, search)
@@ -597,7 +598,8 @@ async def list_ha_sensor_entities(
 
     if not ha_url or not ha_token:
         raise HTTPException(
-            400, "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant."
+            400,
+            "Home Assistant not configured. Give its address and token in the farm's settings, under Sensors, Connections.",
         )
 
     sensors = await homeassistant_service.list_sensor_entities(ha_url, ha_token)
@@ -807,6 +809,18 @@ async def control_smart_plug(
         raise HTTPException(
             400,
             "MQTT plugs are monitor-only. Use your MQTT broker or home automation system to control them.",
+        )
+
+    if (
+        control.action != "on"
+        and not control.force
+        and plug.printer_id
+        and plug.controls_printer_power
+        and not (control.action == "toggle" and plug.last_state == "OFF")
+        and printer_manager.is_print_active(plug.printer_id)
+    ):
+        raise HTTPException(
+            409, "This printer has a print on it. Switching it off ends that print, and it cannot be resumed."
         )
 
     service = await _get_service_for_plug(plug, db)

@@ -248,6 +248,8 @@ class ArchiveStats(BaseModel):
     time_accuracy_by_printer: dict | None = None  # Per-printer accuracy
     # Energy stats
     total_energy_kwh: float = 0.0
+    # How many of the runs counted have a guess for their power, not a plug's reading (OPHQ-350).
+    energy_estimated_prints: int = 0
     total_energy_cost: float = 0.0
     # Printer wear across the runs counted above (#694)
     total_wear_cost: float = 0.0

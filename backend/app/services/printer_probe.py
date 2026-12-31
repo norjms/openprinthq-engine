@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import httpx
 
@@ -73,9 +74,11 @@ class _Http:
     headers: httpx.Headers
 
 
-async def _get(client: httpx.AsyncClient, ip: str, port: int, path: str) -> _Http | None:
+async def _get(
+    client: httpx.AsyncClient, ip: str, port: int, path: str, headers: dict[str, str] | None = None
+) -> _Http | None:
     try:
-        r = await client.get(f"http://{ip}:{port}{path}")
+        r = await client.get(f"http://{ip}:{port}{path}", headers=headers)
     except (httpx.HTTPError, OSError):
         return None
     try:
@@ -139,6 +142,10 @@ async def _check(client: httpx.AsyncClient, ip: str, transport: str, port: int) 
         resp = await _get(client, ip, port, "/rr_status?type=1")
         if resp is not None and resp.status == 200 and isinstance(resp.body, dict) and "status" in resp.body:
             return True
+        if resp is not None and resp.status == 401:  # it has a password: only its sign-in answers
+            resp = await _get(client, ip, port, "/rr_connect?password=reprap")
+            if resp is not None and isinstance(resp.body, dict) and "err" in resp.body:
+                return True
         resp = await _get(client, ip, port, "/machine/status")
         return resp is not None and resp.status == 200 and isinstance(resp.body, dict) and "state" in resp.body
     if transport == "snapmaker":
@@ -156,10 +163,39 @@ async def _check(client: httpx.AsyncClient, ip: str, transport: str, port: int) 
     return False
 
 
-async def probe_printer(ip_address: str, connection_type: str, port: int | None = None) -> dict:
+async def _key_ok(client: httpx.AsyncClient, ip: str, transport: str, port: int, key: str) -> bool | None:
+    """Whether the printer lets us in with this key or password ("" = none was given).
+
+    False when it turns it away, None where nobody can say: the printer didn't answer, or has no key to try.
+    """
+    if transport == "duet":
+        # A session, as its own web page opens one; closed again, a board has only a few.
+        resp = await _get(client, ip, port, f"/rr_connect?password={quote(key or 'reprap', safe='')}")
+        if resp is not None and resp.status == 200 and isinstance(resp.body, dict) and "err" in resp.body:
+            if resp.body["err"] == 0:
+                await _get(client, ip, port, "/rr_disconnect")
+            return {0: True, 1: False}.get(resp.body["err"])
+        resp = await _get(client, ip, port, f"/machine/connect?password={quote(key or 'reprap', safe='')}")
+        if resp is None or resp.status not in (200, 401, 403):
+            return None
+        return resp.status == 200
+    path = {"klipper": "/server/info", "octoprint": "/api/version", "prusalink": "/api/v1/status"}.get(transport)
+    if path is None:
+        return None
+    resp = await _get(client, ip, port, path, {"X-Api-Key": key} if key else None)
+    if resp is None:
+        return None
+    if resp.status in (401, 403):
+        return False
+    return True if resp.status == 200 else None
+
+
+async def probe_printer(
+    ip_address: str, connection_type: str, port: int | None = None, api_key: str | None = None
+) -> dict:
     """Check ``connection_type`` on ``ip_address:port`` and suggest what does answer.
 
-    Returns ``{"ok", "connection_type", "port", "label", "suggestions"}``. ``suggestions``
+    Returns ``{"ok", "key_ok", "connection_type", "port", "label", "suggestions"}``. ``suggestions``
     is only filled when ``ok`` is False: each entry is a transport and port that
     answered, best first. An empty list means nothing answered at all (the
     printer is off, or the address is wrong).
@@ -168,6 +204,7 @@ async def probe_printer(ip_address: str, connection_type: str, port: int | None 
     port = int(port or DEFAULT_PORT.get(connection_type, 80))
     result = {
         "ok": False,
+        "key_ok": None,
         "connection_type": connection_type,
         "port": port,
         "label": LABELS.get(connection_type, connection_type),
@@ -180,11 +217,11 @@ async def probe_printer(ip_address: str, connection_type: str, port: int | None 
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         candidates = [(connection_type, port)] + [c for c in CANDIDATES if c != (connection_type, port)]
         answers = await asyncio.gather(*(_check(client, ip, t, p) for t, p in candidates))
-
-    found = [c for c, ok in zip(candidates, answers, strict=True) if ok]
-    if (connection_type, port) in found:
-        result["ok"] = True
-        return result
+        found = [c for c, ok in zip(candidates, answers, strict=True) if ok]
+        if (connection_type, port) in found:
+            result["ok"] = True
+            result["key_ok"] = await _key_ok(client, ip, connection_type, port, (api_key or "").strip())
+            return result
 
     seen_klipper = False
     for transport, p in found:
