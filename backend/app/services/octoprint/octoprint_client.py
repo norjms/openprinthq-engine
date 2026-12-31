@@ -14,10 +14,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from concurrent.futures import Future
 
 import httpx
 
 from backend.app.services.bambu_mqtt import PrinterState
+from backend.app.services.client_answers import Answers, settle
 from backend.app.services.octoprint.status_map import apply_octoprint_status
 
 logger = logging.getLogger(__name__)
@@ -32,7 +34,18 @@ _COMPLETE_THRESHOLD = 99.0
 _ACTIVE_STATES = frozenset({"RUNNING", "PAUSE"})
 
 
-class OctoPrintClient:
+def _why_not(status_code: int) -> str | None:
+    """What an answer to pause, resume or stop says, in words. None for a yes."""
+    if status_code < 400:
+        return None
+    if status_code in (401, 403):
+        return "it does not accept the key saved for it"
+    if status_code in (404, 409):
+        return "it can't do that right now"
+    return f"it answered with error {status_code}"
+
+
+class OctoPrintClient(Answers):
     flavor = "octoprint"
 
     def __init__(
@@ -153,7 +166,9 @@ class OctoPrintClient:
     # -- transitions / callbacks -------------------------------------------
     def _detect_transitions(self, mapped: str) -> None:
         prev = self._prev_state
-        if mapped == prev:
+        # "unknown" (busy, or no state in the answer) neither ends nor starts a print: taken for one, the print's
+        # end was lost and a second start counted.
+        if mapped in (prev, "unknown"):
             return
         self._prev_state = mapped
         data = {
@@ -197,7 +212,7 @@ class OctoPrintClient:
             self._on_state_change(self.state)
 
     # -- outbound HTTP (fire-and-forget, scheduled on the loop) -------------
-    def _post(self, path: str, json: dict | None = None) -> bool:
+    def _post(self, path: str, json: dict | None = None, answer: Future | None = None) -> bool:
         if not self._loop:
             return False
 
@@ -207,8 +222,11 @@ class OctoPrintClient:
                     resp = await client.post(f"{self.base_url}{path}", json=json)
                     if resp.status_code >= 400:
                         logger.warning("[%s] OctoPrint POST %s -> %s", self.serial_number, path, resp.status_code)
+                    nothing_to_stop = resp.status_code == 409 and (json or {}).get("command") == "cancel"
+                    settle(answer, None if nothing_to_stop else _why_not(resp.status_code))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] OctoPrint POST %s failed: %s", self.serial_number, path, exc)
+                settle(answer, "it did not answer")
 
         try:
             asyncio.run_coroutine_threadsafe(_do(), self._loop)
@@ -237,13 +255,13 @@ class OctoPrintClient:
         return self._post(f"/api/files/local/{filename}", {"command": "select", "print": True})
 
     def stop_print(self) -> bool:
-        return self._post("/api/job", {"command": "cancel"})
+        return self._post("/api/job", {"command": "cancel"}, self._asked())
 
     def pause_print(self) -> bool:
-        return self._post("/api/job", {"command": "pause", "action": "pause"})
+        return self._post("/api/job", {"command": "pause", "action": "pause"}, self._asked())
 
     def resume_print(self) -> bool:
-        return self._post("/api/job", {"command": "pause", "action": "resume"})
+        return self._post("/api/job", {"command": "pause", "action": "resume"}, self._asked())
 
     def send_gcode(self, gcode: str) -> bool:
         cmds = [c for c in gcode.split("\n") if c.strip()]
@@ -332,6 +350,7 @@ class PrusaLinkClient(OctoPrintClient):
     def _job_action(self, action: str) -> bool:
         if not self._loop:
             return False
+        answer = self._asked()
 
         async def _do() -> None:
             try:
@@ -339,17 +358,22 @@ class PrusaLinkClient(OctoPrintClient):
                     r = await client.get(f"{self.base_url}/api/v1/job")
                     if r.status_code == 204 or r.status_code >= 400:
                         logger.warning("[%s] PrusaLink: no job to %s (%s)", self.serial_number, action, r.status_code)
+                        gone = r.status_code in (204, 404)
+                        settle(answer, None if gone and action == "stop" else _why_not(409 if gone else r.status_code))
                         return
                     job_id = (r.json() or {}).get("id")
                     if job_id is None:
                         logger.warning("[%s] PrusaLink: job has no id, cannot %s", self.serial_number, action)
+                        settle(answer, "it does not say which print it is on")
                         return
                     url = f"{self.base_url}/api/v1/job/{job_id}"
                     resp = await (client.delete(url) if action == "stop" else client.put(f"{url}/{action}"))
                     if resp.status_code >= 400:
                         logger.warning("[%s] PrusaLink %s -> %s", self.serial_number, action, resp.status_code)
+                    settle(answer, _why_not(resp.status_code))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] PrusaLink %s failed: %s", self.serial_number, action, exc)
+                settle(answer, "it did not answer")
 
         try:
             asyncio.run_coroutine_threadsafe(_do(), self._loop)
@@ -386,13 +410,15 @@ class PrusaLinkClient(OctoPrintClient):
         self.state.raw_data["printer_message"] = (
             "" if told.get("ok") or said.upper() in ("OK", state_text) else said[:2000]
         )
+        # Busy is a moment, not a state: in a print, between its moves or as it ends, the print goes on.
+        busy_with = self._prev_state if state_text == "BUSY" else None
         flags = {
             "operational": state_text in ("IDLE", "READY", "FINISHED", "STOPPED"),
-            "printing": state_text == "PRINTING",
+            "printing": state_text == "PRINTING" or busy_with == "RUNNING",
             # ATTENTION is the printer waiting for someone (filament runout, MMU,
             # a crash detected): the job is still there and resumes from the
             # printer, so it is a pause, not a failure.
-            "paused": state_text in ("PAUSED", "ATTENTION"),
+            "paused": state_text in ("PAUSED", "ATTENTION") or busy_with == "PAUSE",
             "error": state_text == "ERROR",
             "ready": state_text in ("IDLE", "READY"),
         }

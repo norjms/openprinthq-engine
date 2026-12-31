@@ -5,6 +5,7 @@ See services/filament_match.py and docs/filament-matching.md.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 
@@ -27,7 +28,8 @@ from backend.app.models.settings import Settings
 from backend.app.services import filament_match as fm
 from backend.app.services.print_scheduler import scheduler
 from backend.app.services.printer_manager import printer_manager
-from backend.app.utils.printer_models import is_gcode_compatible, normalize_printer_model
+from backend.app.utils import file_fits
+from backend.app.utils.printer_models import normalize_printer_model
 
 router = APIRouter(prefix="/filament-matching", tags=["filament-matching"])
 
@@ -208,11 +210,7 @@ async def options(
             for p in (await db.execute(select(Printer).where(Printer.is_active.is_(True)))).scalars()
             if p.id not in seen
         ]
-    sliced_for = None
-    if item.archive:
-        sliced_for = item.archive.sliced_for_model
-    elif item.library_file and item.library_file.file_metadata:
-        sliced_for = item.library_file.file_metadata.get("sliced_for_model")
+    sliced_for = await asyncio.to_thread(file_fits.sliced_for, item.archive, item.library_file)
     out = []
     for p in printers:
         if not await is_printer_visible(db, scope, p.id):
@@ -221,7 +219,7 @@ async def options(
         loaded = scheduler._build_loaded_filaments(status) if status is not None else []  # noqa: SLF001
         ctx = {**fctx, "requirements": reqs, "level": level}
         res = scheduler._match_loaded(ctx, loaded, status) if reqs and loaded else None  # noqa: SLF001
-        same_model = sliced_for is None or is_gcode_compatible(sliced_for, p.model)
+        same_model = file_fits.why_file_does_not_fit(sliced_for, p) is None
         out.append(
             {
                 "printer_id": p.id,

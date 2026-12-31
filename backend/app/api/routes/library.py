@@ -119,6 +119,7 @@ from backend.app.services.slice_output_check import (
     unresolved_filament_slots,
 )
 from backend.app.services.stl_thumbnail import MIN_USABLE_STL_BYTES, generate_stl_thumbnail
+from backend.app.utils import file_fits
 from backend.app.utils.filename import (
     MAX_FILENAME_BYTES,
     InvalidFilenameError,
@@ -2210,6 +2211,8 @@ async def scan_external_folder(
             # large NAS mount (#1299).
 
             # Extract gcode thumbnail
+            if file_type == "gcode" and (made_for := file_fits.model_in_gcode(filepath)):
+                file_metadata = {"sliced_for_model": made_for}
             if file_type == "gcode" and thumbnail_path is None:
                 thumb_data = extract_gcode_thumbnail(filepath)
                 if thumb_data:
@@ -2684,7 +2687,9 @@ async def upload_file(
             except Exception as e:
                 logger.warning("Failed to parse 3MF: %s", e)
 
-        elif ext == ".gcode":
+        elif ext in file_fits.GCODE_ENDINGS:
+            if made_for := await asyncio.to_thread(file_fits.model_in_gcode, file_path):
+                metadata = {"sliced_for_model": made_for}
             # Extract embedded thumbnail from gcode
             try:
                 thumbnail_data = extract_gcode_thumbnail(file_path)
@@ -2987,7 +2992,9 @@ async def extract_zip_file(
                         except Exception as e:
                             logger.warning("Failed to parse 3MF from ZIP: %s", e)
 
-                    elif ext == ".gcode":
+                    elif ext in file_fits.GCODE_ENDINGS:
+                        if made_for := file_fits.model_in_gcode(file_path):
+                            metadata = {"sliced_for_model": made_for}
                         try:
                             thumbnail_data = extract_gcode_thumbnail(file_path)
                             if thumbnail_data:
@@ -3215,11 +3222,11 @@ def is_sliced_file(filename: str) -> bool:
     """Check if a file is a sliced (printable) file.
 
     Sliced files are:
-    - .gcode files
+    - .gcode files, by any of their endings, and PrusaSlicer's binary .bgcode
     - .3mf files that contain '.gcode.' in the name (e.g., filename.gcode.3mf)
     """
     lower = filename.lower()
-    return lower.endswith(".gcode") or ".gcode." in lower
+    return lower.endswith(file_fits.GCODE_ENDINGS) or ".gcode." in lower
 
 
 @router.post("/files/combine", response_model=FileUploadResponse)
@@ -3493,8 +3500,23 @@ async def add_files_to_queue(
                         continue
                     item_target_model = target_model_norm
                 else:
-                    inferred = resolve_variant_model(lib_file)
+                    inferred = resolve_variant_model(lib_file) or await asyncio.to_thread(
+                        file_fits.sliced_for, None, lib_file
+                    )
                     item_target_model = active_models.get(inferred.lower()) if inferred else None
+                    if inferred and item_target_model is None:
+                        # "Prusa MK4S HF" and a printer stored as "MK4S".
+                        item_target_model = next(
+                            (m for m in active_models.values() if file_fits.same_machine(inferred, m)), None
+                        )
+            else:
+                printer = await db.get(Printer, item_printer_id)
+                wrong = printer and file_fits.why_file_does_not_fit(
+                    await asyncio.to_thread(file_fits.sliced_for, None, lib_file), printer
+                )
+                if wrong:
+                    errors.append(AddToQueueError(file_id=file_id, filename=lib_file.filename, error=wrong))
+                    continue
 
             # Filament the scheduler must match before handing a model-based
             # item to hardware. Without it the item goes to whichever printer

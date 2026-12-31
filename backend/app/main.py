@@ -1494,6 +1494,7 @@ async def forget_printer(printer_id: int) -> None:
         _unknown_tag_last_broadcast,
         _last_status_broadcast,
         _connection_watchdog_last_attempt,
+        _idle_since,
     ):
         keyed.pop(printer_id, None)
     for marked in (
@@ -8556,6 +8557,14 @@ def _reconciled_outcome(archive, state) -> str:
     return "completed" if current_state == "FINISH" else "failed"
 
 
+def _still_shows_print(archive, state) -> bool:
+    """A printer without job ids that ended a print and still shows its file: its end is this archive's."""
+    if (state.state or "").upper() not in ("FINISH", "FAILED"):
+        return False
+    shown = {_normalise_subtask_name(name) for name in (state.gcode_file, state.subtask_name) if name}
+    return bool({name for name in shown if name} & _archive_name_forms(archive))
+
+
 def _reconciled_end_time(archive, now: datetime, plate_id: int | None = None) -> datetime | None:
     """When a print reconciled as completed most likely ended, or None (#3310).
 
@@ -8681,6 +8690,11 @@ async def reconcile_stale_active_prints(printer_id: int) -> int:
     from backend.app.models.print_queue import PrintQueueItem
 
     async with async_session() as db:
+        from backend.app.models.printer import Printer
+        from backend.app.services.printer_capabilities import is_external
+
+        printer_row = await db.get(Printer, printer_id)
+        external = printer_row is not None and is_external(printer_row)
         plate_rows = await db.execute(
             select(PrintQueueItem.archive_id, PrintQueueItem.plate_id).where(
                 PrintQueueItem.printer_id == printer_id,
@@ -8709,6 +8723,8 @@ async def reconcile_stale_active_prints(printer_id: int) -> int:
         # the usage tracker can compare end-of-print remain% against the
         # captured start values.
         outcome = _reconciled_outcome(archive, state)
+        if outcome == "aborted" and external and _still_shows_print(archive, state):
+            outcome = "completed" if state.state.upper() == "FINISH" else "failed"
         payload = {
             "status": outcome,
             "filename": archive.filename,
@@ -9766,6 +9782,111 @@ async def _close_klipper_queue_item(db, printer_id: int, data: dict, archive_id:
     item.completed_at = datetime.now(timezone.utc)
 
 
+async def _external_finish_photo(printer_id: int, archive_id: int | None, run_id: int) -> str | None:
+    """A picture of the finished print from the printer's camera, kept with its archive. The file's name, or None."""
+    import uuid
+
+    from backend.app.api.routes.settings import get_setting
+    from backend.app.models.archive import PrintArchive
+    from backend.app.models.printer import Printer
+    from backend.app.services.failure_detection_camera import capture_detection_frame
+    from backend.app.services.finish_photo_setting import finish_photo_moment
+    from backend.app.services.print_log import add_run_photo, run_of
+    from backend.app.utils.archive_paths import archive_dir
+
+    if archive_id is None:
+        return None
+    async with async_session() as db:
+        if ((await get_setting(db, "capture_finish_photo")) or "true").lower() != "true":
+            return None
+        moment, delay = await finish_photo_moment(db)
+    if moment == "after":
+        await asyncio.sleep(delay)
+    async with async_session() as db:
+        printer = await db.get(Printer, printer_id)
+    if printer is None or not (printer.external_camera_enabled and printer.external_camera_url):
+        return None
+    frame = await capture_detection_frame(printer_id, session_factory=async_session, timeout=15)
+    if not frame:
+        return None
+    frame = _apply_camera_rotation(frame, printer, logging.getLogger(__name__))
+    async with async_session() as db:
+        archive = await db.get(PrintArchive, archive_id)
+        if archive is None:
+            return None
+        photos = archive_dir(archive) / "photos"
+        name = f"finish_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.jpg"
+        await asyncio.to_thread(photos.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread((photos / name).write_bytes, frame)
+        archive.photos = [*(archive.photos or []), name]
+        add_run_photo(await run_of(db, archive_id, run_id), name)
+        await db.commit()
+    return name
+
+
+async def _after_external_print(printer_id: int, data: dict, status: str, archive_id: int | None, run_id: int) -> None:
+    """What follows a print on a printer that isn't a Bambu: the MQTT relay, the smart plug, the photo and the message.
+
+    One of them failing leaves the others.
+    """
+    from backend.app.models.archive import PrintArchive
+    from backend.app.models.print_log import PrintLogEntry
+    from backend.app.models.printer import Printer
+
+    logger = logging.getLogger(__name__)
+    async with async_session() as db:
+        printer = await db.get(Printer, printer_id)
+    if printer is None:
+        return
+    file_name, print_name = data.get("filename") or "", data.get("subtask_name") or ""
+    try:
+        await mqtt_relay.on_print_complete(
+            printer_id, printer.name, printer.serial_number, file_name, print_name, data.get("status", "completed")
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("MQTT relay after the print on printer %s failed: %s", printer_id, e)
+    try:
+        async with async_session() as db:
+            await smart_plug_manager.on_print_complete(printer_id, status, db)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Smart plug after the print on printer %s failed: %s", printer_id, e)
+    photo = None
+    # A print that ended while nobody watched has another plate in front of the camera by now, or none.
+    if not data.get("_reconciled"):
+        try:
+            photo = await _external_finish_photo(printer_id, archive_id, run_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Finish photo of printer %s failed: %s", printer_id, e)
+    try:
+        async with async_session() as db:
+            run = await db.get(PrintLogEntry, run_id)
+            archive = await db.get(PrintArchive, archive_id) if archive_id is not None else None
+            told: dict = {"run_id": run_id}
+            if run is not None:
+                told["failure_reason"] = run.failure_reason
+                told["actual_filament_grams"] = run.filament_used_grams
+                told["actual_time_seconds"] = run.duration_seconds or None
+                told["created_by_id"] = run.created_by_id
+            if archive is not None:
+                told["archive_id"] = archive.id
+                told["print_time_seconds"] = archive.print_time_seconds
+                if photo:
+                    url, picture = await _finish_photo_for_notification(db, archive, archive.id, photo)
+                    told.update({k: v for k, v in (("finish_photo_url", url), ("image_data", picture)) if v})
+            await notification_service.on_print_complete(printer_id, printer.name, status, data, db, archive_data=told)
+            await _dispatch_user_print_email(
+                status,
+                told.get("created_by_id"),
+                printer.name,
+                print_name or file_name or "Unknown",
+                db,
+                image_data=told.get("image_data"),
+                finish_photo_url=told.get("finish_photo_url"),
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.error("Message after the print on printer %s failed: %s", printer_id, e, exc_info=True)
+
+
 async def _close_out_print(printer_id: int, data: dict):
     import time
 
@@ -9963,7 +10084,7 @@ async def _close_out_print(printer_id: int, data: dict):
                     _completed_at = data["_reconciled_completed_at"]
                 if _started_at is None and _k_archive is not None:
                     _started_at = _k_archive.started_at
-                await write_log_entry(
+                _k_run = await write_log_entry(
                     _klip_session,
                     status=_log_status,
                     archive_id=_k_archive.id if _k_archive is not None else None,
@@ -10000,6 +10121,12 @@ async def _close_out_print(printer_id: int, data: dict):
                     _k_status,
                 )
                 await _klip_session.commit()
+                spawn_background_task(
+                    _after_external_print(
+                        printer_id, data, _log_status, _k_archive.id if _k_archive is not None else None, _k_run.id
+                    ),
+                    name=f"after-print-{printer_id}",
+                )
                 logger.info(
                     "[CALLBACK] Klipper print logged for printer %s (archive %s closed as %s)",
                     printer_id,
@@ -12496,6 +12623,35 @@ async def _recover_dead_printer_sessions() -> int:
     return recovered
 
 
+# When each printer was first seen printing nothing, and how long that has to
+# last before a print still open there counts as over. Longer than any print
+# end takes to be written.
+_idle_since: dict[int, float] = {}
+_IDLE_BEFORE_CLOSING = 600
+
+
+async def close_prints_nobody_ended() -> int:
+    """Close the prints whose end was missed while the connection stayed up, and those no end can reach (OPHQ-349)."""
+    from backend.app.services.print_log import close_lost_runs
+
+    now, idle = time.monotonic(), set()
+    for printer_id, state in printer_manager.get_all_statuses().items():
+        if state.connected and (state.state or "").upper() in ("IDLE", "FINISH", "FAILED"):
+            if now - _idle_since.setdefault(printer_id, now) >= _IDLE_BEFORE_CLOSING:
+                idle.add(printer_id)
+        else:
+            _idle_since.pop(printer_id, None)
+    closed = 0
+    for printer_id in idle:
+        closed += await reconcile_stale_active_prints(printer_id)
+    async with async_session() as db:
+        lost = await close_lost_runs(db, idle)
+        await db.commit()
+    if lost:
+        logging.getLogger(__name__).info("[RECONCILE] Closed %s print(s) whose printer or archive is gone", lost)
+    return closed + lost
+
+
 async def _connection_watchdog_loop():
     logger = logging.getLogger(__name__)
     # Let the initial connects settle before judging anyone offline.
@@ -12507,6 +12663,12 @@ async def _connection_watchdog_loop():
             break
         except Exception as e:
             logger.warning("Connection watchdog sweep failed: %s", e)
+        try:
+            await close_prints_nobody_ended()
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning("Closing prints that ended unseen failed: %s", e)
         await asyncio.sleep(CONNECTION_WATCHDOG_INTERVAL)
 
 
@@ -12751,7 +12913,7 @@ async def initialize_wled_printers(db: AsyncSession) -> None:
     from backend.app.api.routes.settings import get_setting, setting_is_true
     from backend.app.models.printer import Printer
 
-    wled_manager.require_plate_clear = setting_is_true(await get_setting(db, "require_plate_clear"))
+    wled_manager.require_plate_clear = setting_is_true(await get_setting(db, "require_plate_clear") or "true")
     result = await db.execute(select(Printer.id, Printer.wled_config, Printer.is_active))
     for printer_id, config, is_active in result.all():
         wled_manager.configure_printer(printer_id, config)

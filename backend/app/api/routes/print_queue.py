@@ -86,6 +86,7 @@ from backend.app.services.queue_announcements import announce_queue_jobs_added
 from backend.app.services.queue_item_printer import PRINTER_RESOLVED_DEFAULTS, drop_printer_resolved
 from backend.app.services.queue_position import lock_queue_positions, max_queue_position
 from backend.app.services.waiting import waiting_on
+from backend.app.utils import file_fits
 from backend.app.utils.fts_routing import switch_installed
 from backend.app.utils.printer_models import (
     is_gcode_compatible,
@@ -891,6 +892,40 @@ async def _active_printer_model(db: AsyncSession, model: str) -> str | None:
     ).scalar_one_or_none()
 
 
+def _runs_on_model(sliced_for: str | None, model: str | None) -> bool:
+    return is_gcode_compatible(sliced_for, model) or file_fits.same_machine(sliced_for, model)
+
+
+async def refuse_other_machines_file(db: AsyncSession, printer_id: int, archive, library_file) -> None:
+    """400 when the file is known to be sliced for another machine than this printer (OPHQ)."""
+    printer = await db.get(Printer, printer_id)
+    if printer is None:
+        return
+    made_for = await asyncio.to_thread(file_fits.sliced_for, archive, library_file)
+    wrong = file_fits.why_file_does_not_fit(made_for, printer)
+    if wrong:
+        raise HTTPException(400, f"{wrong}. Choose a printer it was sliced for, or slice it again for this one")
+
+
+async def model_the_file_is_for(db: AsyncSession, archive, library_file) -> str | None:
+    """The model of an active printer the file was sliced for, as "any printer that fits" means it (OPHQ).
+
+    None when the file doesn't say, or no active printer is one.
+    """
+    made_for = await asyncio.to_thread(file_fits.sliced_for, archive, library_file)
+    if not made_for:
+        return None
+    exact = await _active_printer_model(db, normalize_model_name(made_for) or made_for)
+    if exact is not None:
+        return exact
+    models = await db.scalars(
+        select(Printer.model)
+        .where(Printer.is_active == True, Printer.model.is_not(None))  # noqa: E712
+        .order_by(Printer.id)
+    )
+    return next((m for m in models if m and file_fits.same_machine(made_for, m)), None)
+
+
 # What _enrich_response reads, loaded up front for a list of items.
 _QUEUE_ITEM_LOADS = (
     selectinload(PrintQueueItem.archive),
@@ -1484,6 +1519,18 @@ async def add_to_queue(
         except InvalidFilenameError as e:
             raise HTTPException(400, str(e)) from e
 
+    # (OPHQ) Nobody said which printer: the ones the file was sliced for. With
+    # no printer, model or group the scheduler would never look at the job.
+    if not (data.printer_id or target_model_norm or data.target_group_id or data.variants):
+        target_model_norm = await model_the_file_is_for(db, archive, library_file)
+        if target_model_norm:
+            ensure_model_target_allowed(current_user, printer_scope)
+            await _ensure_queue_target_in_scope(
+                db, printer_scope, target_model=target_model_norm, target_location=data.target_location
+            )
+    if data.printer_id is not None and not data.variants:
+        await refuse_other_machines_file(db, data.printer_id, archive, library_file)
+
     # Cross-model safety gate (#2578): a G-code 3MF sliced for one model must
     # not be queued for dispatch to an incompatible model. The UI can no longer
     # produce such rows, but API-created rows must be rejected here too — the
@@ -1494,7 +1541,7 @@ async def add_to_queue(
             sliced_for = archive.sliced_for_model
         elif library_file and library_file.file_metadata:
             sliced_for = library_file.file_metadata.get("sliced_for_model")
-        if not is_gcode_compatible(sliced_for, target_model_norm):
+        if sliced_for and not _runs_on_model(sliced_for, target_model_norm):
             raise HTTPException(
                 400,
                 f"File was sliced for {sliced_for} and cannot be dispatched to {target_model_norm} printers",
@@ -1865,12 +1912,17 @@ async def bulk_update_queue_items(
     result = await db.execute(
         select(PrintQueueItem)
         .where(PrintQueueItem.id.in_(data.item_ids))
-        .options(selectinload(PrintQueueItem.variants))
+        .options(
+            selectinload(PrintQueueItem.variants),
+            selectinload(PrintQueueItem.archive),
+            selectinload(PrintQueueItem.library_file),
+        )
     )
     items = [item for item in result.scalars().all() if printer_scope.allows(item.printer_id)]
 
     updated_count = 0
     skipped_count = 0
+    wrong_files: list[str] = []
     validates_billing_fields = "cost_center_id" in update_data or "estimated_cost" in update_data
 
     for item in items:
@@ -1910,6 +1962,13 @@ async def bulk_update_queue_items(
         if rebinds and item.variants:
             skipped_count += 1
             continue
+        if rebinds and update_data["printer_id"] is not None:
+            try:
+                await refuse_other_machines_file(db, update_data["printer_id"], item.archive, item.library_file)
+            except HTTPException as e:
+                wrong_files.append(str(e.detail))
+                skipped_count += 1
+                continue
         if validates_billing_fields:
             trusted_estimated_cost = await _trusted_item_estimated_cost(
                 db,
@@ -1945,7 +2004,11 @@ async def bulk_update_queue_items(
             # out for the old printer carries over.
             item.target_model = None
             item.target_location = None
+            item.target_group_id = None
             drop_printer_resolved(item)
+            if item_update_data["printer_id"] is None and not item_update_data.get("target_model"):
+                item.target_model = await model_the_file_is_for(db, item.archive, item.library_file)
+                item_update_data.pop("target_model", None)
         for field, value in item_update_data.items():
             setattr(item, field, value)
         updated_count += 1
@@ -1957,7 +2020,8 @@ async def bulk_update_queue_items(
         updated_count=updated_count,
         skipped_count=skipped_count,
         message=f"Updated {updated_count} items"
-        + (f", skipped {skipped_count} non-pending/not-owned" if skipped_count else ""),
+        + (f", skipped {skipped_count} non-pending/not-owned" if skipped_count > len(wrong_files) else "")
+        + (f". {wrong_files[0]}" if wrong_files else ""),
     )
 
 
@@ -2728,6 +2792,28 @@ async def update_queue_item(
                     "This job has printer alternatives — remove them before assigning a printer or model",
                 )
 
+    # (OPHQ) A printer named for a job that was for any printer of a model or a
+    # group replaces that; a printer taken off a job without naming what
+    # instead leaves it to every printer its file was sliced for.
+    if update_data.get("printer_id") and not item.variants:
+        update_data.setdefault("target_model", None)
+        update_data.setdefault("target_group_id", None)
+    elif (
+        "printer_id" in update_data
+        and item.printer_id is not None
+        and not item.variants
+        and not update_data.get("target_model", item.target_model)
+        and not update_data.get("target_group_id", item.target_group_id)
+    ):
+        new_file = update_data.get("library_file_id")
+        update_data["target_model"] = await model_the_file_is_for(
+            db,
+            await db.get(PrintArchive, item.archive_id) if item.archive_id and not new_file else None,
+            await db.get(LibraryFile, new_file or item.library_file_id) if new_file or item.library_file_id else None,
+        )
+        if update_data["target_model"]:
+            ensure_model_target_allowed(user, printer_scope)
+
     # Cannot specify both printer_id and target_model
     new_printer_id = update_data.get("printer_id", item.printer_id)
     new_target_model = update_data.get("target_model", item.target_model)
@@ -2767,7 +2853,7 @@ async def update_queue_item(
             lib = result.scalar_one_or_none()
             if lib and lib.file_metadata:
                 sliced_for = lib.file_metadata.get("sliced_for_model")
-        if not is_gcode_compatible(sliced_for, update_data["target_model"]):
+        if not _runs_on_model(sliced_for, update_data["target_model"]):
             raise HTTPException(
                 400,
                 f"File was sliced for {sliced_for} and cannot be dispatched to {update_data['target_model']} printers",
@@ -2784,19 +2870,23 @@ async def update_queue_item(
         if not new_lib:
             raise HTTPException(400, "Library file not found")
         new_sliced_for = (new_lib.file_metadata or {}).get("sliced_for_model")
-        target_model = new_target_model
         if new_printer_id:
-            target_model = (
-                await db.execute(select(Printer.model).where(Printer.id == new_printer_id))
-            ).scalar_one_or_none()
-        if target_model and not is_gcode_compatible(new_sliced_for, target_model):
+            await refuse_other_machines_file(db, new_printer_id, None, new_lib)
+        elif new_target_model and new_sliced_for and not _runs_on_model(new_sliced_for, new_target_model):
             raise HTTPException(
-                400, f"File was sliced for {new_sliced_for} and cannot be dispatched to {target_model} printers"
+                400, f"File was sliced for {new_sliced_for} and cannot be dispatched to {new_target_model} printers"
             )
         if new_fid != item.library_file_id or item.archive_id:
             update_data["archive_id"] = None
             update_data.setdefault("ams_mapping", None)
             update_data.setdefault("plate_id", None)
+    elif update_data.get("printer_id") and update_data["printer_id"] != item.printer_id and not item.variants:
+        await refuse_other_machines_file(
+            db,
+            update_data["printer_id"],
+            await db.get(PrintArchive, item.archive_id) if item.archive_id else None,
+            await db.get(LibraryFile, item.library_file_id) if item.library_file_id else None,
+        )
     # A job that now waits for any printer of a model keeps nothing that was
     # resolved against one printer: the scheduler picks the printer and maps
     # its trays then (#3239). The edit dialog omits both fields on such a move.
@@ -3280,7 +3370,7 @@ async def stop_queue_item(
     # printer reports later is the user's cancel. Marked before the first await
     # so an on_print_complete arriving during the db.commit() yield already
     # sees the flag (no spurious "print failed" notification).
-    from backend.app.services.print_control import stop_print_by_user
+    from backend.app.services.print_control import printer_refused, stop_print_by_user, stop_was_refused
 
     stop_sent = False
     try:
@@ -3291,6 +3381,11 @@ async def stop_queue_item(
             logger.warning("stop_print returned False for printer %s - printer may not be connected", printer_id)
     except Exception as e:
         logger.error("Error sending stop command for queue item %s: %s", item_id, e)
+    if stop_sent and (why := await printer_refused(printer_id)):
+        # The print goes on, so the job does too.
+        stop_was_refused(printer_id)
+        name = await db.scalar(select(Printer.name).where(Printer.id == printer_id))
+        raise HTTPException(409, f"{name or 'The printer'} did not stop the print: {why}")
 
     # Update queue item status regardless - if printer is off, print is already stopped
     item.status = "cancelled"
@@ -3627,7 +3722,7 @@ def _check_printers(printers, job: dict, types: list[str], sliced_for, skip_fila
                 missing = scheduler._get_missing_filament_types(p.id, types)
                 if missing:
                     reasons.append(f"missing filament: {', '.join(missing)}")
-        if sliced_for and not is_gcode_compatible(sliced_for, p.model):
+        if file_fits.why_file_does_not_fit(sliced_for, p):
             reasons.append(f"file sliced for {sliced_for}")
         out.append(
             {
@@ -3695,8 +3790,8 @@ async def preflight_dry_run(
     if body.bed_type:
         job["bed_type"] = body.bed_type
     sliced_for = body.sliced_for_model
-    if sliced_for is None and library_file is not None and library_file.file_metadata:
-        sliced_for = library_file.file_metadata.get("sliced_for_model")
+    if sliced_for is None and library_file is not None:
+        sliced_for = await asyncio.to_thread(file_fits.sliced_for, None, library_file)
 
     from backend.app.services.printer_hardware import load_manual_nozzles
 
@@ -3828,11 +3923,7 @@ async def preflight_queue_item(
         overrides = []
     types = sorted(set(types) | {o["type"] for o in overrides if isinstance(o, dict) and o.get("type")})
     job = job_hardware(item, types)
-    sliced_for = None
-    if item.archive:
-        sliced_for = item.archive.sliced_for_model
-    elif item.library_file and item.library_file.file_metadata:
-        sliced_for = item.library_file.file_metadata.get("sliced_for_model")
+    sliced_for = await asyncio.to_thread(file_fits.sliced_for, item.archive, item.library_file)
 
     from backend.app.services.printer_hardware import load_manual_nozzles
 

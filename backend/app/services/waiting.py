@@ -8,7 +8,7 @@ import re
 
 # How the scheduler's reasons begin. A job for several printers can have more than one, separated by " | ".
 _FILAMENT = re.compile(r"(Filament doesn't match|Waiting for filament|No matching material|Needs )")
-_HARDWARE = re.compile(r"(Hardware:|File sliced for|No .* nozzle: )")
+_HARDWARE = re.compile(r"(Hardware:|File sliced for|The file was sliced for|No .* nozzle: )")
 _CLAUSES = (
     ("filament", _FILAMENT),
     ("hardware", _HARDWARE),

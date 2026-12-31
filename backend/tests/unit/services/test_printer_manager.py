@@ -492,7 +492,7 @@ class TestPrinterManager:
 
         client = MoonrakerClient(ip_address="192.0.2.5", serial_number="klipper:t")
         sent = []
-        client._send_rpc = lambda method, params=None: sent.append((method, params)) or True
+        client._send_rpc = lambda method, params=None, answer=None: sent.append((method, params)) or True
         manager._clients[1] = client
 
         assert manager.start_print(1, "cube.gcode") is True

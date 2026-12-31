@@ -4,6 +4,9 @@ These exercise the synchronous status-application and callback logic without
 opening a websocket (no event loop / network needed).
 """
 
+import asyncio
+import json
+
 from backend.app.services.klipper.moonraker_client import MoonrakerClient
 from backend.app.services.printer_client import PrinterClient
 
@@ -158,3 +161,57 @@ def test_chamber_heats_only_a_heater_generic_from_the_config():
     assert c.has_chamber_heater is True
     assert c.set_chamber_temperature(40) is True
     assert sent == ["SET_HEATER_TEMPERATURE HEATER=chamber TARGET=40"]
+
+
+# -- what the printer answers to a start (OPHQ-347) ---------------------------
+
+
+class _Socket:
+    """Takes what is sent and answers as Moonraker would."""
+
+    def __init__(self, client, answer):
+        self.client, self.answer, self.sent = client, answer, []
+
+    async def send(self, raw):
+        call = json.loads(raw)
+        self.sent.append(call)
+        if self.answer is not None:
+            self.client._handle_message(json.dumps({"jsonrpc": "2.0", "id": call["id"], **self.answer}))
+
+
+async def _start(answer, *, connected=True, timeout=2.0):
+    c, _ = _client()
+    c._loop = asyncio.get_running_loop()
+    c._ws = _Socket(c, answer) if connected else None
+    assert c.start_print("cube.gcode") is True
+    return await c.start_refused(timeout)
+
+
+async def test_a_start_the_printer_takes():
+    assert await _start({"result": "ok"}) is None
+
+
+async def test_a_start_the_printer_turns_down_gives_its_reason():
+    said = "{'error': 'WebRequestError', 'message': 'Unable to open file'}"
+    assert await _start({"error": {"code": 400, "message": said}}) == "Unable to open file"
+    assert await _start({"error": {"code": 503, "message": "Klippy Host not connected"}}) == "Klippy Host not connected"
+
+
+async def test_a_start_without_a_connection_or_an_answer():
+    assert "not connected" in await _start(None, connected=False)
+    assert await _start(None, timeout=0.05) is None  # no answer is no refusal
+
+
+def test_klipper_restarted_under_a_print_ends_it():
+    c, events = _client()
+    c._apply_and_signal({"print_stats": {"state": "printing", "filename": "x.gcode"}, "webhooks": {"state": "ready"}})
+    c._handle_message(json.dumps({"method": "notify_klippy_shutdown"}))
+    c._apply_and_signal({"print_stats": {"state": "standby", "filename": ""}, "webhooks": {"state": "ready"}})
+    assert [e["status"] for e in events["complete"]] == ["failed"]
+
+
+def test_a_cancel_that_was_cleared_at_once_still_ends_the_print():
+    c, events = _client()
+    c._apply_and_signal({"print_stats": {"state": "printing", "filename": "x.gcode"}})
+    c._apply_and_signal({"print_stats": {"state": "standby", "filename": ""}})
+    assert [e["status"] for e in events["complete"]] == ["cancelled"]

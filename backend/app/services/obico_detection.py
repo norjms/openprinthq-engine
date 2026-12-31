@@ -333,8 +333,8 @@ class ObicoDetectionService:
         if not snapshot_base_url:
             self._no_verdict(
                 printer_id,
-                "bambuddy_internal_url and external_url settings are empty — Obico's ML API needs a reachable URL to fetch the snapshot from. "
-                "Set Settings → Failure Detection → Bambuddy Internal URL or Settings → Network → External URL.",
+                "The Obico server fetches each picture from this farm's print engine, and no address is set for that. "
+                "Fill in the print engine's address under AI failure detection in the farm's settings.",
             )
             return
 
