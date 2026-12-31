@@ -9,6 +9,7 @@ import json
 import logging
 import math
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import cast
 
 from sqlalchemy import delete, select
@@ -17,7 +18,7 @@ from sqlalchemy.engine import CursorResult
 from backend.app.api.routes._spoolman_helpers import spoolman_net_weight
 from backend.app.core.config import settings as app_settings
 from backend.app.core.database import async_session
-from backend.app.services import spool_swaps
+from backend.app.services import spool_swaps, spoolman_waiting
 from backend.app.services.printer_manager import printer_tray_layout
 from backend.app.services.spoolman import (
     SpoolmanClientError,
@@ -46,6 +47,21 @@ _ZERO_TAG_UID = "0000000000000000"
 # log was written there by a print and is evidence, however odd; a 255 in
 # ``tray_now`` is the field at rest, which is the absence of evidence.
 _MAX_REAL_TRAY_ID = 254
+
+
+def _printer_state(printer_id: int):
+    """The printer's state: as it was at the end of the print for one that waited for Spoolman, else live."""
+    from backend.app.services.printer_manager import printer_manager
+
+    kept = spoolman_waiting.past(printer_id)
+    return kept.state if kept is not None else printer_manager.get_status(printer_id)
+
+
+def _tray_layout(printer_id: int | None) -> TrayLayout:
+    kept = spoolman_waiting.past(printer_id)
+    if kept is not None and getattr(kept.state, "raw_data", None):
+        return TrayLayout.from_state(kept.state)
+    return printer_tray_layout(printer_id)
 
 
 def _is_real_tray_id(value) -> bool:
@@ -313,10 +329,9 @@ def _resolve_slot_to_tray_fallback(
         ``(mapping, source)``, or ``(None, "none")`` when no fallback produced
         anything and the positional default stands.
     """
-    from backend.app.services.printer_manager import printer_manager
     from backend.app.services.usage_tracker import _decode_mqtt_mapping, _match_slots_by_color
 
-    state = printer_manager.get_status(printer_id)
+    state = _printer_state(printer_id)
     raw_data = getattr(state, "raw_data", None) if state else None
 
     # Both of the first two fallbacks read the status payload; the third reads
@@ -684,6 +699,10 @@ async def store_print_data(
         logger.debug("[SPOOLMAN] Layer usage data available for partial tracking")
 
 
+class _NoSpoolmanError(Exception):
+    """Spoolman did not answer before anything of a stopped print was written."""
+
+
 async def cleanup_tracking(
     printer_id: int,
     archive_id: int,
@@ -691,22 +710,26 @@ async def cleanup_tracking(
     last_layer_num: int | None = None,
     last_progress: int | None = None,
     status: str = "failed",
+    kept=None,
 ) -> float | None:
     """Report partial usage and clean up Spoolman tracking data for failed/aborted prints.
 
-    ``status`` is the print's, recorded on its usage-history rows.
+    ``status`` is the print's, recorded on its usage-history rows. ``kept`` is the
+    tracking of a print that waited for Spoolman (``spoolman_waiting``).
 
     Returns what the charged spools' prices make the run cost, or None when
     none of them carries a price (or nothing was tracked)."""
     from backend.app.models.active_print_spoolman import ActivePrintSpoolman
 
     # Get tracking data first (needed for partial usage reporting)
-    result = await db.execute(
-        select(ActivePrintSpoolman)
-        .where(ActivePrintSpoolman.printer_id == printer_id)
-        .where(ActivePrintSpoolman.archive_id == archive_id)
-    )
-    tracking = result.scalar_one_or_none()
+    tracking = kept
+    if tracking is None:
+        result = await db.execute(
+            select(ActivePrintSpoolman)
+            .where(ActivePrintSpoolman.printer_id == printer_id)
+            .where(ActivePrintSpoolman.archive_id == archive_id)
+        )
+        tracking = result.scalar_one_or_none()
 
     if not tracking:
         logger.debug("[SPOOLMAN] No tracking data to clean up for printer=%s, archive=%s", printer_id, archive_id)
@@ -723,6 +746,16 @@ async def cleanup_tracking(
             last_progress=last_progress,
             cost_out=print_cost,
         )
+    except _NoSpoolmanError:
+        await spoolman_waiting.keep_print(
+            "partial",
+            printer_id,
+            archive_id,
+            tracking,
+            last_layer_num=last_layer_num,
+            last_progress=last_progress,
+            status=status,
+        )
     except Exception as e:
         logger.warning("[SPOOLMAN] Partial usage report failed: %s", e)
     try:
@@ -732,13 +765,14 @@ async def cleanup_tracking(
         await db.rollback()
         logger.warning("[SPOOLMAN] Could not record the usage history for archive %s: %s", archive_id, e)
 
-    # Delete tracking data
-    await db.execute(
-        delete(ActivePrintSpoolman)
-        .where(ActivePrintSpoolman.printer_id == printer_id)
-        .where(ActivePrintSpoolman.archive_id == archive_id)
-    )
-    await db.commit()
+    # Delete tracking data. For a print that waited, a row now is the next run of the same archive.
+    if kept is None:
+        await db.execute(
+            delete(ActivePrintSpoolman)
+            .where(ActivePrintSpoolman.printer_id == printer_id)
+            .where(ActivePrintSpoolman.archive_id == archive_id)
+        )
+        await db.commit()
     logger.debug("[SPOOLMAN] Cleaned up tracking data for printer=%s, archive=%s", printer_id, archive_id)
     # A charged spool without a price at the default rate, as the built-in
     # inventory prices its own (usage_tracker's cost_per_kg fallback).
@@ -853,6 +887,9 @@ async def _resolve_spool_id_via_slot_assignment(printer_id: int, ams_id: int, tr
     """
     from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
+    kept = spoolman_waiting.past(printer_id)
+    if kept is not None:
+        return kept.slots.get((ams_id, tray_id))
     async with async_session() as db:
         result = await db.execute(
             select(SpoolmanSlotAssignment.spoolman_spool_id).where(
@@ -1022,9 +1059,7 @@ def _swap_splitter(printer_id: int, state, layer_usage_raw, end_layer: int, comp
     when a tray was actually swapped.
     """
     if state is None:
-        from backend.app.services.printer_manager import printer_manager
-
-        state = printer_manager.get_status(printer_id)
+        state = _printer_state(printer_id)
     if not isinstance(end_layer, int) or end_layer <= 0:
         # The caller reads the printer's layers for single-slot prints only;
         # a multi-colour print's swap needs them as much.
@@ -1044,6 +1079,16 @@ def _swap_splitter(printer_id: int, state, layer_usage_raw, end_layer: int, comp
         end_layer,
         completed=completed,
     )
+
+
+async def _keep_if_down(
+    exc: Exception, printer_id: int | None, spool_id: int, grams: float, archive_id: int | None
+) -> None:
+    """Keep a spool's charge that failed because Spoolman stopped answering (``spoolman_waiting``)."""
+    if isinstance(exc, SpoolmanUnavailableError) and printer_id is not None:
+        await spoolman_waiting.keep_charge(
+            printer_id, spool_id, grams=grams, archive_id=archive_id, asked=spoolman_waiting.may_have_arrived(exc)
+        )
 
 
 async def _fetch_spool_for_price(client, spool_id: int) -> dict | None:
@@ -1067,6 +1112,7 @@ async def _report_spool_usage_for_slots(
     slot_materials_out: dict[int, str] | None = None,
     cost_out: _PrintCost | None = None,
     swaps: spool_swaps.Splitter | None = None,
+    archive_id: int | None = None,
 ) -> int:
     """Report usage to Spoolman for a list of (slot_id, grams) pairs.
 
@@ -1085,7 +1131,7 @@ async def _report_spool_usage_for_slots(
     Returns number of spools successfully updated.
     """
     spools_updated = 0
-    layout = printer_tray_layout(printer_id)
+    layout = _tray_layout(printer_id)
     for slot_id, grams_used in filament_usage_items:
         if grams_used <= 0:
             continue
@@ -1201,6 +1247,7 @@ async def _report_spool_usage_for_slots(
                     cost_out.add(charge_grams, charge_obj, f"Slot {slot_id}", spool_id=charge_spool_id)
             except (SpoolmanNotFoundError, SpoolmanClientError, SpoolmanUnavailableError) as exc:
                 logger.warning("[SPOOLMAN] Failed to record usage for spool %s: %s", charge_spool_id, exc)
+                await _keep_if_down(exc, printer_id, charge_spool_id, charge_grams, archive_id)
 
     return spools_updated
 
@@ -1221,6 +1268,7 @@ async def _report_spool_usage_split_by_tray_changes(
     slot_materials_out: dict[int, str] | None = None,
     cost_out: _PrintCost | None = None,
     swaps: spool_swaps.Splitter | None = None,
+    archive_id: int | None = None,
 ) -> tuple[int, set[int]]:
     """Split each slot's grams across ``tray_changes`` and charge per-segment.
 
@@ -1239,7 +1287,7 @@ async def _report_spool_usage_split_by_tray_changes(
 
     spools_updated = 0
     handled_global_tray_ids: set[int] = set()
-    layout = printer_tray_layout(printer_id)
+    layout = _tray_layout(printer_id)
 
     for usage in filament_usage:
         slot_id = usage.get("slot_id", 0)
@@ -1380,6 +1428,7 @@ async def _report_spool_usage_split_by_tray_changes(
                         charge_spool_id,
                         exc,
                     )
+                    await _keep_if_down(exc, printer_id, charge_spool_id, round(charge_grams, 2), archive_id)
 
     return spools_updated, handled_global_tray_ids
 
@@ -1397,7 +1446,6 @@ async def _report_partial_usage(
     multi-material tracking. Falls back to linear interpolation if G-code
     data is unavailable.
     """
-    from backend.app.services.printer_manager import printer_manager
     from backend.app.utils.threemf_tools import (
         get_cumulative_usage_at_layer,
         mm_to_grams,
@@ -1421,7 +1469,7 @@ async def _report_partial_usage(
     # Get current printer state for layer progress.
     # On failed/aborted prints the firmware may already reset to IDLE with layer=0,
     # so we fall back to completion-time hints captured from MQTT.
-    state = printer_manager.get_status(printer_id)
+    state = _printer_state(printer_id)
     current_layer = state.layer_num if state else None
     total_layers = state.total_layers if state else None
 
@@ -1466,8 +1514,7 @@ async def _report_partial_usage(
 
     client = await _get_spoolman_client_with_fallback()
     if not client:
-        logger.warning("[SPOOLMAN] Not reachable for partial usage reporting")
-        return
+        raise _NoSpoolmanError
 
     # No-3MF aborted print (#1820 mirror of the completion path): nothing in
     # filament_usage or layer_usage to base partial estimates on, but the
@@ -1542,6 +1589,7 @@ async def _report_partial_usage(
                 printer_id=printer_id,
                 cost_out=cost_out,
                 swaps=swaps,
+                archive_id=getattr(tracking, "archive_id", None),
             )
             return updated
         return await _report_spool_usage_for_slots(
@@ -1554,6 +1602,7 @@ async def _report_partial_usage(
             printer_id=printer_id,
             cost_out=cost_out,
             swaps=swaps,
+            archive_id=getattr(tracking, "archive_id", None),
         )
 
     # Try to use accurate G-code parsed data
@@ -1588,9 +1637,7 @@ async def _report_partial_usage(
                 diameter = 1.75
 
                 if tray_info:
-                    spool_tag = _resolve_spool_tag(
-                        tray_info, printer_serial, global_tray_id, printer_tray_layout(printer_id)
-                    )
+                    spool_tag = _resolve_spool_tag(tray_info, printer_serial, global_tray_id, _tray_layout(printer_id))
                     if spool_tag:
                         spool = await client.find_spool_by_tag(spool_tag)
                         if spool:
@@ -1641,8 +1688,10 @@ async def _report_partial_usage(
         logger.info("[SPOOLMAN] Reported partial usage to %s spool(s) using linear interpolation", spools_updated)
 
 
-async def report_usage(printer_id: int, archive_id: int):
+async def report_usage(printer_id: int, archive_id: int, *, kept=None):
     """Report filament usage to Spoolman after print completion.
+
+    ``kept`` is the tracking of a print that waited for Spoolman (``spoolman_waiting``).
 
     Two writers, mirroring the internal-inventory split in usage_tracker:
 
@@ -1659,12 +1708,14 @@ async def report_usage(printer_id: int, archive_id: int):
         from backend.app.models.active_print_spoolman import ActivePrintSpoolman
 
         # Get tracking data stored at print start
-        result = await db.execute(
-            select(ActivePrintSpoolman)
-            .where(ActivePrintSpoolman.printer_id == printer_id)
-            .where(ActivePrintSpoolman.archive_id == archive_id)
-        )
-        tracking = result.scalar_one_or_none()
+        tracking = kept
+        if tracking is None:
+            result = await db.execute(
+                select(ActivePrintSpoolman)
+                .where(ActivePrintSpoolman.printer_id == printer_id)
+                .where(ActivePrintSpoolman.archive_id == archive_id)
+            )
+            tracking = result.scalar_one_or_none()
 
         if not tracking:
             logger.info("[SPOOLMAN] No tracking data for print (printer=%s, archive=%s)", printer_id, archive_id)
@@ -1685,8 +1736,9 @@ async def report_usage(printer_id: int, archive_id: int):
         printer_serial = await _get_printer_serial(printer_id)
 
         # Delete tracking row (we're done with it)
-        await db.delete(tracking)
-        await db.commit()
+        if kept is None:
+            await db.delete(tracking)
+            await db.commit()
 
         if not filament_usage and not tray_remain_start:
             logger.debug("[SPOOLMAN] No usage data or remain-snapshot for archive %s", archive_id)
@@ -1699,11 +1751,20 @@ async def report_usage(printer_id: int, archive_id: int):
 
         client = await _get_spoolman_client_with_fallback()
         if not client:
-            logger.warning(
-                "[SPOOLMAN] Not reachable for usage reporting (printer=%s, archive=%s): "
-                "this print's usage is not sent, correct the spools in Spoolman by hand",
+            await spoolman_waiting.keep_print(
+                "finished",
                 printer_id,
                 archive_id,
+                SimpleNamespace(
+                    archive_id=archive_id,
+                    filament_usage=filament_usage,
+                    ams_trays=ams_trays,
+                    slot_to_tray=slot_to_tray,
+                    layer_usage=layer_usage_raw,
+                    filament_properties=filament_properties,
+                    tray_remain_start=tray_remain_start,
+                    tray_now_at_start=tray_now_at_start,
+                ),
             )
             return
 
@@ -1727,9 +1788,7 @@ async def report_usage(printer_id: int, archive_id: int):
         tray_changes: list[tuple[int, int]] = []
         _state = None
         if len(nonzero_slots) == 1:
-            from backend.app.services.printer_manager import printer_manager as _pm
-
-            _state = _pm.get_status(printer_id)
+            _state = _printer_state(printer_id)
             if _state is not None:
                 tray_changes = list(getattr(_state, "tray_change_log", []) or [])
         _total_layers = int(getattr(_state, "total_layers", 0) or 0) if _state else 0
@@ -1842,6 +1901,7 @@ async def report_usage(printer_id: int, archive_id: int):
                     slot_materials_out=slot_materials,
                     cost_out=print_cost,
                     swaps=swaps,
+                    archive_id=archive_id,
                 )
                 spools_updated += split_updated
                 handled_global_tray_ids |= split_handled
@@ -1860,6 +1920,7 @@ async def report_usage(printer_id: int, archive_id: int):
                     slot_materials_out=slot_materials,
                     cost_out=print_cost,
                     swaps=swaps,
+                    archive_id=archive_id,
                 )
                 # Track which physical slots the 3MF path already covered so
                 # Path 2 doesn't double-charge them.
@@ -1878,9 +1939,7 @@ async def report_usage(printer_id: int, archive_id: int):
         # Triggered for no-3MF "Untitled" prints (#1820) AND for partial
         # 3MF coverage (slots whose filament_id wasn't in slice_info).
         if tray_remain_start:
-            from backend.app.services.printer_manager import printer_manager
-
-            current = printer_manager.get_status(printer_id)
+            current = _printer_state(printer_id)
             current_lookup = _snapshot_tray_remain(current.raw_data) if current and current.raw_data else {}
             fallback_updates = await _report_remain_delta_for_slots(
                 client,
@@ -2001,7 +2060,7 @@ async def _report_remain_delta_for_slots(
     """
     spools_updated = 0
     not_in_print: list[str] = []
-    layout = printer_tray_layout(printer_id)
+    layout = _tray_layout(printer_id)
     for slot_key, start in tray_remain_start.items():
         try:
             ams_id_str, tray_id_str = slot_key.split("-", 1)
@@ -2100,6 +2159,7 @@ async def _report_remain_delta_for_slots(
             logger.warning(
                 "[SPOOLMAN] AMS%d-T%d: use_spool(%s, %.2fg) failed: %s", ams_id, tray_id, spool_id, grams_used, exc
             )
+            await _keep_if_down(exc, printer_id, spool_id, grams_used, archive_id)
             continue
 
         spools_updated += 1

@@ -200,6 +200,8 @@ class DuetClient:
                 done["status"] = "completed" if (self.state.progress or 0) >= _COMPLETE_THRESHOLD else "cancelled"
             done["last_progress"] = self.state.progress
             done["print_duration"] = self.state.raw_data.get("print_duration")
+            done["filament_used_mm"] = self.state.raw_data.get("filament_used_mm")
+            done["planned_filament_mm"] = self.state.raw_data.get("planned_filament_mm")
             if self._on_print_complete:
                 self._on_print_complete(done)
 

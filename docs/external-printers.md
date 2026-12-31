@@ -71,6 +71,11 @@ A job from the queue is charged to the spools assigned to the printer (external 
   the measured length, so a color that only comes later costs nothing.
 - **PrusaLink, OctoPrint and the others** report no length. A finished job counts as the file says, a stopped one by its
   progress, which is an estimate. `.gcode`, `.gcode.3mf` and Prusa's binary `.bgcode` are read.
-- A job started on the printer itself has no file here. A Klipper printer's is charged when it used one toolhead; the
-  others' are not charged.
+- A job that wasn't sent from here has no file here, so the printer has to say what it takes. A Klipper printer measures
+  it, and with more than one toolhead its file's weight per tool divides it. OctoPrint and Duet say what the file asks for
+  per tool; a stopped job counts by its progress. **PrusaLink says nothing about it**, so a print started on a Prusa itself
+  or sent from PrusaSlicer is not charged: take it off by hand, or send it through the queue.
 - An end the engine only learned of afterwards, because it was not running, is not charged.
+
+When Spoolman does not answer as a print ends, its usage is kept and written once Spoolman is back (looked at every
+minute), to the spools that were loaded when the print ended. This holds for Bambu printers too.

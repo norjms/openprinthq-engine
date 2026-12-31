@@ -100,3 +100,13 @@ def test_the_version_behind_a_single_board_computer():
     client = DuetClient("192.0.2.1")
     client._apply({"boards": [{"firmwareVersion": "3.7.1", "firmwareFileName": "Duet3Firmware_MB6HC.bin"}]})
     assert (client.state.firmware_version, client.firmware_file) == ("3.7.1", "Duet3Firmware_MB6HC.bin")
+
+
+def test_a_finished_job_says_what_it_fed():
+    ended = []
+    client = DuetClient("198.51.100.30", on_print_complete=ended.append)
+    job = {"file": {"fileName": "x.gcode", "size": 100, "filament": [1500.0, 500.0]}, "filePosition": 100}
+    client._apply({"state": {"status": "processing"}, "job": {**job, "rawExtrusion": 1990.5}})
+    client._apply({"state": {"status": "idle"}, "job": {"file": {}, "rawExtrusion": 0}})
+    assert ended[0]["filament_used_mm"] == 1990.5
+    assert ended[0]["planned_filament_mm"] == [1500.0, 500.0]
