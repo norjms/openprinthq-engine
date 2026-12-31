@@ -175,6 +175,10 @@ def _live_tray(state, ams_id: int, tray_id: int) -> dict | None:
         "tray_type": tray.get("tray_type") or None,
         "tray_color": tray.get("tray_color") or None,
         "tray_sub_brands": tray.get("tray_sub_brands") or None,
+        # From the spool's tag or the printer's screen, on a printer that names no Bambu filament id (Snapmaker U1).
+        # An empty toolhead keeps those of its last spool, so they count only with a material.
+        "tray_vendor": (tray.get("tray_vendor") or None) if tray.get("tray_type") else None,
+        "tray_subtype": (tray.get("tray_subtype") or None) if tray.get("tray_type") else None,
         "tray_info_idx": tray.get("tray_info_idx") or None,
         "remain": tray.get("remain"),
         "state": tray.get("state"),
