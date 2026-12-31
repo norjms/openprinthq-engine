@@ -10100,6 +10100,7 @@ async def _close_out_print(printer_id: int, data: dict):
                     cost=_k_cost,
                     energy_kwh=_k_ekwh,
                     energy_cost=_k_ecost,
+                    energy_estimated=_k_ekwh is not None,
                     created_by_id=_user.get("user_id"),
                     created_by_username=_user.get("username"),
                 )

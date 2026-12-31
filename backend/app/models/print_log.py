@@ -57,6 +57,8 @@ class PrintLogEntry(Base):
     cost: Mapped[float | None] = mapped_column(Float)
     energy_kwh: Mapped[float | None] = mapped_column(Float)
     energy_cost: Mapped[float | None] = mapped_column(Float)
+    # The two above are a guess from the print's time, not a reading of a plug (OPHQ-350).
+    energy_estimated: Mapped[bool | None] = mapped_column(Boolean, default=False)
     # Printer wear for this run: duration at the printer's hourly wear cost (#694).
     wear_cost: Mapped[float | None] = mapped_column(Float)
     # True when the run's times were not measured: a print closed at reconnect

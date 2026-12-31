@@ -50,6 +50,7 @@ async def write_log_entry(
     cost: float | None = None,
     energy_kwh: float | None = None,
     energy_cost: float | None = None,
+    energy_estimated: bool = False,
     wear_cost_per_hour: float | None = None,
     failure_reason: str | None = None,
     thumbnail_path: str | None = None,
@@ -115,6 +116,7 @@ async def write_log_entry(
         "cost": cost,
         "energy_kwh": energy_kwh,
         "energy_cost": energy_cost,
+        "energy_estimated": energy_estimated,
         "wear_cost": wear_cost_for_run(duration, wear_cost_per_hour),
         "duration_unmeasured": True if duration_unmeasured else None,
         "failure_reason": failure_reason,
@@ -496,7 +498,7 @@ async def compute_entry_cost(db, filament_grams, filament_type, duration_seconds
     """Best-effort per-entry cost. Filament cost is exact (grams x the spool's
     cost_per_kg, else the default_filament_cost setting). Energy is an estimate
     (duration x nominal draw x the energy rate) until a smart plug supplies a
-    real reading. Never raises — returns (filament_cost, energy_kwh, energy_cost),
+    real reading; the entry says so (``energy_estimated``). Never raises — returns (filament_cost, energy_kwh, energy_cost),
     any of which may be None."""
     cost = energy_kwh = energy_cost = None
     try:
