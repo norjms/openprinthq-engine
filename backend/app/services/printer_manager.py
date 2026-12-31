@@ -1261,7 +1261,10 @@ class PrinterManager:
 
         if printer_id in self._clients:
             client = self._clients[printer_id]
-            if client.mark_power_off():
+            # Only the Bambu client waits for a timeout. The others ask their printer every few seconds and see it
+            # go by themselves (OPHQ-361: the missing method made switching off any of them end in an error).
+            mark = getattr(client, "mark_power_off", None)
+            if mark is not None and mark():
                 logger.info("Marking printer %s as offline (smart plug power off)", printer_id)
                 # Trigger the status change callback to broadcast via WebSocket
                 if self._on_status_change:

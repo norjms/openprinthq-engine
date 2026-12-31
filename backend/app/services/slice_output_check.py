@@ -55,8 +55,11 @@ def _as_text(value: object) -> str:
     return "" if value is None else str(value)
 
 
-def start_gcode_is_missing(content: bytes, *, export_3mf: bool) -> bool:
+def start_gcode_is_missing(content: bytes, *, export_3mf: bool, printer_preset_name: str = "Bambu Lab") -> bool:
     """Whether ``content`` was sliced without the printer's start G-code.
+
+    The marker is a Bambu Lab command. Every other maker's preset (Prusa, Voron, Snapmaker) starts its printer in its
+    own words, so for those only an empty start G-code counts as missing.
 
     Answers False whenever the question cannot be settled — an unreadable
     archive, a missing config, a decode failure. A slice that is merely
@@ -65,8 +68,11 @@ def start_gcode_is_missing(content: bytes, *, export_3mf: bool) -> bool:
     """
     if not content:
         return False
+    bambu = printer_preset_name.strip().lower().startswith("bambu")
 
     if not export_3mf:
+        if not bambu:
+            return False
         head = content[:_GCODE_SCAN_BYTES].decode("utf-8", errors="ignore")
         return bool(head) and _START_GCODE_MARKER not in head
 
@@ -87,7 +93,8 @@ def start_gcode_is_missing(content: bytes, *, export_3mf: bool) -> bool:
         logger.debug("Slice output check skipped: no machine_start_gcode in %s", _PROJECT_SETTINGS)
         return False
 
-    return _START_GCODE_MARKER not in _as_text(settings["machine_start_gcode"])
+    start = _as_text(settings["machine_start_gcode"])
+    return _START_GCODE_MARKER not in start if bambu else not start.strip()
 
 
 def missing_start_gcode_message(printer_preset_name: str) -> str:
@@ -99,11 +106,9 @@ def missing_start_gcode_message(printer_preset_name: str) -> str:
     Bambuddy will change the result.
     """
     return (
-        f"The slicer returned a file with no printer start G-code for '{printer_preset_name}'. "
+        f"The slicer returned a file with no start G-code for '{printer_preset_name}'. "
         "Printing it would heat the printer and extrude nothing, so it was not saved. "
-        "This is fixed by updating the slicer sidecar image: older ones cannot read the "
-        "companion profile that holds the real start G-code for most Bambu printers. "
-        "Update the sidecar and slice again."
+        "Update the hub, which brings a newer slicing service (the slicer sidecar), and slice again."
     )
 
 

@@ -99,7 +99,7 @@ async def list_bindable_entities(
     if not ha_settings["ha_url"] or not ha_settings["ha_token"]:
         raise HTTPException(
             400,
-            "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant.",
+            "Home Assistant not configured. Give its address and token in the farm's settings, under Sensors, Connections.",
         )
 
     entities = await homeassistant_service.list_display_entities(ha_settings["ha_url"], ha_settings["ha_token"], search)
@@ -192,7 +192,10 @@ async def read_mqtt_topic(
     """Waits up to 5 seconds for a message on a topic, and lists the values in it."""
     broker = mqtt_relay.smart_plug_service
     if not broker.is_configured():
-        raise HTTPException(409, "The farm isn't connected to an MQTT broker. Set one up under Settings, MQTT first.")
+        raise HTTPException(
+            409,
+            "The farm isn't connected to an MQTT broker. Give its address in the farm's settings, under Sensors, Connections.",
+        )
     broker.watch_topics("look", {topic})
     try:
         for _i in range(25):

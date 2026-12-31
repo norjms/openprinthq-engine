@@ -104,6 +104,30 @@ class TestItDeclinesToJudgeWhatItCannotRead:
         assert not start_gcode_is_missing(b"", export_3mf=False)
 
 
+class TestOtherMakers:
+    """Only Bambu Lab printers are told their stages with the marker (OPHQ-346)."""
+
+    def test_a_prusa_or_klipper_start_is_not_missing(self):
+        for name, start in (
+            ("Prusa MK4S 0.4 nozzle", 'M862.3 P "MK4S"\nG28 Q\nG29 P1\n'),
+            ("Voron 2.4 350 0.4 nozzle", "print_start EXTRUDER=220 BED=60\n"),
+            ("Snapmaker U1 (0.4 nozzle)", "PRINT_START\n"),
+        ):
+            content = _3mf({"machine_start_gcode": start})
+            assert not start_gcode_is_missing(content, export_3mf=True, printer_preset_name=name)
+            assert not start_gcode_is_missing(start.encode(), export_3mf=False, printer_preset_name=name)
+
+    def test_an_empty_start_is_missing_for_every_maker(self):
+        assert start_gcode_is_missing(
+            _3mf({"machine_start_gcode": " "}), export_3mf=True, printer_preset_name="Prusa MK4S 0.4 nozzle"
+        )
+
+    def test_a_bambu_printer_still_needs_its_marker(self):
+        assert start_gcode_is_missing(
+            _3mf({"machine_start_gcode": GENERIC}), export_3mf=True, printer_preset_name="Bambu Lab H2D 0.4 nozzle"
+        )
+
+
 class TestTheMessage:
     def test_it_names_the_preset_and_the_actual_fix(self):
         message = missing_start_gcode_message("Bambu Lab X2D 0.4 nozzle")

@@ -1279,7 +1279,7 @@ class NotificationService:
 
         if not ha_url or not ha_token:
             return False, (
-                "Home Assistant is not configured. Please set HA URL and token in Settings → Network → Home Assistant."
+                "Home Assistant is not configured. Give its address and token in the farm's settings, under Sensors, Connections."
             )
 
         # Determine which HA service to call - Default: persistent_notification.create
