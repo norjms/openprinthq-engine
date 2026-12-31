@@ -305,6 +305,27 @@ class TestSmartPlugsAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    async def test_off_works_for_a_printer_that_is_not_a_bambu_lab(
+        self, async_client: AsyncClient, smart_plug_factory, printer_factory, mock_tasmota_service, db_session
+    ):
+        """Only the Bambu client can be marked as switched off: for a Klipper or Prusa printer the plug went off and
+        the answer was an error, and its state and scripts were left out (OPHQ-361)."""
+        from backend.app.services.klipper.moonraker_client import MoonrakerClient
+        from backend.app.services.printer_manager import printer_manager
+
+        printer = await printer_factory(name="Voron")
+        plug = await smart_plug_factory(name="Voron plug", printer_id=printer.id, last_state="ON")
+        printer_manager._clients[printer.id] = MoonrakerClient("192.0.2.9", 7125)
+        try:
+            response = await async_client.post(f"/api/v1/smart-plugs/{plug.id}/control", json={"action": "off"})
+        finally:
+            printer_manager._clients.pop(printer.id)
+        assert response.status_code == 200
+        await db_session.refresh(plug)
+        assert plug.last_state == "OFF"
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_off_while_printing_needs_a_yes(
         self,
         async_client: AsyncClient,
