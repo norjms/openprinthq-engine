@@ -28,6 +28,8 @@ and the scheduler's remap would read them as one.
 
 from __future__ import annotations
 
+import re
+
 TASK_CONFIG_OBJECT = "print_task_config"
 DETECT_OBJECT = "filament_detect"
 _SENSOR_PREFIX = "filament_motion_sensor e"
@@ -73,6 +75,11 @@ def _rgba_from_argb(value) -> str:
         return ""
     alpha = (argb >> 24) & 0xFF
     return f"{argb & 0xFFFFFF:06X}{alpha:02X}"
+
+
+def _quoted(value, limit: int = 40) -> str:
+    """A G-code parameter's value. Names come from the inventory, so nothing that could end the line or the quotes."""
+    return re.sub(r"[^\w .+\-/()&]", "", str(value or "")).strip()[:limit]
 
 
 def _sensor_index(name: str) -> int | None:
@@ -155,6 +162,7 @@ class ToolheadFilamentTracker:
         self._in_job = False
         self._job_used: set[int] = set()  # from extruders_used
         self._job_active: set[int] = set()  # from the active extruder
+        self._job_map: list[int] | None = None  # the file's tools to the toolheads, while the job ran
 
     def detect_objects(self, object_names: list[str]) -> None:
         names = set(object_names or [])
@@ -186,6 +194,19 @@ class ToolheadFilamentTracker:
         """Whether a file's tools can be sent to other toolheads (firmware with the table)."""
         return self.enabled and isinstance(self.task_config.get("extruder_map_table"), list)
 
+    def install_gcode(self, head: int, vendor: str, material: str, subtype: str, color: str) -> str | None:
+        """The G-code that tells the printer which filament is in a toolhead, or None when it has no such toolhead."""
+        count = len(self.task_config.get("filament_type") or [])
+        kind = re.sub(r"[^A-Z0-9+\-]", "", (material or "").strip().upper())
+        rgb = re.fullmatch(r"#?([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?", (color or "").strip())
+        if not self.enabled or not 0 <= head < count or not kind or rgb is None:
+            return None
+        return (
+            f"SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER={head}"
+            f' VENDOR="{_quoted(vendor) or "Generic"}" FILAMENT_TYPE={kind} FILAMENT_SUBTYPE="{_quoted(subtype)}"'
+            f" COLOR_NUMS=1 COLORS={rgb[1].upper()} MULTI_MODE=0 ALPHA={int(rgb[2] or 'FF', 16)} FORCE=1"
+        )
+
     def print_setup(self, mapping: list[int] | None, settings: dict[str, bool]) -> str | None:
         """The G-code that goes ahead of a print: the toolhead for each of the file's tools, and the settings.
 
@@ -216,6 +237,15 @@ class ToolheadFilamentTracker:
         self._in_job = True
         self._job_used = set()
         self._job_active = {self.active_tool} if self.active_tool is not None else set()
+        table = self.task_config.get("extruder_map_table")
+        self._job_map = list(table) if isinstance(table, list) else None
+
+    def job_map(self) -> list[int] | None:
+        """The toolhead of each of the file's tools in the job, as the printer had it when the job started.
+
+        The firmware sets the table back when a print ends, so it is kept from the start.
+        """
+        return self._job_map
 
     def job_toolheads(self) -> list[int]:
         """The toolheads the job used, as far as the printer told us; ends the job.

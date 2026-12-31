@@ -1005,14 +1005,11 @@ async def sync_printer_locations(
         for slot in paths["slots"]:
             ams_id, tray_id = slot["ams_id"], slot["tray_id"]
             if ams_id == hw.EXTERNAL_AMS_ID:
-                await _upsert(
-                    "external",
-                    printer.id,
-                    ams_id,
-                    tray_id,
-                    f"{printer.name} - {hw.slot_label(ams_id, tray_id, count)}",
-                    printer_loc,
-                )
+                name = f"{printer.name} - {hw.slot_label(ams_id, tray_id, count, paths['toolhead_count'])}"
+                loc = await _upsert("external", printer.id, ams_id, tray_id, name, printer_loc)
+                if paths["toolhead_count"] and loc.name == f"{printer.name} - External":
+                    # Made before the hub knew this printer has a spool per toolhead. Its code stays.
+                    assign_location_name(loc, await _unique_name(name))
                 continue
             unit = unit_locs.get(ams_id)
             if unit is None:

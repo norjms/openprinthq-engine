@@ -54,6 +54,8 @@ class MappedSpoolFields(TypedDict):
     encode_time: str | None
     tag_uid: str | None
     tray_uuid: str | None
+    # Every tag of the spool: a spool can carry one on each side (OpenPrintHQ).
+    tag_uids: list[str]
     data_origin: str | None
     tag_type: str | None
     archived_at: str | None
@@ -452,10 +454,12 @@ def _map_spoolman_spool(spool: dict) -> MappedSpoolFields:
     tray_uuid = raw_tag if _raw_is_hex and len(raw_tag) == 32 else None
     # Spoolman 0.27+ native tags fill whichever of the two extra.tag left empty,
     # so a spool linked there shows as tagged here as well.
+    native_uids: list[str] = []
     for native in spool.get("tags") or []:
         uid = str(native.get("uid") or "").upper()
         if not _TAG_HEX_RE.match(uid):
             continue
+        native_uids.append(uid)
         if len(uid) == 32:
             tray_uuid = tray_uuid or uid
         elif 8 <= len(uid) <= 30:
@@ -607,6 +611,7 @@ def _map_spoolman_spool(spool: dict) -> MappedSpoolFields:
         "encode_time": spool.get("first_used"),
         "tag_uid": tag_uid,
         "tray_uuid": tray_uuid,
+        "tag_uids": list(dict.fromkeys(u for u in (tag_uid, *native_uids) if u)),
         "data_origin": "spoolman",
         "tag_type": "spoolman",
         "archived_at": archived_at,

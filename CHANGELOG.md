@@ -5,6 +5,10 @@ All notable changes to Bambuddy will be documented in this file.
 ## [Unreleased] - OpenPrintHQ engine
 
 ### Added
+- **What every toolhead used** - A job from the queue on a printer that isn't a Bambu is charged to every spool that fed it, not only when it used one toolhead. The sliced file says what each tool takes, the printer how much was fed in all, and a job that stopped early leaves out the filament it never reached. PrusaLink and OctoPrint report no length, so there the file and the progress count: a Prusa's prints come off its spool now. See `docs/external-printers.md`.
+- **A spool added without its maker gets its name from its tag** - A tag the printer could not decode was added as bare "PLA" from Generic. Once the same tag is read in full, in that printer or another, the entry moves to the right filament and keeps its grams.
+- **Each toolhead of a Snapmaker U1 is a slot** - with a location and a code of its own, and a spool put there in the hub is told to the printer (`printer_told` in the answer). Run `POST /inventory/locations/sync-printers` once to get the codes.
+- **Every tag of a spool** - `tag_uids` on a Spoolman spool lists them all, for a spool with a tag on each side.
 - **Pictures from the printers' cameras on Discord** - Ask the chat agent for a `picture`, `snapshot of X1C-1` or `show me X1C-1`. Without a name it sends one from each printer you can see, up to ten. The bot needs the Attach Files permission. When the engine runs without sign-in, a chat account is linked with `access` `look` or `control` instead of an engine user. See `docs/chat-agent.md`.
 - **Sensors straight from ESPHome devices** - A sensor on a printer or a storage location can read an ESPHome device without Home Assistant: `entity_id` `esphome:ID#sensor.name`, with the devices under `/esphome-devices`. Read only, with the device's encryption key. See `docs/sensors.md`.
 - **The printers that fail least go first** - `queue_fewest_failures`: when several free printers can take a job, one with clearly more failed prints of its material is taken last. `chosen_because` on the job says when it changed the choice. Off by default. See `docs/farm-queue.md`.
