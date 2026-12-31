@@ -135,7 +135,13 @@ from backend.app.utils.filament_types import is_material_name, printer_filament_
 from backend.app.utils.fts_routing import external_trays, slot_extruder
 from backend.app.utils.http import build_content_disposition, download_error_response, safe_download_filename
 from backend.app.utils.kprofile_lookup import build_slot_k_resolver
-from backend.app.utils.printer_models import MAX_CHAMBER_TEMP_C, aux_fan_sides, uses_exhaust_fan_label
+from backend.app.utils.printer_models import (
+    MAX_CHAMBER_TEMP_C,
+    aux_fan_sides,
+    bambu_model_name,
+    model_from_serial,
+    uses_exhaust_fan_label,
+)
 from backend.app.utils.tray_ids import (
     AMS_HT_IDS,
     EXTERNAL_AMS_ID,
@@ -277,6 +283,19 @@ async def list_klipper_profiles(
     ]
 
 
+async def _bambu_model_of(printer: PrinterCreate) -> str | None:
+    """The model of a Bambu Lab printer added without one: what the printer says, else what its serial number says."""
+    from backend.app.services.discovery import subnet_scanner
+
+    try:
+        serial, _name, model = await subnet_scanner._get_printer_info_ssdp(printer.ip_address, 2.0)
+    except Exception:  # noqa: BLE001 - a model that isn't known is no reason to refuse the printer
+        serial = model = None
+    if model and (not serial or serial.upper() == printer.serial_number):
+        return bambu_model_name(model)
+    return model_from_serial(printer.serial_number)
+
+
 @router.post("/", response_model=PrinterResponse)
 async def create_printer(
     printer_data: PrinterCreate,
@@ -345,10 +364,24 @@ async def create_printer(
                             "and access code, and confirm LAN-only mode is enabled. "
                             "The printer was not added."
                         ),
+                        "reason": test_result.get("reason"),
+                    },
+                )
+            if not test_result.get("heard", True):
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "printer_says_nothing",
+                        "message": (
+                            "The printer accepts the access code but sends nothing for this serial number. "
+                            "Compare the serial number with the one on the printer. The printer was not added."
+                        ),
                     },
                 )
 
-        printer = Printer(**apply_go2rtc_fields(printer_data.model_dump(exclude={"defer_connection_test"})))
+        fields = apply_go2rtc_fields(printer_data.model_dump(exclude={"defer_connection_test"}))
+        fields["model"] = bambu_model_name(fields.get("model")) or await _bambu_model_of(printer_data)
+        printer = Printer(**fields)
 
     db.add(printer)
     await db.commit()
@@ -412,6 +445,7 @@ class PrinterProbeRequest(BaseModel):
     ip_address: str = Field(min_length=1, max_length=253)
     connection_type: str = Field(min_length=1, max_length=20)
     port: int | None = Field(default=None, ge=1, le=65535)
+    api_key: str | None = Field(default=None, max_length=255)
 
 
 @router.post("/probe")
@@ -424,10 +458,12 @@ async def probe_printer_connection(
     Saves nothing. When the chosen transport doesn't answer, ``suggestions``
     lists the transports that do (OpenPrintHQ, 2026-11-30: a Snapmaker U1 was
     saved as a Snapmaker 2.0 on a closed port and never connected).
+    ``key_ok`` says whether the printer takes the key or password given: False
+    also when it asks for one and none was given, None where it can't be tried.
     """
     from backend.app.services.printer_probe import probe_printer
 
-    return await probe_printer(body.ip_address, body.connection_type, body.port)
+    return await probe_printer(body.ip_address, body.connection_type, body.port, api_key=body.api_key)
 
 
 @router.post("/{printer_id}/wled/presets", response_model=list[WLEDPreset])
@@ -889,6 +925,8 @@ async def update_printer(
             update_data["plate_detection_roi_h"] = None
 
     ip_changed = "ip_address" in update_data and update_data["ip_address"] != printer.ip_address
+    if "model" in update_data and printer.connection_type == "bambu":
+        update_data["model"] = bambu_model_name(update_data["model"])
 
     for field, value in update_data.items():
         setattr(printer, field, value)
@@ -925,7 +963,16 @@ async def update_printer(
     # Reconnect if connection settings changed
     if any(
         k in update_data
-        for k in ["ip_address", "access_code", "is_active", "moonraker_port", "endpoint_overrides", "klipper_overrides"]
+        for k in [
+            "ip_address",
+            "access_code",
+            "is_active",
+            "model",  # the client asks it what the printer can do
+            "moonraker_port",
+            "moonraker_api_key",
+            "endpoint_overrides",
+            "klipper_overrides",
+        ]
     ):
         printer_manager.disconnect_printer(printer_id)
         if printer.is_active:
