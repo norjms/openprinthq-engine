@@ -2463,7 +2463,7 @@
       "type": "boolean"
      },
      "require_plate_clear": {
-      "default": false,
+      "default": true,
       "description": "Require per-printer plate-clear confirmation before starting queued prints on finished printers",
       "title": "Require Plate Clear",
       "type": "boolean"
@@ -5623,6 +5623,11 @@
       "default": false,
       "title": "Energy Data Warming Up",
       "type": "boolean"
+     },
+     "energy_estimated_prints": {
+      "default": 0,
+      "title": "Energy Estimated Prints",
+      "type": "integer"
      },
      "failed_prints": {
       "title": "Failed Prints",
@@ -24414,6 +24419,17 @@
       ],
       "title": "Energy Cost"
      },
+     "energy_estimated": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Energy Estimated"
+     },
      "energy_kwh": {
       "anyOf": [
        {
@@ -43031,6 +43047,24 @@
        ],
        "description": "IANA zone the dates are calendar days in; the server's when omitted",
        "title": "Tz"
+      }
+     },
+     {
+      "description": "Only prints with a video, or only those without",
+      "in": "query",
+      "name": "has_timelapse",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Only prints with a video, or only those without",
+       "title": "Has Timelapse"
       }
      },
      {
