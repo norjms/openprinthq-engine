@@ -33,7 +33,7 @@ def _u1(task=None):
     c._toolhead_filament.detect_objects(["print_task_config", "filament_detect"])
     c._apply_and_signal(task or U1)
     c.sent = []
-    c._send_rpc = lambda method, params=None: c.sent.append((method, params)) or True
+    c._send_rpc = lambda method, params=None, answer=None: c.sent.append((method, params)) or True
     return c
 
 
@@ -124,7 +124,7 @@ class TestToolMap:
     def test_other_klipper_printers_are_sent_the_file_alone(self):
         c = MoonrakerClient(ip_address="192.0.2.1", serial_number="VORON")
         sent = []
-        c._send_rpc = lambda method, params=None: sent.append((method, params)) or True
+        c._send_rpc = lambda method, params=None, answer=None: sent.append((method, params)) or True
         assert c.start_print("a.gcode", ams_mapping=[1], bed_levelling="on", timelapse=True)
         assert sent == [("printer.print.start", {"filename": "a.gcode"})]
         assert ToolheadFilamentTracker().print_setup([1], {"timelapse": True}) == ""

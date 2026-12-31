@@ -169,7 +169,7 @@ def test_moonraker_start_print_sends_remap_and_start_in_one_script():
     c = _client()
     c._materials.detect(["box"])
     sent = []
-    c._send_rpc = lambda method, params=None: sent.append((method, params)) or True
+    c._send_rpc = lambda method, params=None, answer=None: sent.append((method, params)) or True
     assert c.start_print("job.gcode", ams_mapping=[2, 0])
     assert sent == [
         (
@@ -183,6 +183,6 @@ def test_moonraker_start_print_sends_remap_and_start_in_one_script():
 def test_moonraker_start_print_without_unit_is_unchanged():
     c = _client()
     sent = []
-    c._send_rpc = lambda method, params=None: sent.append((method, params)) or True
+    c._send_rpc = lambda method, params=None, answer=None: sent.append((method, params)) or True
     assert c.start_print("job.gcode", ams_mapping=[2, 0])
     assert sent == [("printer.print.start", {"filename": "job.gcode"})]

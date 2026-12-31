@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import time
@@ -15,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 from fastapi import HTTPException
 from sqlalchemy import delete, false, func, or_, select, true, update
 from sqlalchemy.engine import CursorResult
@@ -92,6 +94,7 @@ from backend.app.services.spool_assignment_notifications import (
     _global_tray_from_assignment,
     _slot_label_from_global_tray,
 )
+from backend.app.utils import file_fits
 from backend.app.utils.ams_drying import is_countdown_parked
 from backend.app.utils.ams_humidity import ams_humidity_percent
 from backend.app.utils.archive_paths import archive_photos_dir
@@ -247,11 +250,49 @@ _STRANDED_PRINTING_GRACE_SECONDS = 300.0
 # (FINISH -> completed, FAILED -> failed, anything else terminal -> aborted,
 # which the queue calls cancelled) so a recovered row cannot disagree with one
 # closed by the normal path.
+_AT_WORK_STATES = ("RUNNING", "PAUSE", "PREPARE", "SLICING")
 _TERMINAL_STATE_QUEUE_STATUS = {
     "FINISH": "completed",
     "FAILED": "failed",
     "IDLE": "cancelled",
 }
+
+
+def _is_plate_gcode(filename: str) -> bool:
+    """G-code a printer that isn't Bambu's can be sent: plain, or a sliced 3MF its plate is taken out of (OPHQ)."""
+    return filename.lower().endswith((".gcode", ".gcode.3mf", ".gco", ".g"))
+
+
+def _send_failure(printer: Printer, error: Exception) -> str:
+    """Why a file could not be sent to and started on a printer with a web address, for people (OPHQ)."""
+    from backend.app.services.printer_capabilities import CONNECTION_PRUSALINK
+
+    prusa = printer.connection_type == CONNECTION_PRUSALINK
+    if isinstance(error, httpx.HTTPStatusError):
+        code = error.response.status_code
+        if code in (401, 403):
+            key = "PrusaLink key" if prusa else "OctoPrint key"
+            return f"{printer.name} turned the file down: its {key} is wrong. Correct it in the printer's settings."
+        if code == 409:
+            return (
+                f"{printer.name} didn't start: it is busy, or its screen shows a question or the last print. "
+                "Answer it on the printer, then queue the job again."
+            )
+        if code in (413, 507):
+            return f"{printer.name} has no room for the file. Delete files from its storage, then queue the job again."
+        what = "Prusa printer" if prusa else "OctoPrint"
+        return f"{printer.name} turned the file down (the {what} answered {code})"
+    if isinstance(error, httpx.TimeoutException):
+        return f"{printer.name} stopped answering while the file was sent. Look at its screen before you try again."
+    if isinstance(error, httpx.TransportError):
+        return f"{printer.name} can't be reached. Check that it is on and in the network."
+    return f"The file could not be sent to {printer.name}: {error}"
+
+
+def _klipper_stopped(state) -> bool:
+    """Klipper itself is shut down, in error or gone, while Moonraker still answers (OPHQ)."""
+    raw = getattr(state, "raw_data", None)
+    return isinstance(raw, dict) and raw.get("klippy_alarm") in ("shutdown", "error", "disconnected")
 
 
 def _terminal_queue_status(state) -> str | None:
@@ -523,11 +564,7 @@ class _ModelCandidate:
 
 def _sliced_for_model(archive, library_file) -> str | None:
     """Model a 3MF declares it was sliced for, from whichever source holds it."""
-    if archive is not None:
-        return archive.sliced_for_model
-    if library_file is not None and library_file.file_metadata:
-        return library_file.file_metadata.get("sliced_for_model")
-    return None
+    return file_fits.sliced_for(archive, library_file)
 
 
 def _sliced_nozzle(archive, library_file) -> float | None:
@@ -1655,6 +1692,10 @@ class PrintScheduler:
         # In-memory on purpose: a restart re-arms the grace period, which only
         # delays a recovery that is already the exceptional path (#2829).
         self._terminal_since: dict[int, float] = {}
+        # (OPHQ) Queue rows whose printer was seen at work while they were
+        # 'printing', and when this process began to look.
+        self._seen_at_work: set[int] = set()
+        self._watching_since = datetime.now(timezone.utc)
         # Per-pass memo for `_get_filament_requirements` (#2799 review). Two
         # gates parse the same 3MF per dispatch attempt, and a one-file fan-out
         # across idle printers repeats that for every one of them in a single
@@ -1747,15 +1788,28 @@ class PrintScheduler:
                 for item in items:
                     printer_id = item.printer_id
                     seen_printers.add(printer_id)
+                    if item.id in self._inflight:
+                        # Its file is still being sent: the printer has every reason to stand still (OPHQ).
+                        self._terminal_since.pop(printer_id, None)
+                        continue
                     state = printer_manager.get_status(printer_id)
                     status = _terminal_queue_status(state)
                     if status is None:
                         self._terminal_since.pop(printer_id, None)
+                        if getattr(state, "connected", False) and getattr(state, "state", None) in _AT_WORK_STATES:
+                            self._seen_at_work.add(item.id)
                         continue
                     since = self._terminal_since.setdefault(printer_id, now)
                     if now - since < _STRANDED_PRINTING_GRACE_SECONDS:
                         continue
 
+                    if await self._never_started(db, item):
+                        # What the printer says is about the print before this one.
+                        status = "failed"
+                        item.error_message = (
+                            "The printer took the file but never started to print it. Look at the printer: it may be "
+                            "showing a question or an error. Then queue the job again."
+                        )
                     item.status = status
                     item.completed_at = datetime.now(timezone.utc)
                     closed = True
@@ -1779,10 +1833,40 @@ class PrintScheduler:
                 for printer_id in list(self._terminal_since):
                     if printer_id not in seen_printers:
                         del self._terminal_since[printer_id]
+                self._seen_at_work &= {item.id for item in items if item.status == "printing"}
         except Exception as e:
             # Best-effort, same as the claim sweep beside it: a recovery path
             # that can itself break the scheduler loop is worse than the strand.
             logger.error("Stranded-item sweep failed: %s", e)
+
+    async def _never_started(self, db: AsyncSession, item: PrintQueueItem) -> bool:
+        """Whether the printer was watched all along and never began this job (OPHQ).
+
+        For printers that aren't Bambu's, whose start has no watchdog of its
+        own. False whenever it can't be told: the row is older than this
+        process, or the printer opened a print of its own since.
+        """
+        if item.id in self._seen_at_work or item.started_at is None:
+            return False
+        started = item.started_at if item.started_at.tzinfo else item.started_at.replace(tzinfo=timezone.utc)
+        if started < self._watching_since:
+            return False
+        from backend.app.services.printer_capabilities import is_external as not_bambu
+
+        printer = await self._get_printer(db, item.printer_id)
+        if printer is None or not not_bambu(printer):
+            return False
+        from backend.app.models.archive import PrintArchive as Archive
+        from backend.app.models.print_log import PrintLogEntry
+
+        since = started.replace(tzinfo=None)
+        for model in (Archive, PrintLogEntry):
+            seen = await db.scalar(
+                select(model.id).where(model.printer_id == item.printer_id, model.started_at >= since).limit(1)
+            )
+            if seen is not None:
+                return False
+        return True
 
     async def _clear_stale_dispatch_claims(self, *, at_startup: bool = False) -> None:
         """Clear dispatch claims with no live dispatch coroutine behind them (#2615).
@@ -1969,14 +2053,11 @@ class PrintScheduler:
                 inflight_ids = set(self._inflight)
                 items = [it for it in items if it.id not in inflight_ids]
 
-            # Read plate-clear setting once per queue check. Default MUST be
-            # False to match the schema (SettingsSchema.require_plate_clear
-            # defaults False) and the frontend (toggle + card badge both treat a
-            # missing value as off). When no settings row exists, a True default
-            # here re-enabled the plate-clear gate the UI showed as disabled,
-            # blocking dispatch to FINISH-state printers forever with no UI path
-            # to clear it (#1865).
-            require_plate_clear = await self._get_bool_setting(db, "require_plate_clear", default=False)
+            # Read plate-clear setting once per queue check. The default matches
+            # the schema's, as a UI that shows it off while it holds jobs leaves
+            # no way out (#1865). An install always has the row: the first start
+            # writes it (database._migrate_plate_clear_default, OPHQ).
+            require_plate_clear = await self._get_bool_setting(db, "require_plate_clear", default=True)
 
             # Dispatch and track scheduled drying runs (#2638)
             await self._check_scheduled_dryings(db)
@@ -2077,6 +2158,14 @@ class PrintScheduler:
                     select(Printer.id, Printer.name, Printer.model).where(Printer.id.in_(pinned_printer_ids))
                 )
                 pinned_printers = {pid: (name or "", model or "") for pid, name, model in pinned_rows.all()}
+
+            async def why_not_this_printer(item: PrintQueueItem) -> str | None:
+                """Why the file of a job for one printer is another machine's (OPHQ), or None."""
+                printer = await self._get_printer(db, item.printer_id)
+                if printer is None:
+                    return None
+                made_for = await asyncio.to_thread(file_fits.sliced_for, item.archive, item.library_file)
+                return file_fits.why_file_does_not_fit(made_for, printer)
 
             def printer_label(printer_id: int) -> str:
                 """What to call this printer in a queue row."""
@@ -2401,6 +2490,19 @@ class PrintScheduler:
                         skip_reasons["printer_out_of_scope"] = skip_reasons.get("printer_out_of_scope", 0) + 1
                         continue
 
+                    # (OPHQ) Never another machine's G-code, whoever picked the
+                    # printer and however the row got here. The printer stays
+                    # free for the jobs behind this one.
+                    wrong_file = await why_not_this_printer(item)
+                    if wrong_file:
+                        await hold_item(
+                            item, f"{wrong_file}. Choose a printer it was sliced for, or slice it again for this one"
+                        )
+                        skip_reasons["sliced_for_another_printer"] = (
+                            skip_reasons.get("sliced_for_another_printer", 0) + 1
+                        )
+                        continue
+
                     # Held by a sensor interlock (#1148). Checked before the
                     # busy_printers test that would otherwise swallow it
                     # silently — "waiting for a printer" and "waiting for you
@@ -2442,7 +2544,12 @@ class PrintScheduler:
                     if item.printer_id in out_of_service:
                         skip_reasons["printer_out_of_service"] = skip_reasons.get("printer_out_of_service", 0) + 1
                         # Keep later items for this printer behind this one, as for busy.
-                        busy_printers.add(item.printer_id)
+                        await hold_for_printer(
+                            item,
+                            item.printer_id,
+                            "out of service",
+                            f"Out of service: {printer_label(item.printer_id)}",
+                        )
                         continue
 
                     # Check if printer is idle
@@ -3027,6 +3134,19 @@ class PrintScheduler:
                                 ):
                                     other.been_jumped = True
                             await db.commit()
+
+                else:
+                    # (OPHQ) No printer, model or group: nothing here could ever
+                    # start it, so it says what it needs instead of waiting for
+                    # good without a word.
+                    made_for = await asyncio.to_thread(file_fits.sliced_for, item.archive, item.library_file)
+                    await hold_item(
+                        item,
+                        f"No printer chosen. The file was sliced for {made_for}: choose one"
+                        if made_for
+                        else "No printer chosen, and the file doesn't say which one it was sliced for: choose one",
+                    )
+                    skip_reasons["no_printer_chosen"] = skip_reasons.get("no_printer_chosen", 0) + 1
 
             # Log the decisions BEFORE dispatching. The dispatch below blocks for
             # as long as the slowest upload takes (minutes on a big 3MF), and a
@@ -6268,6 +6388,11 @@ class PrintScheduler:
             )
             return False
 
+        if _klipper_stopped(state):
+            # It still answers with the last print's state, but takes no job.
+            logger.debug("Printer %d: not idle — Klipper has stopped", printer_id)
+            return False
+
         idle = state.state in ("IDLE", "FINISH", "FAILED")
         if not idle:
             logger.debug("Printer %d: not idle — state=%s", printer_id, state.state)
@@ -6301,6 +6426,8 @@ class PrintScheduler:
         """
         if require_plate_clear and printer_manager.is_awaiting_plate_clear(printer_id):
             return f"Waiting for plate confirmation: {printer_name}"
+        if _klipper_stopped(printer_manager.get_status(printer_id)):
+            return f"Klipper has stopped on {printer_name}: restart it, then the job starts"
         return f"Busy: {printer_name}"
 
     async def _get_setting(self, db: AsyncSession, key: str) -> str | None:
@@ -9995,7 +10122,7 @@ class PrintScheduler:
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
 
-        if not filename.lower().endswith((".gcode", ".gcode.3mf")):
+        if not _is_plate_gcode(filename):
             _fail("Klipper printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
@@ -10055,6 +10182,17 @@ class PrintScheduler:
             timelapse=bool(item.timelapse),
         ):
             _fail("Failed to start print on Klipper printer")
+            await db.commit()
+            await self._power_off_if_needed(db, item)
+            return
+
+        # Sent is not started: Klipper answers a start it can't make (a file it
+        # can't open, a printer that is shut down) with its reason (OPHQ).
+        ask = getattr(printer_manager.get_client(printer.id), "start_refused", None)
+        refused = await ask() if inspect.iscoroutinefunction(ask) else None
+        if refused:
+            logger.warning("Queue item %s: %s refused the start: %s", item.id, printer.name, refused)
+            _fail(f"{printer.name} refused to start the print: {refused}")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
@@ -10163,19 +10301,21 @@ class PrintScheduler:
         lib_path = Path(library_file.file_path)
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
-        if not filename.lower().endswith(".gcode"):
-            _fail(f"{label} printers can only print plain .gcode files")
+        if not _is_plate_gcode(filename):
+            _fail(f"{label} printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         try:
-            if cc2:
-                await elegoo_files.upload_cc2(printer.ip_address, str(file_path), remote_name, printer.access_code)
-            else:
-                port = printer.moonraker_port if printer.moonraker_port not in (None, 7125) else 3030
-                await elegoo_files.upload_sdcp(printer.ip_address, port, str(file_path), remote_name)
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                if cc2:
+                    await elegoo_files.upload_cc2(printer.ip_address, str(gcode_path), remote_name, printer.access_code)
+                else:
+                    port = printer.moonraker_port if printer.moonraker_port not in (None, 7125) else 3030
+                    await elegoo_files.upload_sdcp(printer.ip_address, port, str(gcode_path), remote_name)
+                slot_mapping = await self._external_slot_mapping(item, gcode_path)
         except Exception as e:
             logger.error("Queue item %s: %s upload failed: %s", item.id, label, e)
             _fail(f"Failed to upload to the {label} printer: {e}")
@@ -10184,7 +10324,6 @@ class PrintScheduler:
             return
 
         await self._propagate_owner_to_printer_manager(db, item)
-        slot_mapping = await self._external_slot_mapping(item, file_path)
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
@@ -10226,18 +10365,20 @@ class PrintScheduler:
         lib_path = Path(library_file.file_path)
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
-        if not filename.lower().endswith(".gcode"):
-            _fail("Anycubic printers can only print plain .gcode files")
+        if not _is_plate_gcode(filename):
+            _fail("Anycubic printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         port = printer.moonraker_port if printer.moonraker_port not in (None, 7125) else 80
         try:
-            await octoprint_files.upload_gcode(
-                printer.ip_address, port, str(file_path), remote_name=remote_name, start_print=False
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await octoprint_files.upload_gcode(
+                    printer.ip_address, port, str(gcode_path), remote_name=remote_name, start_print=False
+                )
+                slot_mapping = await self._external_slot_mapping(item, gcode_path)
         except Exception as e:
             logger.error("Queue item %s: Anycubic upload failed: %s", item.id, e)
             _fail(f"Failed to upload to the Anycubic printer: {e}")
@@ -10246,7 +10387,6 @@ class PrintScheduler:
             return
 
         await self._propagate_owner_to_printer_manager(db, item)
-        slot_mapping = await self._external_slot_mapping(item, file_path)
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
@@ -10289,8 +10429,8 @@ class PrintScheduler:
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
         # PrusaLink printers also take binary G-code (.bgcode, the MK4 default).
-        allowed = (".gcode", ".gcode.3mf") + ((".bgcode",) if printer.connection_type == "prusalink" else ())
-        if not filename.lower().endswith(allowed):
+        prusa_binary = printer.connection_type == "prusalink" and filename.lower().endswith(".bgcode")
+        if not (prusa_binary or _is_plate_gcode(filename)):
             _fail(
                 "PrusaLink printers can only print sliced files (.gcode, .bgcode or .gcode.3mf)"
                 if printer.connection_type == "prusalink"
@@ -10320,8 +10460,8 @@ class PrintScheduler:
                     start_print=True,
                 )
         except Exception as e:
-            logger.error("Queue item %s: OctoPrint upload failed: %s", item.id, e)
-            _fail(f"Failed to upload/start on OctoPrint: {e}")
+            logger.error("Queue item %s: %s upload failed: %s", item.id, flavor, e)
+            _fail(_send_failure(printer, e))
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
@@ -10357,27 +10497,28 @@ class PrintScheduler:
         lib_path = Path(library_file.file_path)
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
-        if not filename.lower().endswith(".gcode"):
-            _fail("Duet printers can only print plain .gcode files")
+        if not _is_plate_gcode(filename):
+            _fail("Duet printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         await self._propagate_owner_to_printer_manager(db, item)
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
 
         try:
-            await duet_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_port or 80,
-                str(file_path),
-                remote_name=remote_name,
-                password=printer.moonraker_api_key,
-                start_print=True,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await duet_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_port or 80,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    password=printer.moonraker_api_key,
+                    start_print=True,
+                )
         except Exception as e:
             logger.error("Queue item %s: Duet upload failed: %s", item.id, e)
             _fail(f"Failed to upload/start on Duet: {e}")
@@ -10416,26 +10557,27 @@ class PrintScheduler:
         lib_path = Path(library_file.file_path)
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
-        if not filename.lower().endswith(".gcode"):
-            _fail("FlashForge printers can only print plain .gcode files")
+        if not _is_plate_gcode(filename):
+            _fail("FlashForge printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         await self._propagate_owner_to_printer_manager(db, item)
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
 
         try:
-            await flashforge_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_port or 8899,
-                str(file_path),
-                remote_name=remote_name,
-                start_print=True,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await flashforge_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_port or 8899,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    start_print=True,
+                )
         except Exception as e:
             logger.error("Queue item %s: FlashForge upload failed: %s", item.id, e)
             _fail(f"Failed to upload/start on FlashForge: {e}")
@@ -10476,27 +10618,28 @@ class PrintScheduler:
         lib_path = Path(library_file.file_path)
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
-        if not filename.lower().endswith(".gcode"):
-            _fail("Snapmaker printers can only print plain .gcode files")
+        if not _is_plate_gcode(filename):
+            _fail("Snapmaker printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         await self._propagate_owner_to_printer_manager(db, item)
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
 
         try:
-            await snapmaker_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_port or 8080,
-                str(file_path),
-                remote_name=remote_name,
-                token=printer.moonraker_api_key,
-                start_print=True,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await snapmaker_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_port or 8080,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    token=printer.moonraker_api_key,
+                    start_print=True,
+                )
         except Exception as e:
             logger.error("Queue item %s: Snapmaker upload failed: %s", item.id, e)
             _fail(f"Failed to upload/start on Snapmaker: {e}")
@@ -10535,26 +10678,27 @@ class PrintScheduler:
         lib_path = Path(library_file.file_path)
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
-        if not filename.lower().endswith(".gcode"):
-            _fail("MKS printers can only print plain .gcode files")
+        if not _is_plate_gcode(filename):
+            _fail("MKS printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         await self._propagate_owner_to_printer_manager(db, item)
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
 
         try:
-            await mks_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_port or 8080,
-                str(file_path),
-                remote_name=remote_name,
-                start_print=True,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await mks_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_port or 8080,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    start_print=True,
+                )
         except Exception as e:
             logger.error("Queue item %s: MKS upload failed: %s", item.id, e)
             _fail(f"Failed to upload/start on MKS: {e}")
@@ -10597,8 +10741,8 @@ class PrintScheduler:
         lib_path = Path(library_file.file_path)
         file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
         filename = library_file.filename
-        if not filename.lower().endswith(".gcode"):
-            _fail("Obico printers can only print plain .gcode files")
+        if not _is_plate_gcode(filename):
+            _fail("Obico printers can only print sliced files (.gcode or .gcode.3mf)")
             await db.commit()
             await self._power_off_if_needed(db, item)
             return
@@ -10609,21 +10753,22 @@ class PrintScheduler:
             await self._power_off_if_needed(db, item)
             return
 
-        remote_name = Path(filename).name
+        remote_name = Path(plate_gcode.plain_name(filename)).name
         await self._propagate_owner_to_printer_manager(db, item)
         item.status = "printing"
         item.started_at = datetime.now(timezone.utc)
         await db.commit()
 
         try:
-            await obico_files.upload_gcode(
-                printer.ip_address,
-                printer.moonraker_api_key,
-                printer.model,
-                str(file_path),
-                remote_name=remote_name,
-                start_print=True,
-            )
+            async with self._plain_gcode(item, filename, file_path) as gcode_path:
+                await obico_files.upload_gcode(
+                    printer.ip_address,
+                    printer.moonraker_api_key,
+                    printer.model,
+                    str(gcode_path),
+                    remote_name=remote_name,
+                    start_print=True,
+                )
         except Exception as e:
             logger.error("Queue item %s: Obico upload failed: %s", item.id, e)
             _fail(f"Failed to upload/start on Obico: {e}")

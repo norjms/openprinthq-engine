@@ -616,12 +616,16 @@ async def reset_settings(
     result = await db.execute(select(Settings))
     for setting in result.scalars().all():
         await db.delete(setting)
+    # Kept as a row: without one, the next start takes this for an install from
+    # before the default changed, and turns it off (OPHQ).
+    await db.flush()
+    db.add(Settings(key="require_plate_clear", value=str(DEFAULT_SETTINGS.require_plate_clear).lower()))
 
     await db.commit()
     camera_light.invalidate_settings()
     from backend.app.services.wled import wled_manager
 
-    wled_manager.require_plate_clear = False
+    wled_manager.require_plate_clear = DEFAULT_SETTINGS.require_plate_clear
 
     return DEFAULT_SETTINGS
 

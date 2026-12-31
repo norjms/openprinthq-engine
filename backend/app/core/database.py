@@ -5940,6 +5940,7 @@ async def _run_migrations(conn):
     # the seeded rows, then name the spools that came in without one.
     await _migrate_relabel_bambu_silk_plus_colors(conn)
     await _migrate_fill_rfid_color_names(conn)
+    await _migrate_plate_clear_default(conn)
 
     # Migration: drop the AMS slot markers an older Bambuddy wrote into
     # Spoolman and the location sync then imported as storage locations.
@@ -8024,6 +8025,26 @@ async def _migrate_fill_rfid_color_names(conn) -> None:
         if named:
             logger.info("Named %d RFID-added spool(s) from the colour catalogue", named)
         await conn.execute(text('INSERT INTO settings ("key", value) VALUES (:k, :v)'), {"k": flag, "v": "true"})
+
+
+async def _migrate_plate_clear_default(conn) -> None:
+    """Write down whether queued jobs wait for a cleared plate (OPHQ).
+
+    New installs wait: without it the next job starts on top of the last
+    print. An install that already has printers and never chose keeps what it
+    did until now, which was not to wait, as its queue would stop otherwise.
+    """
+    from sqlalchemy import text
+
+    async with conn.begin_nested():
+        chosen = (await conn.execute(text("SELECT 1 FROM settings WHERE \"key\" = 'require_plate_clear'"))).first()
+        if chosen:
+            return
+        in_use = (await conn.execute(text("SELECT 1 FROM printers LIMIT 1"))).first()
+        await conn.execute(
+            text('INSERT INTO settings ("key", value) VALUES (:k, :v)'),
+            {"k": "require_plate_clear", "v": "false" if in_use else "true"},
+        )
 
 
 async def _migrate_backfill_variant_groups(conn) -> None:

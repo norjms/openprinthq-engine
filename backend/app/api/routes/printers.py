@@ -4147,10 +4147,13 @@ async def stop_print(
 
     # Sends the stop and marks the printer as stopped by the user, so the
     # resulting "failed"/"aborted" status ends the print as cancelled.
-    from backend.app.services.print_control import stop_print_by_user
+    from backend.app.services.print_control import printer_refused, stop_print_by_user, stop_was_refused
 
     if not stop_print_by_user(printer_id):
         raise HTTPException(500, "Failed to stop print")
+    if why := await printer_refused(printer_id):
+        stop_was_refused(printer_id)
+        raise HTTPException(409, f"{printer.name} did not stop the print: {why}")
 
     return {"success": True, "message": "Print stop command sent"}
 
@@ -4216,6 +4219,10 @@ async def pause_print(
     success = client.pause_print()
     if not success:
         raise HTTPException(500, "Failed to pause print")
+    from backend.app.services.print_control import printer_refused
+
+    if why := await printer_refused(printer_id):
+        raise HTTPException(409, f"{printer.name} did not pause the print: {why}")
 
     return {"success": True, "message": "Print pause command sent"}
 
@@ -4239,6 +4246,10 @@ async def resume_print(
     success = client.resume_print()
     if not success:
         raise HTTPException(500, "Failed to resume print")
+    from backend.app.services.print_control import printer_refused
+
+    if why := await printer_refused(printer_id):
+        raise HTTPException(409, f"{printer.name} did not resume the print: {why}")
 
     return {"success": True, "message": "Print resume command sent"}
 

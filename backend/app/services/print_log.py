@@ -770,3 +770,55 @@ def add_run_photo(run: PrintLogEntry | None, filename: str, *, first: bool = Fal
         return
     photos = [p for p in (run.photos or []) if p != filename]
     run.photos = [filename, *photos] if first else [*photos, filename]
+
+
+async def close_lost_runs(db: AsyncSession, idle_printers: AbstractSet[int]) -> int:
+    """End the prints whose end can't come any more (OPHQ-349), and answer how many there were.
+
+    An open run is hidden from every page until its print ends. When its
+    printer was removed under it, or its archive was deleted and the printer
+    prints nothing, no end ever reaches it. ``idle_printers`` are the ones
+    known to print nothing. When it ended is unknown: it counts as stopped,
+    with no print time. Does not commit.
+    """
+    from backend.app.models.archive import PrintArchive
+    from backend.app.models.printer import Printer
+
+    printers = set((await db.scalars(select(Printer.id))).all())
+    runs = (
+        await db.scalars(
+            select(PrintLogEntry).where(PrintLogEntry.status == RUN_OPEN).execution_options(**{INCLUDE_OPEN_RUNS: True})
+        )
+    ).all()
+    kept = set(
+        (await db.scalars(select(PrintArchive.id).where(PrintArchive.id.in_([run.archive_id for run in runs])))).all()
+    )
+    closed = 0
+    for run in runs:
+        if run.printer_id in printers and (run.archive_id in kept or run.printer_id not in idle_printers):
+            continue
+        run.status, run.completed_at = "aborted", run.started_at
+        run.duration_seconds, run.duration_unmeasured, run.failure_reason = 0, True, "noStatusUpdate"
+        closed += 1
+        await db.flush()
+        if run.archive_id in kept:
+            await mirror_latest_run(db, run.archive_id)
+    # From before runs were opened at the start: only the archive says it still prints.
+    open_archives = select(PrintLogEntry.archive_id).where(
+        PrintLogEntry.status == RUN_OPEN, PrintLogEntry.archive_id.is_not(None)
+    )
+    for archive in (
+        await db.scalars(
+            select(PrintArchive)
+            .where(
+                PrintArchive.status == "printing",
+                or_(PrintArchive.printer_id.is_(None), PrintArchive.printer_id.not_in(select(Printer.id))),
+                PrintArchive.id.not_in(open_archives),
+            )
+            .execution_options(**{INCLUDE_OPEN_RUNS: True})
+        )
+    ).all():
+        archive.status, archive.completed_at = "aborted", archive.completed_at or archive.started_at
+        archive.failure_reason = archive.failure_reason or "noStatusUpdate"
+        closed += 1
+    return closed
