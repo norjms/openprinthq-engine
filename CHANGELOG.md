@@ -4,10 +4,6 @@ All notable changes to Bambuddy will be documented in this file.
 
 ## [Unreleased] - OpenPrintHQ engine
 
-### Fixed
-- **The slot that feeds a P3C or H3C** - A spool holder, a regular AMS or an AMS-HT on one of the inputs was read as the first slot of the printer's own AMS, so runout notes and slot changes named the wrong spool. An AMS-HT in a print started on the screen was read as slot 512 and never charged.
-- **Signed file addresses are not logged** - The address of a print sent through Bambu's cloud opens the file for an hour. It is logged without its signature.
-
 ### Changed
 - **No announcements unless you ask for them** - The engine fetched a file with messages from Bambuddy's makers every six hours, and no page of the hub or the farm shows them. `announcements_enabled` is off now until somebody turns it on.
 
@@ -91,6 +87,8 @@ All notable changes to Bambuddy will be documented in this file.
 - **Browser push notifications** - A new notification provider type, `webpush`, sends events to browsers and installed web apps with no third-party account. In the provider dialog, "Subscribe this browser" asks for notification permission and registers the browser (`POST /api/v1/push/subscribe`; `DELETE` unsubscribes); every event the provider is enabled for then goes to all subscribed browsers through the browser vendors' push services. The server's VAPID key pair is made on first use and kept in settings (support bundles redact it; `GET /api/v1/push/vapid-public-key` serves the public half). Subscriptions the push service reports as gone (HTTP 404 or 410) are removed. Needs HTTPS.
 
 ### Fixed
+- **The slot that feeds a P3C or H3C** - A spool holder, a regular AMS or an AMS-HT on one of the inputs was read as the first slot of the printer's own AMS, so runout notes and slot changes named the wrong spool. An AMS-HT in a print started on the screen was read as slot 512 and never charged.
+- **Signed file addresses are not logged** - The address of a print sent through Bambu's cloud opens the file for an hour. It is logged without its signature.
 - **A spool keeps its shelf** - Assigning a spool to a slot no longer replaces its storage location with the slot's name, so it still says where the spool goes once it is out. A slot's name written there before is taken off. See `docs/nozzles-and-locations.md`.
 - **Linking a spool keeps the calibration done on the printer** - A Bambu slot that already held the same filament in the same color keeps its flow calibration (K value) when no calibration is stored for the spool. It went to the default without a word. The same when a slot is saved with the same filament and color.
 - **The H3C's and P3C's units have their names** - "AMS 3H slot 5" and "AMS-B slot 2" instead of "AMS 32 slot 5" and "AMS 33 slot 2", in `/loaded` and in the locations. Codes stay, so printed labels work.
