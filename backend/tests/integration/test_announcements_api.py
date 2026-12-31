@@ -11,10 +11,11 @@ import json
 import secrets
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 
 from backend.app.models.announcement import Announcement
-from backend.app.models.settings import Settings
+from backend.app.services import announcements as svc
 
 URL = "/api/v1/announcements"
 _FIXTURE_PW = "Aa1!" + secrets.token_urlsafe(12)  # pragma: allowlist secret
@@ -33,7 +34,7 @@ async def _seed(db, *public_ids: str, level: str = "important") -> None:
 
 
 async def _setting(db, key: str, value: str) -> None:
-    db.add(Settings(key=key, value=value))
+    await svc._set(db, key, value)
     await db.commit()
 
 
@@ -72,7 +73,14 @@ async def _user(client: AsyncClient, admin: dict, username: str) -> dict:
     return {"Authorization": f"Bearer {login.json()['access_token']}"}
 
 
+@pytest_asyncio.fixture
+async def announcements_on(db_session):
+    """OpenPrintHQ has them off until somebody turns them on."""
+    await _setting(db_session, "announcements_enabled", "true")
+
+
 @pytest.mark.integration
+@pytest.mark.usefixtures("announcements_on")
 class TestAuthOff:
     @pytest.mark.asyncio
     async def test_listed_with_every_language_and_unread(self, async_client: AsyncClient, db_session):
@@ -108,6 +116,7 @@ class TestAuthOff:
 
 
 @pytest.mark.integration
+@pytest.mark.usefixtures("announcements_on")
 class TestAuthOn:
     @pytest.mark.asyncio
     async def test_signed_out_is_401(self, async_client: AsyncClient, db_session):
@@ -151,12 +160,12 @@ class TestSettings:
     @pytest.mark.asyncio
     async def test_both_switches_round_trip(self, async_client: AsyncClient):
         defaults = (await async_client.get("/api/v1/settings/")).json()
-        assert defaults["announcements_enabled"] is True
+        assert defaults["announcements_enabled"] is False
         assert defaults["announcements_all_users"] is False
         r = await async_client.put(
-            "/api/v1/settings/", json={"announcements_enabled": False, "announcements_all_users": True}
+            "/api/v1/settings/", json={"announcements_enabled": True, "announcements_all_users": True}
         )
         assert r.status_code == 200, r.text
         after = (await async_client.get("/api/v1/settings/")).json()
-        assert after["announcements_enabled"] is False
+        assert after["announcements_enabled"] is True
         assert after["announcements_all_users"] is True
