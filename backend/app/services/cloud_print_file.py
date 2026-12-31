@@ -21,6 +21,7 @@ import logging
 import re
 import zipfile
 from pathlib import Path
+from typing import TypeGuard
 from urllib.parse import urlsplit
 
 import httpx
@@ -39,7 +40,7 @@ _HOSTS = re.compile(
 )
 
 
-def is_cloud_print_url(url: object) -> bool:
+def is_cloud_print_url(url: object) -> TypeGuard[str]:
     """Whether ``url`` is a file in Bambu's own cloud storage."""
     if not isinstance(url, str):
         return False

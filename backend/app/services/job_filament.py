@@ -284,9 +284,9 @@ async def outside_job_lengths(printer, data: dict) -> dict[int, float] | None:
         if not shares and not measured and data.get("printer_file"):
             from backend.app.services.printer_manager import printer_manager
 
-            client = printer_manager.get_client(printer.id)
-            if hasattr(client, "planned_lengths_of"):
-                shares = await client.planned_lengths_of(str(data["printer_file"]))
+            read = getattr(printer_manager.get_client(printer.id), "planned_lengths_of", None)
+            if read is not None:
+                shares = await read(str(data["printer_file"]))
         if not shares:
             return None
         if measured:
