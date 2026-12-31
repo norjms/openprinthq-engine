@@ -313,12 +313,10 @@ class TestPlateGateDefaultsOffWhenUnset:
 
     @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
-    async def test_check_queue_reads_plate_clear_setting_with_default_false(self, mock_pm, scheduler):
-        """The per-check read of require_plate_clear must pass default=False (#1865).
+    async def test_check_queue_reads_plate_clear_setting_as_the_schema_has_it(self, mock_pm, scheduler):
+        """The per-check read of require_plate_clear has the default the settings page shows (#1865), which is on (OPHQ-348)."""
+        from backend.app.schemas.settings import AppSettings
 
-        Guards the exact regression: a True default here re-enabled the gate the
-        schema/UI treat as off when no settings row exists.
-        """
         scheduler._get_bool_setting = AsyncMock(return_value=False)
         scheduler._check_auto_drying = AsyncMock()
 
@@ -338,9 +336,7 @@ class TestPlateGateDefaultsOffWhenUnset:
             if len(c.args) >= 2 and c.args[1] == "require_plate_clear"
         ]
         assert plate_calls, "check_queue did not read the require_plate_clear setting"
-        assert plate_calls[0].kwargs.get("default") is False, (
-            "require_plate_clear must be read with default=False to match the schema/UI (#1865)"
-        )
+        assert plate_calls[0].kwargs.get("default") is AppSettings.model_fields["require_plate_clear"].default is True
 
 
 class TestPlateGateEndToEnd:

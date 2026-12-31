@@ -451,9 +451,12 @@ class TestWhatMustNotChange:
 
     @pytest.mark.asyncio
     async def test_the_plate_gate_is_not_consulted_when_it_is_switched_off(self, ctx):
-        """`require_plate_clear` defaults to off. With the gate off, an
+        """With the gate off, an
         unconfirmed plate is not what is holding the queue, and saying so would
         send the user to a prompt that is not there."""
+        async with ctx.session_maker() as db:
+            db.add(Settings(key="require_plate_clear", value="false"))
+            await db.commit()
         item_id = await _add_item(ctx)
 
         await _run(ctx, PrintScheduler(), idle=False, awaiting_plate_clear=True)

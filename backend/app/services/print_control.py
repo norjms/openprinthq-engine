@@ -11,6 +11,7 @@ cancel sequence's own error is reported as a fault such as a layer shift.
 
 import logging
 
+from backend.app.services.client_answers import Answers
 from backend.app.services.printer_manager import printer_manager
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,23 @@ def stop_print_by_user(printer_id: int, *, mark_when_unsent: bool = False) -> bo
     if mark_when_unsent or (sent and not _known_idle(printer_id)):
         mark_stopped_by_user(printer_id)
     return sent
+
+
+async def printer_refused(printer_id: int) -> str | None:
+    """Why the printer did not do the pause, resume or stop it was just sent, or None.
+
+    None also when it doesn't say: a Bambu shows it in its status, and the
+    simple protocols answer nothing.
+    """
+    client = printer_manager.get_client(printer_id)
+    return await client.control_refused() if isinstance(client, Answers) else None
+
+
+def stop_was_refused(printer_id: int) -> None:
+    """The print goes on: its end is its own, not the user's stop."""
+    from backend.app.main import _user_stopped_printers
+
+    _user_stopped_printers.discard(printer_id)
 
 
 def _known_idle(printer_id: int) -> bool:

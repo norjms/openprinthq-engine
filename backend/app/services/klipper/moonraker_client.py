@@ -16,15 +16,18 @@ Design notes:
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
 from collections.abc import Callable
+from concurrent.futures import Future
 from typing import Any
 
 import httpx
 
 from backend.app.services.bambu_mqtt import PrinterState
+from backend.app.services.client_answers import Answers, heard, settle
 from backend.app.services.klipper.controls import KlipperControls, discover, light_is_on
 from backend.app.services.klipper.material_units import UNIT_QIDI_BOX, MaterialObjectTracker
 from backend.app.services.klipper.profiles import KlipperProfile, get_profile
@@ -86,7 +89,24 @@ _RECONNECT_BACKOFF_SECONDS = (1, 2, 5, 10, 15, 30, 60, 120, 300)
 _LOUD_RECONNECT_FAILURES = 4
 
 
-class MoonrakerClient:
+def _refusal(error) -> str | None:
+    """What an answer that says no gives as its reason; None for a yes.
+
+    Moonraker passes Klipper's own error on as the text of a dictionary.
+    """
+    if not error:
+        return None
+    said = str(error.get("message") if isinstance(error, dict) else error).strip()
+    if said.startswith("{"):
+        try:
+            inner = ast.literal_eval(said)
+            said = str(inner.get("message") or said) if isinstance(inner, dict) else said
+        except (ValueError, SyntaxError):
+            pass
+    return " ".join(said.split())[:500] or "it gave no reason"
+
+
+class MoonrakerClient(Answers):
     def __init__(
         self,
         ip_address: str,
@@ -148,6 +168,9 @@ class MoonrakerClient:
         self._has_exceptions = False  # a Snapmaker U1's exception_manager
         self._stop = False
         self._rpc_id = 0
+        # Calls whose answer somebody waits for, by id, and the last start's.
+        self._answers: dict[int, Future] = {}
+        self._start_answer: Future | None = None
 
         # Moonraker object name for the chamber temperature. The profile gives a
         # default, but the real name varies by Klipper config (temperature_sensor
@@ -162,6 +185,7 @@ class MoonrakerClient:
 
         # transition / change tracking
         self._prev_raw_state: str | None = None
+        self._klippy_went_down = False  # Klipper stopped since the print began
         self._prev_layer: int = 0
         self._prev_bed_temp: float | None = None
 
@@ -258,6 +282,9 @@ class MoonrakerClient:
                     logger.debug("[%s] Moonraker connection error: %s", self.serial_number, exc)
             finally:
                 self._ws = None
+                for answer in self._answers.values():
+                    settle(answer, None)  # gone with the connection: nobody knows
+                self._answers.clear()
                 if self.state.connected:
                     # Hysteresis for routed printers: keep 'connected' true through a
                     # short grace window so a quick relay reconnect doesn't flip the
@@ -433,6 +460,10 @@ class MoonrakerClient:
         except (ValueError, TypeError):
             return
 
+        answer = self._answers.pop(msg.get("id"), None) if "id" in msg else None
+        if answer is not None:
+            settle(answer, _refusal(msg.get("error")))
+
         method = msg.get("method")
         if method == "notify_status_update":
             params = msg.get("params") or []
@@ -440,6 +471,7 @@ class MoonrakerClient:
                 self._apply_and_signal(params[0])
         elif method in ("notify_klippy_disconnected", "notify_klippy_shutdown"):
             self.state.state = "unknown"
+            self._klippy_went_down = True
             # The alarm feed reports it until Klipper sends status again; the reason follows in "webhooks".
             self._klippy = {}
             self.state.raw_data["klippy_alarm"] = "shutdown" if method.endswith("shutdown") else "disconnected"
@@ -466,6 +498,7 @@ class MoonrakerClient:
             self._klippy.update({k: hooks[k] for k in ("state", "state_message") if k in hooks})
         state = str(self._klippy.get("state") or "")
         if state in ("shutdown", "error"):
+            self._klippy_went_down = True
             self.state.raw_data["klippy_alarm"] = state
             self.state.raw_data["klippy_reason"] = str(self._klippy.get("state_message") or "")[:2000]
         else:
@@ -512,6 +545,7 @@ class MoonrakerClient:
         self._prev_raw_state = raw_state
         if raw_state == "printing":
             self.state.raw_data.pop("klipper_last_error", None)  # from before this print, or before it resumed
+            self._klippy_went_down = False
 
         data = {
             "filename": self.state.gcode_file,
@@ -525,9 +559,13 @@ class MoonrakerClient:
                 self._on_print_start(dict(data))
             if self._on_print_running_observed:
                 self._on_print_running_observed(dict(data))
-        elif raw_state in KLIPPER_COMPLETION_STATUS and prev in ACTIVE_KLIPPER_STATES:
+        elif (raw_state in KLIPPER_COMPLETION_STATUS or raw_state == "standby") and prev in ACTIVE_KLIPPER_STATES:
             done: dict[str, Any] = dict(data)
-            done["status"] = KLIPPER_COMPLETION_STATUS[raw_state]
+            # Standby straight after printing: Klipper was restarted under the print (an emergency stop, a shutdown,
+            # a power cut), or a macro cleared a cancelled one before its state was sent. The part is on the plate.
+            done["status"] = KLIPPER_COMPLETION_STATUS.get(raw_state) or (
+                "failed" if self._klippy_went_down else "cancelled"
+            )
             done["last_layer_num"] = self.state.layer_num
             done["last_progress"] = self.state.progress
             done["print_duration"] = self.state.raw_data.get("print_duration")
@@ -560,7 +598,7 @@ class MoonrakerClient:
         self._rpc_id += 1
         return self._rpc_id
 
-    def _send_rpc(self, method: str, params: dict | None = None) -> bool:
+    def _send_rpc(self, method: str, params: dict | None = None, answer: Future | None = None) -> bool:
         """Schedule a fire-and-forget JSON-RPC on the connection loop.
 
         Returns True if it was scheduled (not whether the printer accepted it),
@@ -574,14 +612,19 @@ class MoonrakerClient:
             ws = self._ws
             if ws is None:
                 logger.warning("[%s] Moonraker RPC %s dropped: not connected", self.serial_number, method)
+                settle(answer, "the printer is not connected")
                 return
             payload = {"jsonrpc": "2.0", "method": method, "id": self._next_id()}
+            if answer is not None:
+                self._answers[payload["id"]] = answer
             if params:
                 payload["params"] = params
             try:
                 await ws.send(json.dumps(payload))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] Moonraker RPC %s failed: %s", self.serial_number, method, exc)
+                self._answers.pop(payload["id"], None)
+                settle(answer, "the connection to the printer broke")
 
         try:
             asyncio.run_coroutine_threadsafe(_do(), self._loop)
@@ -612,6 +655,7 @@ class MoonrakerClient:
         # go in ONE gcode script so the table is written before the file runs.
         # The same goes for toolheads that take a map, and for the settings the
         # firmware knows; "auto" is not one of its choices and leaves its own.
+        self._start_answer = answer = Future()
         remap: str | None = self._materials.remap_gcode(ams_mapping) if ams_mapping else ""
         if not remap:
             given = {"bed_levelling": bed_levelling, "flow_cali": flow_cali, "timelapse": timelapse}
@@ -623,8 +667,13 @@ class MoonrakerClient:
         if remap:
             self.state.ams_mapping = list(ams_mapping or [])
             safe_name = filename.replace('"', "")
-            return self.send_gcode(f'{remap}\nSDCARD_PRINT_FILE FILENAME="{safe_name}"')
-        return self._send_rpc("printer.print.start", {"filename": filename})
+            script = f'{remap}\nSDCARD_PRINT_FILE FILENAME="{safe_name}"'
+            return self._send_rpc("printer.gcode.script", {"script": script}, answer)
+        return self._send_rpc("printer.print.start", {"filename": filename}, answer)
+
+    async def start_refused(self, timeout: float = 30.0) -> str | None:
+        """Why the printer turned the last start down, in its own words. None when it took it, or hasn't said."""
+        return await heard(self._start_answer, timeout)
 
     @property
     def material_unit_kind(self) -> str | None:
@@ -639,13 +688,13 @@ class MoonrakerClient:
         return self.send_gcode(gcode) if gcode else False
 
     def stop_print(self) -> bool:
-        return self._send_rpc("printer.print.cancel")
+        return self._send_rpc("printer.print.cancel", answer=self._asked())
 
     def pause_print(self) -> bool:
-        return self._send_rpc("printer.print.pause")
+        return self._send_rpc("printer.print.pause", answer=self._asked())
 
     def resume_print(self) -> bool:
-        return self._send_rpc("printer.print.resume")
+        return self._send_rpc("printer.print.resume", answer=self._asked())
 
     def send_gcode(self, gcode: str) -> bool:
         return self._send_rpc("printer.gcode.script", {"script": gcode})
