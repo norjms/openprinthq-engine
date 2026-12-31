@@ -2307,6 +2307,7 @@ async def assign_spoolman_slot(
                 setting_id=effective_setting_id,
             )
 
+            kept_cali_idx = -1
             if matching_kp and matching_kp.cali_idx is not None:
                 # Use printer-reported filament_id when available, otherwise
                 # fall back to the realigned tray_info_idx so both commands

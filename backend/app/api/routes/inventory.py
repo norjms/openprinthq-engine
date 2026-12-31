@@ -370,6 +370,7 @@ async def apply_spool_to_slot_via_mqtt(
         setting_id=effective_setting_id,
     )
 
+    kept_cali_idx = -1
     if matching_kp and matching_kp.cali_idx is not None:
         # filament_id for cali_sel must match the preset under which the kp
         # was registered. Priority: live printer kp > stored kp.setting_id >

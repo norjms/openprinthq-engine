@@ -302,8 +302,11 @@ def slot_calibration(tray: dict | None, tray_info_idx: str | None, tray_color: s
         return -1
     if (tray.get("tray_color") or "")[:6].upper() != (tray_color or "").lstrip("#")[:6].upper():
         return -1
+    chosen = tray.get("cali_idx")
+    if chosen is None:
+        return -1
     try:
-        return max(-1, int(tray.get("cali_idx")))
+        return max(-1, int(chosen))
     except (TypeError, ValueError):
         return -1
 
