@@ -77,11 +77,10 @@ class TestFindingTheEarlierRun:
             filename=CARD_FILE,
             file_path=_stored_3mf(base_dir, folder),
             file_size=10,
-            print_name=f"{TITLE} - Plate 3",
             status="completed",
             created_at=datetime.now(timezone.utc) - timedelta(minutes=age_min),
             extra_data={"_print_data": {"filename": gcode, "subtask_name": subtask}},
-            **fields,
+            **{"print_name": f"{TITLE} - Plate 3", **fields},
         )
         db.add(archive)
         await db.commit()

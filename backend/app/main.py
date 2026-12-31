@@ -4667,9 +4667,7 @@ async def _archived_3mf_for_repeat(
         extra = archive.extra_data if isinstance(archive.extra_data, dict) else {}
         run = extra.get("_print_data")
         run = run if isinstance(run, dict) else {}
-        recorded = (
-            bool(subtask_name) and run.get("subtask_name") == subtask_name and run.get("filename") == gcode_file
-        )
+        recorded = bool(subtask_name) and run.get("subtask_name") == subtask_name and run.get("filename") == gcode_file
         same_plate = not (plate and archive.plate_id and archive.plate_id != plate)
         named = _printed_file_key(archive.filename)
         history = bool(history_key) and same_plate and named == history_key
@@ -8446,8 +8444,8 @@ async def _archive_start_seen_late(printer_id: int, data: dict) -> bool:
 
     from backend.app.api.routes.settings import get_setting
     from backend.app.models.archive import PrintArchive
-    from backend.app.models.printer import Printer
     from backend.app.models.print_log import INCLUDE_OPEN_RUNS
+    from backend.app.models.printer import Printer
     from backend.app.services.print_log import open_run_on_printer
 
     async with async_session() as db:

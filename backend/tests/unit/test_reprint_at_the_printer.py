@@ -103,9 +103,7 @@ class TestAStartTheEngineMissed:
 
     async def test_not_a_job_already_in_the_history(self, farm, db_session):
         db_session.add(
-            PrintArchive(
-                printer_id=1, filename="a", file_path="", file_size=0, status="completed", subtask_id="77"
-            )
+            PrintArchive(printer_id=1, filename="a", file_path="", file_size=0, status="completed", subtask_id="77")
         )
         await db_session.commit()
         (await self._look(farm, subtask_id="77")).assert_not_awaited()

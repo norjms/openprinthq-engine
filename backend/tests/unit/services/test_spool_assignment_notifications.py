@@ -157,7 +157,9 @@ async def test_spoolman_partial_coverage_flags_only_uncovered_tray():
         await notify_missing_spool_assignments_on_print_start(1, data, logger)
 
     mock_ws.assert_awaited_once()
-    assert mock_ws.await_args.kwargs["missing_slots"] == [{"slot": "A2", "profile": "Unknown", "color": "Unknown", "key": "0:1"}]
+    assert mock_ws.await_args.kwargs["missing_slots"] == [
+        {"slot": "A2", "profile": "Unknown", "color": "Unknown", "key": "0:1"}
+    ]
     mock_notify.assert_awaited_once()
 
 
@@ -186,7 +188,9 @@ async def test_a_row_in_the_inactive_modes_table_does_not_vouch_for_a_tray():
         await notify_missing_spool_assignments_on_print_start(1, data, logger)
 
     mock_ws.assert_awaited_once()
-    assert mock_ws.await_args.kwargs["missing_slots"] == [{"slot": "A1", "profile": "Unknown", "color": "Unknown", "key": "0:0"}]
+    assert mock_ws.await_args.kwargs["missing_slots"] == [
+        {"slot": "A1", "profile": "Unknown", "color": "Unknown", "key": "0:0"}
+    ]
     mock_notify.assert_awaited_once()
 
 
