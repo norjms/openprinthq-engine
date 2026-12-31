@@ -22,7 +22,7 @@ async def test_the_name_of_each_print_is_asked_once():
             )
         return httpx.Response(200, json={"firmware": "6.4.0"})
 
-    printer = PrusaLinkClient("192.0.2.9", "prusalink:1", port=80, api_key="k")
+    printer = PrusaLinkClient("192.0.2.9", serial_number="prusalink:1", api_key="k")
     printer._on_print_start = lambda d: started.append(d["filename"])
     printer._on_print_complete = lambda d: ended.append((d["filename"], d["status"]))
     async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
