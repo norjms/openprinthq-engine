@@ -1788,7 +1788,7 @@ class PrintScheduler:
                 for item in items:
                     printer_id = item.printer_id
                     seen_printers.add(printer_id)
-                    if item.id in self._inflight:
+                    if printer_id is not None and item.id in self._inflight:
                         # Its file is still being sent: the printer has every reason to stand still (OPHQ).
                         self._terminal_since.pop(printer_id, None)
                         continue
@@ -1846,7 +1846,7 @@ class PrintScheduler:
         own. False whenever it can't be told: the row is older than this
         process, or the printer opened a print of its own since.
         """
-        if item.id in self._seen_at_work or item.started_at is None:
+        if item.id in self._seen_at_work or item.started_at is None or item.printer_id is None:
             return False
         started = item.started_at if item.started_at.tzinfo else item.started_at.replace(tzinfo=timezone.utc)
         if started < self._watching_since:
@@ -2161,7 +2161,7 @@ class PrintScheduler:
 
             async def why_not_this_printer(item: PrintQueueItem) -> str | None:
                 """Why the file of a job for one printer is another machine's (OPHQ), or None."""
-                printer = await self._get_printer(db, item.printer_id)
+                printer = await self._get_printer(db, item.printer_id) if item.printer_id else None
                 if printer is None:
                     return None
                 made_for = await asyncio.to_thread(file_fits.sliced_for, item.archive, item.library_file)

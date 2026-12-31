@@ -134,7 +134,7 @@ def why_file_does_not_fit(sliced_for: str | None, printer) -> str | None:
         return None
     if not model:
         return f"The file was sliced for {sliced_for}, which {name} is not"
-    shown = PRINTER_MODEL_ID_MAP.get(model, model)
+    shown = PRINTER_MODEL_ID_MAP.get(model) or model
     return f"The file was sliced for {sliced_for}, and {name} is {_a(shown)} {shown}"
 
 

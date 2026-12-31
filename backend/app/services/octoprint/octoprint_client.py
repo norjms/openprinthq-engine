@@ -298,6 +298,9 @@ class PrusaLinkClient(OctoPrintClient):
     #: The printer's own state text from the last poll (IDLE, PRINTING, FINISHED, ...).
     _link_state: str | None = None
 
+    #: The print the printer is on: its id and the file's name. The status says only the id, so the name is asked once.
+    _job_named: tuple[int, str] | None = None
+
     def _unsupported(self, what: str) -> bool:
         logger.warning("[%s] PrusaLink cannot %s over the network", self.serial_number, what)
         return False
@@ -391,6 +394,27 @@ class PrusaLinkClient(OctoPrintClient):
     def resume_print(self) -> bool:
         return self._job_action("resume")
 
+    async def _job_name(self, client: httpx.AsyncClient, job: dict) -> str | None:
+        """The file the printer prints. None between prints, "" for a print whose name it doesn't tell: the name of the
+        print before would be a wrong one."""
+        told = job.get("file") or {}
+        job_id = job.get("id")
+        if told or job_id is None:
+            return told.get("display_name") or told.get("name")
+        if self._job_named and self._job_named[0] == job_id:
+            return self._job_named[1]
+        try:
+            answer = await client.get(f"{self.base_url}/api/v1/job")
+            now_on = (answer.json() if answer.status_code == 200 else None) or {}
+        except (httpx.HTTPError, ValueError):
+            return ""  # asked again with the next look
+        file = now_on.get("file") or {}
+        name = str(file.get("display_name") or file.get("name") or "")
+        if now_on.get("id") == job_id and name:
+            self._job_named = (job_id, name)
+            return name
+        return ""
+
     async def _fetch_status(self, client: httpx.AsyncClient) -> tuple[dict, dict]:
         # Translate PrusaLink /api/v1/status into the OctoPrint shape our mapper
         # expects, so the same status_map applies.
@@ -430,9 +454,7 @@ class PrusaLinkClient(OctoPrintClient):
             },
         }
         job_json = {
-            "job": {
-                "file": {"name": (job.get("file") or {}).get("display_name") or (job.get("file") or {}).get("name")}
-            },
+            "job": {"file": {"name": await self._job_name(client, job)}},
             "progress": {
                 "completion": job.get("progress"),
                 "printTimeLeft": job.get("time_remaining"),
