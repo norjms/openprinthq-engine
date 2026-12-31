@@ -28337,6 +28337,18 @@
    },
    "PrinterProbeRequest": {
     "properties": {
+     "api_key": {
+      "anyOf": [
+       {
+        "maxLength": 255,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Api Key"
+     },
      "connection_type": {
       "maxLength": 20,
       "minLength": 1,
@@ -29455,6 +29467,7 @@
      "access_code": {
       "anyOf": [
        {
+        "maxLength": 20,
         "type": "string"
        },
        {
@@ -29704,6 +29717,7 @@
      "model": {
       "anyOf": [
        {
+        "maxLength": 50,
         "type": "string"
        },
        {
@@ -29715,6 +29729,7 @@
      "moonraker_api_key": {
       "anyOf": [
        {
+        "maxLength": 255,
         "type": "string"
        },
        {
@@ -29739,6 +29754,8 @@
      "name": {
       "anyOf": [
        {
+        "maxLength": 100,
+        "minLength": 1,
         "type": "string"
        },
        {
@@ -71571,7 +71588,7 @@
   },
   "/api/v1/printers/probe": {
    "post": {
-    "description": "Check that a non-Bambu printer answers on the transport Add printer chose.\n\nSaves nothing. When the chosen transport doesn't answer, ``suggestions``\nlists the transports that do (OpenPrintHQ, 2026-11-30: a Snapmaker U1 was\nsaved as a Snapmaker 2.0 on a closed port and never connected).",
+    "description": "Check that a non-Bambu printer answers on the transport Add printer chose.\n\nSaves nothing. When the chosen transport doesn't answer, ``suggestions``\nlists the transports that do (OpenPrintHQ, 2026-11-30: a Snapmaker U1 was\nsaved as a Snapmaker 2.0 on a closed port and never connected).\n``key_ok`` says whether the printer takes the key or password given: False\nalso when it asks for one and none was given, None where it can't be tried.",
     "operationId": "printers_probe_printer_connection",
     "requestBody": {
      "content": {

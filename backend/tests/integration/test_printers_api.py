@@ -201,6 +201,64 @@ class TestPrintersAPI:
         result = await db_session.execute(select(Printer).where(Printer.serial_number == "00M09A999999999"))
         assert result.scalar_one_or_none() is None, "Failed-probe printer must not be persisted"
 
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_a_wrong_serial_number_is_said_and_can_be_added_anyway(self, async_client: AsyncClient):
+        """OPHQ-339: such a printer stood there as connected, with nothing known about it, for good."""
+        data = {"name": "P", "serial_number": "00M09A777777777", "ip_address": "192.0.2.7", "access_code": "12345678"}
+        with patch(
+            "backend.app.services.printer_manager.printer_manager.test_connection",
+            new=AsyncMock(return_value={"success": True, "heard": False, "state": None, "model": None}),
+        ):
+            refused = await async_client.post("/api/v1/printers/", json=data)
+            assert refused.status_code == 400 and refused.json()["detail"]["code"] == "printer_says_nothing"
+            anyway = await async_client.post("/api/v1/printers/", json={**data, "defer_connection_test": True})
+            assert anyway.status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_the_model_is_kept_short_and_found_when_nobody_says_it(self, async_client: AsyncClient):
+        """OPHQ-339: "Bambu Lab X1 Carbon" had none of an X1C's controls, and an empty model none at all."""
+        base = {"name": "P", "ip_address": "192.0.2.7", "access_code": "12345678"}
+
+        async def add(serial, ssdp=(None, None, None), **more):
+            with patch(
+                "backend.app.services.discovery.subnet_scanner._get_printer_info_ssdp",
+                new=AsyncMock(return_value=ssdp),
+            ):
+                r = await async_client.post("/api/v1/printers/", json={**base, "serial_number": serial, **more})
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        first = await add("00M09A000000071", model="Bambu Lab X1 Carbon")
+        assert first["model"] == "X1C"
+        assert (await add("01P00A000000072"))["model"] == "P1S"
+        assert (await add("09400A000000073", ssdp=("09400A000000073", "x", "O1S")))["model"] == "O1S"
+        # Another printer answers at that address: its model is not this one's.
+        assert (await add("09400A000000074", ssdp=("OTHER", "x", "O1S")))["model"] is None
+
+        r = await async_client.patch(f"/api/v1/printers/{first['id']}", json={"model": "Bambu Lab A1 mini"})
+        assert r.json()["model"] == "A1 Mini"
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_a_new_key_or_model_is_used_at_once(self, async_client: AsyncClient, printer_factory):
+        """OPHQ-339: a corrected API key was saved, and the old one used until the next restart."""
+        printer = await printer_factory(connection_type="octoprint", serial_number="octoprint:1", access_code="")
+        for change, again in (({"moonraker_api_key": "k"}, 1), ({"model": "mk4s"}, 1), ({"notes": "hello"}, 0)):
+            with patch("backend.app.api.routes.printers.printer_manager") as pm:
+                pm.connect_printer = AsyncMock()
+                r = await async_client.patch(f"/api/v1/printers/{printer.id}", json=change)
+            assert r.status_code == 200, r.text
+            assert pm.connect_printer.await_count == again, change
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_a_printer_keeps_a_name(self, async_client: AsyncClient, printer_factory):
+        printer = await printer_factory(name="Mine")
+        r = await async_client.patch(f"/api/v1/printers/{printer.id}", json={"name": ""})
+        assert r.status_code == 422
+
     # ========================================================================
     # Get single endpoint
     # ========================================================================

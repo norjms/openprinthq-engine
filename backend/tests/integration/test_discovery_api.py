@@ -134,11 +134,19 @@ class TestDiscoveryAPI:
     @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_subnet_scan_invalid_subnet(self, async_client: AsyncClient):
-        """Verify invalid subnet format is rejected."""
-        response = await async_client.post("/api/v1/discovery/scan", json={"subnet": "invalid-subnet", "timeout": 1.0})
-
-        # Should return 422 validation error or 200 with empty results
-        assert response.status_code in [200, 422]
+        """OPHQ-339: every scan says what is wrong with a network, instead of ending at once with nothing found."""
+        for scan in ("scan", "klipper/scan", "others/scan"):
+            for typed, code in (
+                ("invalid-subnet", "not_a_network"),
+                ("192.168.1", "not_a_network"),
+                ("192.168.1.0/33", "not_a_network"),
+                ("10.0.0.0/8", "network_too_large"),
+                ("fd00::/64", "network_too_large"),
+            ):
+                response = await async_client.post(f"/api/v1/discovery/{scan}", json={"subnet": typed})
+                assert response.status_code == 400, (scan, typed)
+                detail = response.json()["detail"]
+                assert detail["code"] == code and "192.168.1.0/24" in detail["message"]
 
 
 class TestDiscoveryService:

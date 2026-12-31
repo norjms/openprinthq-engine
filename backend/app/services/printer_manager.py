@@ -1399,6 +1399,8 @@ class PrinterManager:
     # headroom they need instead of getting falsely rejected.
     PROBE_TIMEOUT_SECONDS = 8.0
     PROBE_POLL_INTERVAL_SECONDS = 0.2
+    # How long the printer gets, once it let us in, to say anything about itself.
+    PROBE_REPORT_SECONDS = 8.0
 
     async def test_connection(
         self,
@@ -1428,8 +1430,19 @@ class PrinterManager:
             while not client.state.connected and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(self.PROBE_POLL_INTERVAL_SECONDS)
 
+            # The printer lets anybody in who has its access code, whatever serial number they ask about. With a
+            # wrong one it never says a word, and the printer stood there as connected with nothing known (OPHQ-339).
+            deadline = asyncio.get_running_loop().time() + self.PROBE_REPORT_SECONDS
+            while (
+                client.state.connected
+                and not client.report_messages_since_connect
+                and asyncio.get_running_loop().time() < deadline
+            ):
+                await asyncio.sleep(self.PROBE_POLL_INTERVAL_SECONDS)
+
             result = {
                 "success": client.state.connected,
+                "heard": bool(client.report_messages_since_connect),
                 "state": client.state.state if client.state.connected else None,
                 "model": client.state.raw_data.get("device_model"),
                 # Why the probe failed, when the printer told us: one of the
