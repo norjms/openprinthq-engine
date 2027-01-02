@@ -8,6 +8,7 @@ filament was linked to the slot in its place.
 
 import logging
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -208,3 +209,26 @@ async def test_an_unknown_tag_still_becomes_a_spool(test_engine, db_session, pri
         await _report(printer_id, _tray(True))
 
     assert await _slot(db_session) == 100
+
+
+@pytest.mark.parametrize("path", ["/api/v1/spoolman/sync/{}", "/api/v1/spoolman/sync-all"])
+@pytest.mark.parametrize("held", [True, False])
+async def test_the_sync_buttons_say_why(async_client, test_engine, db_session, printer_id, path, held):
+    """An archived roll's slot, and a slot with an unknown tag while adding spools is off."""
+    db_session.add(Settings(key="auto_add_unknown_rfid", value="false"))
+    await db_session.commit()
+    fake = FakeSpoolman()
+    if held:
+        fake.add_spool(42, extra_tag=UUID, archived=True)
+    state = SimpleNamespace(state="IDLE", raw_data={"ams": [{"id": 0, "tray": [_tray(True)]}]})
+    with (
+        _farm(test_engine, fake),
+        patch("backend.app.api.routes.spoolman.get_spoolman_client", AsyncMock(return_value=client_for(fake))),
+        patch("backend.app.api.routes.spoolman.printer_manager") as pm,
+    ):
+        pm.get_status.return_value = state
+        answer = (await async_client.post(path.format(printer_id))).json()
+
+    assert answer["errors"] == []
+    why = "Spool 42 is in this slot and is archived" if held else "Auto-add disabled; add to inventory manually"
+    assert [s["reason"] for s in answer["skipped"]] == [why]

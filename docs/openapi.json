@@ -32697,7 +32697,6 @@
       "type": "string"
      },
      "reason": {
-      "const": "No RFID tag and no slot assignment",
       "title": "Reason",
       "type": "string"
      }

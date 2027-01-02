@@ -64,6 +64,12 @@ ROLLS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _nothing_archived(monkeypatch):
+    """No archived spool holds the tag: asked before a spool is added from it (OpenPrintHQ)."""
+    monkeypatch.setattr(SpoolmanClient, "find_archived_spool_by_tag", AsyncMock(return_value=None))
+
+
 async def _seed_the_shipped_catalogue(db) -> None:
     for manufacturer, color_name, hex_color, material in DEFAULT_COLOR_CATALOG:
         db.add(

@@ -14,6 +14,12 @@ from backend.app.services.color_catalog_lookup import CatalogColor
 from backend.app.services.spoolman import AMSTray, SpoolmanClient, init_spoolman_client
 
 
+@pytest.fixture(autouse=True)
+def _nothing_archived(monkeypatch):
+    """No archived spool holds the tag: asked before a spool is added from it (OpenPrintHQ)."""
+    monkeypatch.setattr(SpoolmanClient, "find_archived_spool_by_tag", AsyncMock(return_value=None))
+
+
 class _NoCatalog:
     """A DB session whose colour catalogue has no row for anything.
 

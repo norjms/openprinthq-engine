@@ -2,7 +2,6 @@
 
 import json
 import logging
-from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, model_validator
@@ -70,7 +69,7 @@ class SkippedSpool(BaseModel):
     """Information about a skipped spool during sync."""
 
     location: str
-    reason: Literal["No RFID tag and no slot assignment"]
+    reason: str
     filament_type: str | None = None
     color: str | None = None
 
