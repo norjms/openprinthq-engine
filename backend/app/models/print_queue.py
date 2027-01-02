@@ -171,6 +171,10 @@ class PrintQueueItem(Base):
     # Someone mapped this item's filaments to a printer's loaded slots: the
     # scheduler prints it with that mapping and doesn't check colours again.
     filament_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # Spools somebody picked although the printer calls them another material than the file asks for: JSON
+    # [{"slot_id", "tray", "wants", "has"}] (filament_match.accepted_picks). The file's settings print whatever is
+    # there, so these don't hold the job. One counts only while its tray still holds what was picked.
+    filament_accepted: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Why the next job can't start on its printer(s) because of filament: JSON
     # {"since", "level", "printers": [{printer_id, name, slots: [...]}]}; NULL = matched.
     filament_unmatched: Mapped[str | None] = mapped_column(Text, nullable=True)

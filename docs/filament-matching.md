@@ -11,7 +11,7 @@ Each colour slot of the file is matched to one loaded tray (AMS slot or external
 on the slot's own nozzle (any nozzle when a filament track switch is installed).
 
 - **Material:** the tray's material group must be the slot's. Groups: `PLA`, `PLA Basic`, `PLA+`, `PLA Pro`,
-  `PLA HF` are PLA; `PETG`, `PETG HF`, `PETG Basic` are PETG; `PA-CF`, `PA12-CF`, `PAHT-CF` are PA-CF; and so
+  `PLA HF` are PLA; `PETG`, `PETG HF`, `PETG Basic` are PETG; `PA-CF`, `PA6-CF`, `PA11-CF`, `PA12-CF`, `PAHT-CF` are PA-CF; and so
   on (`DEFAULT_GROUPS`). A CF or GF fill is part of the group (`PLA-CF` is not `PLA`). A finish (Matte, Silk,
   Galaxy, ...) must agree only when both sides name one. More names: the `filament_material_groups` setting.
 - **Colour, at the job's level:**
@@ -27,6 +27,8 @@ Delta E is CIEDE2000. A colour that can't be read on either side never blocks.
 
 - **Saved mappings** (`filament_aliases`): a requested filament and a loaded one someone accepted with
   "remember". They count as an exact match on every printer.
+- **A spool picked by hand** counts whatever its material, or when the printer has no name for it: the file's own
+  settings print it, and every temperature stays as sliced. Nothing is held or changed for it. See below.
 
 ## When it applies
 
@@ -47,6 +49,24 @@ and a waiting reason such as `Filament doesn't match: H2D: filament 2 PETG #FFFF
 The engine's "job waiting" notification goes out once. Changing a job's printer or file clears both the
 unmatched record and a confirmed mapping.
 
+## Spools picked by hand
+
+An `ams_mapping` given when queueing or patched later, and the mapping route, confirm the mapping. Where the printer
+calls a picked spool something else than the file does, the job also keeps what was picked in `filament_accepted`:
+`[{"slot_id": 1, "tray": 0, "wants": "PA11-CF", "has": "PLA"}]`. With it:
+
+- the check right before the start (`_stored_mapping_conflict`) passes the spool instead of looking for a better one;
+- the preflight doesn't list the material as missing;
+- the chamber preheat follows the sliced material, not the loaded one's name;
+- it stays with the job through a hold, a release, a retry and a batch.
+
+It holds only while the same spool is there. When the tray reports another material than it did at the pick, the
+mapping is dropped and the job is matched like any other, so a swapped spool is still noticed. Moving the job to
+another printer clears it.
+
+To print a job again with its picks, give `ams_mapping`, `filament_accepted` and `filament_confirmed: false`: the job
+is matched again, and a picked spool that is still there keeps its slot.
+
 ## API
 
 | Method | Path | What |
@@ -60,4 +80,5 @@ unmatched record and a confirmed mapping.
 | DELETE | `/api/v1/filament-matching/aliases/{id}` | Forget one |
 
 Queue items also take and return `match_level` (`exact`, `close`, `family`, `any`, or null for the farm
-default), and return `filament_confirmed` and `filament_unmatched`.
+default), return `filament_confirmed` and `filament_unmatched`, and take (when queueing) and return
+`filament_accepted`.

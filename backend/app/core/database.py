@@ -6365,6 +6365,9 @@ async def _run_migrations(conn):
         await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN filament_confirmed BOOLEAN DEFAULT false")
     await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN filament_unmatched TEXT")
 
+    # Migration: spools picked although the printer calls them another material.
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN filament_accepted TEXT")
+
     # Migration: why the queue took this printer before another one (OPHQ-323).
     await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN chosen_because TEXT")
 

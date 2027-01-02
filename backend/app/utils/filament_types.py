@@ -37,7 +37,7 @@ from backend.app.utils.filament_ids import GENERIC_FILAMENT_IDS, MATERIAL_TEMPS
 # ``tray_type`` and the product name in ``tray_sub_brands``, so what reaches
 # this function is a bare "PLA".
 FILAMENT_TYPE_GROUPS: list[list[str]] = [
-    ["PA-CF", "PA12-CF", "PAHT-CF"],
+    ["PA-CF", "PA11-CF", "PA12-CF", "PAHT-CF"],
 ]
 
 _EQUIV_MAP: dict[str, str] = {}

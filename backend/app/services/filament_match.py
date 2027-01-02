@@ -10,6 +10,7 @@ See docs/filament-matching.md. Each slot of a job is matched on its own:
     family  the same colour family (black, white, grey, red, ...)
     any     material only
 - A saved mapping ("use this loaded filament for that requested one") counts as exact.
+- A spool somebody picked for the job counts whatever its material (``accepted_picks``): the file's settings print it.
 
 Colour difference is CIEDE2000 (delta E), the standard measure of how different two colours look.
 Pure functions only; the scheduler and the routes supply the data.
@@ -18,6 +19,7 @@ Pure functions only; the scheduler and the routes supply the data.
 from __future__ import annotations
 
 import colorsys
+import json
 import math
 import re
 from dataclasses import asdict, dataclass, field
@@ -57,10 +59,12 @@ DEFAULT_GROUPS: dict[str, str] = {
     "PC": "PC",
     "PA": "PA",
     "PA6": "PA",
+    "PA11": "PA",
     "PA12": "PA",
     "PAHT": "PA",
     "NYLON": "PA",
     "PA-CF": "PA-CF",
+    "PA11-CF": "PA-CF",
     "PA12-CF": "PA-CF",
     "PAHT-CF": "PA-CF",
     "PA6-CF": "PA-CF",
@@ -193,6 +197,47 @@ class Verdict:
     note: str = ""
 
 
+def _called(ftype: str | None) -> str:
+    return (ftype or "").strip().upper()
+
+
+def accepted_picks(required: list[dict], loaded: list[dict], mapping: list[int] | None) -> list[dict]:
+    """The picks of a mapping whose spool the printer calls something else than the file does, or nothing at all.
+
+    Kept with the job (``PrintQueueItem.filament_accepted``), so that it prints from them, and so that a spool swapped
+    after the pick is still noticed. ``loaded`` lists only trays with a material; one that isn't in it has none to tell.
+    """
+    by_id = {t.get("global_tray_id"): t for t in loaded}
+    out = []
+    for req in required:
+        sid = int(req.get("slot_id") or 0)
+        gid = mapping[sid - 1] if mapping and 1 <= sid <= len(mapping) else None
+        if not isinstance(gid, int) or gid < 0:
+            continue
+        wants, has = req.get("type") or "", (by_id.get(gid) or {}).get("type") or ""
+        if _called(wants) != _called(has):
+            out.append({"slot_id": sid, "tray": gid, "wants": wants, "has": has})
+    return out
+
+
+def read_accepted(text) -> dict[int, dict]:
+    """A job's accepted picks by slot, from the JSON the job keeps them in."""
+    try:
+        rows = json.loads(text) if isinstance(text, str) and text else []
+        return {int(r["slot_id"]): r for r in rows}
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return {}
+
+
+def is_accepted(accepted: dict[int, dict] | None, slot_id: int, tray: dict | None, gid: int | None = None) -> bool:
+    """Whether somebody picked this tray for the slot, and the printer still says the same about it."""
+    pick = (accepted or {}).get(int(slot_id or 0))
+    if not pick:
+        return False
+    at = gid if gid is not None else (tray or {}).get("global_tray_id")
+    return pick.get("tray") == at and _called(pick.get("has")) == _called((tray or {}).get("type"))
+
+
 def _signature(ftype: str | None, color: str | None) -> str:
     return f"{(ftype or '').strip().upper()}|{norm_hex(color) or ''}"
 
@@ -274,16 +319,27 @@ def match(
     groups: dict | None = None,
     aliases: set | None = None,
     fts_installed: bool = False,
+    accepted: dict[int, dict] | None = None,
 ) -> MatchResult:
-    """Match each required slot to the best loaded tray, each tray used once.
+    """Match each required slot to the best loaded tray, each tray used once. A slot with an ``accepted`` pick keeps it.
 
     required: [{slot_id, type, color, tray_info_idx?, used_grams?, nozzle_id?}] (filament_requirements)
     loaded:   [{type, color, tray_info_idx, global_tray_id, extruder_id?, remain?}] (the scheduler's loaded list)
     """
     level = level if level in LEVELS else DEFAULT_LEVEL
     used: set[int] = set()
+    kept = {
+        int(req.get("slot_id") or 0): t
+        for req in required
+        for t in loaded
+        if is_accepted(accepted, req.get("slot_id") or 0, t)
+    }
+    used.update(t["global_tray_id"] for t in kept.values())
     out: list[SlotResult] = []
     for req in sorted(required, key=lambda r: int(r.get("slot_id") or 0)):
+        if (own := kept.get(int(req.get("slot_id") or 0))) is not None:
+            out.append(_picked(req, own, compare(req, own, level, groups, aliases)))
+            continue
         pool = [t for t in loaded if t.get("global_tray_id") not in used]
         nozzle = req.get("nozzle_id")
         if nozzle is not None and not fts_installed:
@@ -334,6 +390,21 @@ def match(
     return MatchResult(all(s.ok for s in out), level, out, mapping)
 
 
+def _picked(req: dict, tray: dict, v: Verdict) -> SlotResult:
+    """A slot on the spool somebody picked for it. The grade still says how far that is from what was asked for."""
+    return SlotResult(
+        int(req.get("slot_id") or 0),
+        req.get("type") or "",
+        norm_hex(req.get("color")) or "",
+        req.get("used_grams"),
+        True,
+        v.grade,
+        v.delta_e,
+        _tray_view(tray),
+        "picked by hand",
+    )
+
+
 def _tray_view(t: dict) -> dict:
     return {
         "global_tray_id": t.get("global_tray_id"),
@@ -374,8 +445,9 @@ def check_mapping(
     level: str = DEFAULT_LEVEL,
     groups: dict | None = None,
     aliases: set | None = None,
+    accepted: dict[int, dict] | None = None,
 ) -> MatchResult | None:
-    """Judge a given AMS mapping (index = slot_id - 1, value = global tray id) at a level.
+    """Judge a given AMS mapping (index = slot_id - 1, value = global tray id) at a level; an ``accepted`` pick passes.
 
     None when the mapping doesn't place every required slot on a loaded tray, so the caller falls back to match().
     """
@@ -390,6 +462,9 @@ def check_mapping(
         if tray is None:
             return None
         v = compare(req, tray, level if level in LEVELS else DEFAULT_LEVEL, groups, aliases)
+        if is_accepted(accepted, sid, tray):
+            out.append(_picked(req, tray, v))
+            continue
         out.append(
             SlotResult(
                 sid,
