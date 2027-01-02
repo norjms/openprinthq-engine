@@ -13515,7 +13515,9 @@ async def lifespan(app: FastAPI):
 
         if spoolman_enabled and spoolman_enabled.lower() == "true" and spoolman_url:
             try:
-                client = await init_spoolman_client(spoolman_url)
+                # A printer that connected first may be writing its spools through a client already:
+                # replacing that one would close it under those writes.
+                client = await get_spoolman_client() or await init_spoolman_client(spoolman_url)
                 if await client.health_check():
                     logging.info("Auto-connected to Spoolman at %s", spoolman_url)
                     # Ensure the 'tag' extra field exists for RFID/UUID storage
