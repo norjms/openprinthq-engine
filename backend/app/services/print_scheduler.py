@@ -153,6 +153,9 @@ def _ams_slot_label(ams_id: int, tray_id: int, layout: TrayLayout | None = None)
 # low spool does not need answering at that resolution (#2913).
 _FILAMENT_LOW_MIN_INTERVAL = 30.0
 
+# The settings row that holds which low slots somebody has already been told about.
+_FILAMENT_LOW_SETTING_KEY = "filament_low_notified"
+
 # Minimum seconds between stock forecast checks (#2955). The forecast is in whole
 # days, so a finer check would only repeat the same answer.
 _STOCK_FORECAST_MIN_INTERVAL = 3600.0
@@ -1580,6 +1583,13 @@ class PrintScheduler:
         # The same, for the MQTT relay's filament/low event: its own record, so
         # one channel having been told never silences the other.
         self._relayed_filament_low: set[tuple[int, int, int, int]] = set()
+        # Both are mirrored to one settings row (_FILAMENT_LOW_SETTING_KEY), because
+        # the first check runs as soon as the engine starts: without it every restart
+        # sent each slot that is still low once more. What the row holds, or None
+        # before the first read.
+        self._filament_low_persisted: str | None = None
+        # Which inventory the spool ids in the two sets belong to (True: Spoolman).
+        self._filament_low_spoolman: bool | None = None
         # Earliest monotonic time the next low-filament check may run (#2913).
         self._filament_low_next_check: float = 0.0
         # SKU key -> (condition, events told) for a SKU that is alerting (#2955): the
@@ -6697,6 +6707,8 @@ class PrintScheduler:
         self._filament_low_next_check = now + _FILAMENT_LOW_MIN_INTERVAL
 
         try:
+            if self._filament_low_persisted is None:
+                await self._load_filament_low(db)
             # on_filament_low defaults to off on every provider, so on most
             # installs nobody wants this alert. Without this the check would
             # still read every assigned spool each interval -- the whole
@@ -6723,10 +6735,17 @@ class PrintScheduler:
             if not mqtt_relay.enabled:
                 self._relayed_filament_low.clear()
             if not notify and not relay:
+                await self._save_filament_low(db)
                 return
 
             global_threshold = await self._get_low_stock_threshold(db)
             spoolman_on = await self._get_bool_setting(db, "spoolman_enabled")
+            if self._filament_low_spoolman not in (None, spoolman_on):
+                # The other inventory numbers its spools on its own, so a spool
+                # told about there would silence an unrelated one here.
+                self._notified_filament_low.clear()
+                self._relayed_filament_low.clear()
+            self._filament_low_spoolman = spoolman_on
 
             # (printer_id, ams_id, tray_id, spool_id) -> (remaining_pct, threshold, colour name)
             slots: dict[tuple[int, int, int, int], tuple[float, float, str | None]] = {}
@@ -6764,8 +6783,56 @@ class PrintScheduler:
                 return
 
             await self._emit_filament_low(db, slots, notify=notify, relay=relay)
+            await self._save_filament_low(db)
         except Exception as e:
             logger.warning("Low-filament check failed: %s", e, exc_info=True)
+
+    def _serialize_filament_low(self) -> str:
+        """Both records as JSON, in a fixed order so unchanged ones compare equal."""
+        return json.dumps(
+            {
+                "spoolman": self._filament_low_spoolman,
+                "notified": sorted(self._notified_filament_low),
+                "relayed": sorted(self._relayed_filament_low),
+            }
+        )
+
+    async def _load_filament_low(self, db: AsyncSession) -> None:
+        """Read the slots told about before the restart, once per process.
+
+        A missing or unreadable row is an empty record: the worst that does is one
+        repeat. Slots of a printer that is gone are left out, so a new printer that
+        gets its id starts fresh.
+        """
+        raw = (await db.execute(select(Settings).where(Settings.key == _FILAMENT_LOW_SETTING_KEY))).scalar_one_or_none()
+        spoolman: bool | None = None
+        records: list[set[tuple[int, int, int, int]]] = [set(), set()]
+        if raw and raw.value:
+            try:
+                stored = json.loads(raw.value)
+                printers = set((await db.execute(select(Printer.id))).scalars())
+                for record, name in zip(records, ("notified", "relayed"), strict=True):
+                    for printer_id, ams_id, tray_id, spool_id in stored[name]:
+                        if printer_id in printers:
+                            record.add((int(printer_id), int(ams_id), int(tray_id), int(spool_id)))
+                spoolman = stored["spoolman"]
+            except (ValueError, TypeError, KeyError):
+                logger.warning("Ignoring unreadable %s setting", _FILAMENT_LOW_SETTING_KEY)
+                spoolman, records = None, [set(), set()]
+        self._notified_filament_low, self._relayed_filament_low = records
+        self._filament_low_spoolman = spoolman
+        self._filament_low_persisted = raw.value if raw and raw.value else self._serialize_filament_low()
+
+    async def _save_filament_low(self, db: AsyncSession) -> None:
+        """Write both records to their settings row if they changed since the last read or write."""
+        serialized = self._serialize_filament_low()
+        if serialized == self._filament_low_persisted:
+            return
+        from backend.app.core.db_dialect import upsert_setting
+
+        await upsert_setting(db, Settings, _FILAMENT_LOW_SETTING_KEY, serialized)
+        await db.commit()
+        self._filament_low_persisted = serialized
 
     async def _get_low_stock_threshold(self, db: AsyncSession) -> float:
         """The global low-stock percentage, defaulting to the schema's 20.0."""
@@ -6853,9 +6920,11 @@ class PrintScheduler:
             if pct >= threshold:
                 # Back above the line: re-arm rather than expire on a timer, so a
                 # refilled slot can alert again and a spool sitting just under the
-                # threshold stays quiet.
-                self._notified_filament_low.discard(key)
-                self._relayed_filament_low.discard(key)
+                # threshold stays quiet. For every slot the spool was told about in:
+                # the record outlives a restart, so nothing else would ever let it
+                # alert again in a slot it has left.
+                for told in (self._notified_filament_low, self._relayed_filament_low):
+                    told.difference_update([k for k in told if k[3] == spool_id])
                 continue
             send_notification = notify and key not in self._notified_filament_low
             # Only while connected, so a crossing the relay missed reaches it
