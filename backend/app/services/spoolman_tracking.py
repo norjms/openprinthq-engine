@@ -796,6 +796,7 @@ async def release_archived_slot_rows(printer_id: int) -> None:
     from backend.app.api.routes.settings import get_setting
     from backend.app.core.websocket import ws_manager
     from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+    from backend.app.services import archived_slots
 
     try:
         async with async_session() as db:
@@ -816,14 +817,14 @@ async def release_archived_slot_rows(printer_id: int) -> None:
             client = await _get_spoolman_client_with_fallback()
             if not client:
                 return
-            live = {
-                spool["id"]
+            known = {
+                spool["id"]: bool(spool.get("archived"))
                 for spool in await client.get_all_spools(allow_archived=True)
-                if spool.get("id") is not None and not spool.get("archived")
+                if spool.get("id") is not None
             }
             freed: list[tuple[int, int]] = []
             for row in rows:
-                if row.spoolman_spool_id in live:
+                if known.get(row.spoolman_spool_id) is False:
                     continue
                 # Keyed on the spool too: the slot may have been given another
                 # spool since the rows were read.
@@ -838,6 +839,9 @@ async def release_archived_slot_rows(printer_id: int) -> None:
                 )
                 if result.rowcount:
                     freed.append((row.ams_id, row.tray_id))
+                    if known.get(row.spoolman_spool_id):
+                        # Archived during the print, and the roll is still there.
+                        await archived_slots.note(db, row.spoolman_spool_id, [(printer_id, row.ams_id, row.tray_id)])
             if not freed:
                 return
             await db.commit()

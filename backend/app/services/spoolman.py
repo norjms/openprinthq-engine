@@ -100,6 +100,9 @@ class AMSTray:
     # material (a Snapmaker U1 toolhead: vendor "Snapmaker", sub type "SnapSpeed").
     brand: str = ""
     subtype: str = ""
+    # Set by sync_ams_tray when the tag is an archived spool's and no active
+    # spool has it: the roll was archived and is still in the slot.
+    archived_spool_id: int | None = None
 
 
 class SpoolmanNotFoundError(Exception):
@@ -1264,6 +1267,15 @@ class SpoolmanClient:
                         return spool
         return None
 
+    async def find_archived_spool_by_tag(self, uids: list[str]) -> dict | None:
+        """Return the archived spool that holds one of these tags, or None. Added by OpenPrintHQ."""
+        archived = [s for s in await self.get_all_spools(allow_archived=True) if s.get("archived")]
+        for uid in dict.fromkeys(uids):
+            found = await self.find_spool_by_tag(uid, cached_spools=archived) if uid else None
+            if found is not None:
+                return found
+        return None
+
     async def ensure_bambu_vendor(self) -> int | None:
         """Return the Bambu Lab vendor ID in Spoolman, creating the vendor if absent."""
         vendors = await self.get_vendors()
@@ -1512,8 +1524,15 @@ class SpoolmanClient:
         inventory_remaining: float | None = None,
         spoolman_spool_id_hint: int | None = None,
         auto_add_unknown_rfid: bool = True,
+        add_archived: bool = False,
     ) -> dict | None:
-        """Sync one AMS tray to Spoolman; creates the spool on first sight, updates weight otherwise."""
+        """Sync one AMS tray to Spoolman; creates the spool on first sight, updates weight otherwise.
+
+        A tag that belongs to an archived spool and to no active one creates
+        nothing, as in the built-in inventory: the roll was archived and is still
+        in the slot. ``tray.archived_spool_id`` then names that spool. With
+        ``add_archived`` somebody asked for a new spool from this slot.
+        """
         logger.debug(
             f"Processing {printer_name} AMS {tray.ams_id} tray {tray.tray_id}: "
             f"type={tray.tray_type}, idx={tray.tray_info_idx or 'none'}, "
@@ -1576,6 +1595,19 @@ class SpoolmanClient:
                     spool_id=existing["id"],
                     remaining_weight=None if disable_weight_sync else remaining,
                 )
+
+            if not add_archived:
+                archived = await self.find_archived_spool_by_tag([spool_tag, chip_uid, tray.tag_uid])
+                if archived is not None:
+                    tray.archived_spool_id = archived.get("id")
+                    logger.info(
+                        "%s AMS %s tray %s holds spool %s, which is archived; the slot stays free",
+                        printer_name,
+                        tray.ams_id,
+                        tray.tray_id,
+                        tray.archived_spool_id,
+                    )
+                    return None
 
             # Spool not found by tag - auto-create it, unless the user has
             # opted out of auto-adding unknown RFIDs (settings.auto_add_unknown_rfid).

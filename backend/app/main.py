@@ -3946,6 +3946,15 @@ async def _sync_ams_to_spoolman(
             except Exception as e:
                 logger.warning("Could not load linked Spoolman spools: %s", e)
 
+            # Slots whose roll was archived while it was in them (OpenPrintHQ).
+            from backend.app.services.archived_slots import ArchivedSlots
+
+            archived_slots = ArchivedSlots(printer_id)
+            try:
+                archived_slots = await ArchivedSlots.load(db, printer_id)
+            except Exception as e:
+                logger.warning("Could not load the archived slots of printer %s: %s", printer_id, e)
+
             # Sync each AMS tray and collect slot changes for DB persistence
             synced = 0
             slot_changes: list[tuple[int, int, int]] = []  # (ams_id, tray_id, spoolman_spool_id) to upsert
@@ -3965,6 +3974,9 @@ async def _sync_ams_to_spoolman(
                         continue
                     tray_id_raw = int(tray_data.get("id", 0))
                     tray = client.parse_ams_tray(ams_id, tray_data)
+                    present = spool_present(tray_data)
+                    if present is False or (not tray and present is None):
+                        archived_slots.forget(ams_id, tray_id_raw)
                     if not tray:
                         # Empty tray slot — record for local assignment cleanup
                         # and drop any cached unknown-tag broadcast so a
@@ -4036,16 +4048,21 @@ async def _sync_ams_to_spoolman(
                         )
                         if result is None and not spool_tag and spool_present(tray_data) is True:
                             # Loaded, no tag, nothing linked: match an unlinked
-                            # spool or add one (OpenPrintHQ).
-                            result = await client.match_or_create_untagged(
-                                tray,
-                                cached_spools=cached_spools,
-                                taken=taken_spool_ids,
-                                auto_create=auto_add_unknown_rfid,
-                            )
+                            # spool or add one (OpenPrintHQ). Not the roll that
+                            # was archived here and hasn't been taken out yet.
+                            result = archived_slots.restored(ams_id, tray.tray_id, cached_spools, taken_spool_ids)
+                            if result is None and not archived_slots.keeps_free(ams_id, tray):
+                                result = await client.match_or_create_untagged(
+                                    tray,
+                                    cached_spools=cached_spools,
+                                    taken=taken_spool_ids,
+                                    auto_create=auto_add_unknown_rfid,
+                                )
+                        if result or spool_tag:
+                            archived_slots.forget(ams_id, tray.tray_id)
                         if result and result.get("id"):
                             taken_spool_ids.add(result["id"])
-                        if result is None and spool_tag and not auto_add_unknown_rfid:
+                        if result is None and spool_tag and not auto_add_unknown_rfid and not tray.archived_spool_id:
                             # Spoolman skipped auto-create per user setting — surface
                             # the slot so the UI can offer "+ Add to inventory".
                             await _broadcast_unknown_tag(
@@ -4099,6 +4116,12 @@ async def _sync_ams_to_spoolman(
                         logger.error("Error syncing AMS %s tray %s: %s", ams_id, tray.tray_id, e)
 
             slot_unlink_grace.settle(printer_id, "spoolman", spoolman_held)
+
+            try:
+                await archived_slots.save(db)
+            except Exception as e:
+                await db.rollback()
+                logger.warning("Could not save the archived slots of printer %s: %s", printer_id, e)
 
             if synced > 0:
                 logger.info("Auto-synced %s AMS trays to Spoolman for printer %s", synced, printer_id)

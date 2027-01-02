@@ -16,6 +16,12 @@ from backend.app.services.spoolman import AMSTray, SpoolmanClient, SpoolmanUnava
 UUID = "A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4"
 
 
+@pytest.fixture(autouse=True)
+def _nothing_archived(monkeypatch):
+    """No archived spool holds the tag: asked before a spool is added from it (OpenPrintHQ)."""
+    monkeypatch.setattr(SpoolmanClient, "find_archived_spool_by_tag", AsyncMock(return_value=None))
+
+
 def _tray(*, preset="GFA00", uuid=UUID, tag="", sub_brands="PLA Basic"):
     return AMSTray(
         ams_id=0,

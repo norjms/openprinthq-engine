@@ -64,7 +64,12 @@ from backend.app.schemas.spoolman import (
     check_slot_tray_id,
 )
 from backend.app.schemas.supplier import SpoolSupplierLinkInput
-from backend.app.services import filament_profile_default as profile_defaults, slot_unlink_grace, spool_swaps
+from backend.app.services import (
+    archived_slots,
+    filament_profile_default as profile_defaults,
+    slot_unlink_grace,
+    spool_swaps,
+)
 from backend.app.services.ams_assignment_lock import get_spool_move_lock
 from backend.app.services.location_service import (
     enrich_spool_dicts_with_location_id,
@@ -1224,6 +1229,7 @@ async def archive_spool(
         spool = await client.set_spool_archived(spool_id, archived=True)
     # An archived spool gives its slots up, as in the built-in inventory.
     freed = await _release_spool_slots(db, spool_id, keep_tracked=True)
+    await archived_slots.note(db, spool_id, freed)
     await db.commit()
     await ws_manager.broadcast({"type": "inventory_changed"})
     await _announce_freed_slots(freed)
@@ -1373,7 +1379,9 @@ async def bulk_archive_spools(
         try:
             async with _translate_spoolman_errors():
                 await client.set_spool_archived(sid, archived=True)
-            freed += await _release_spool_slots(db, sid, keep_tracked=True)
+            released = await _release_spool_slots(db, sid, keep_tracked=True)
+            await archived_slots.note(db, sid, released)
+            freed += released
             archived += 1
         except HTTPException as exc:
             errors.append({"id": sid, "status": exc.status_code, "detail": exc.detail})
