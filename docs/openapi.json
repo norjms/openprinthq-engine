@@ -1048,6 +1048,41 @@
     "title": "APIKeyUpdate",
     "type": "object"
    },
+   "AcceptedFilament": {
+    "description": "A spool somebody picked for a filament of the file although the printer calls it another material.",
+    "properties": {
+     "has": {
+      "default": "",
+      "maxLength": 50,
+      "title": "Has",
+      "type": "string"
+     },
+     "slot_id": {
+      "maximum": 64.0,
+      "minimum": 1.0,
+      "title": "Slot Id",
+      "type": "integer"
+     },
+     "tray": {
+      "maximum": 255.0,
+      "minimum": 0.0,
+      "title": "Tray",
+      "type": "integer"
+     },
+     "wants": {
+      "default": "",
+      "maxLength": 50,
+      "title": "Wants",
+      "type": "string"
+     }
+    },
+    "required": [
+     "slot_id",
+     "tray"
+    ],
+    "title": "AcceptedFilament",
+    "type": "object"
+   },
    "AckBody": {
     "properties": {
      "by": {
@@ -25217,6 +25252,21 @@
       ],
       "title": "Estimated Cost"
      },
+     "filament_accepted": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/AcceptedFilament"
+        },
+        "maxItems": 64,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Filament Accepted"
+     },
      "filament_confirmed": {
       "anyOf": [
        {
@@ -25784,6 +25834,14 @@
        }
       ],
       "title": "Estimated Cost"
+     },
+     "filament_accepted": {
+      "default": [],
+      "items": {
+       "$ref": "#/components/schemas/AcceptedFilament"
+      },
+      "title": "Filament Accepted",
+      "type": "array"
      },
      "filament_color": {
       "anyOf": [

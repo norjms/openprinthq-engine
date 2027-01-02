@@ -312,6 +312,7 @@ async def set_mapping(
     item.target_group_id = None
     item.ams_mapping = json.dumps(mapping)
     item.filament_confirmed = True
+    item.filament_accepted = await scheduler.accepted_for(db, item, mapping)
     item.filament_unmatched = None
     item.waiting_reason = None
     await db.commit()

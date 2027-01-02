@@ -625,6 +625,7 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         "priority": item.priority if item.priority is not None else 50,
         "match_level": getattr(item, "match_level", None),
         "filament_confirmed": bool(getattr(item, "filament_confirmed", False)),
+        "filament_accepted": _json_or_none(getattr(item, "filament_accepted", None)) or [],
         "filament_unmatched": _json_or_none(getattr(item, "filament_unmatched", None)),
         "chosen_because": _chosen_because(item),
         "retry_count": item.retry_count or 0,
@@ -1809,6 +1810,16 @@ async def add_to_queue(
         )
         db.add(item)
         items.append(item)
+    if items[0].ams_mapping:
+        # Spools the printer calls another material than the file does (OPHQ): another job's, given with the mapping,
+        # or what was picked for this one.
+        if data.filament_accepted is not None:
+            taken = [pick.model_dump() for pick in data.filament_accepted]
+            accepted = json.dumps(taken) if taken else None
+        else:
+            accepted = await _accepted(db, items[0]) if items[0].filament_confirmed else None
+        for item in items:
+            item.filament_accepted = accepted
 
     if variant_specs:
         variant_values = [
@@ -3006,12 +3017,22 @@ async def update_queue_item(
         setattr(item, field, value)
     if update_data.get("ams_mapping"):
         item.filament_confirmed = True
+        item.filament_accepted = await _accepted(db, item)
+    elif "ams_mapping" in update_data:
+        item.filament_accepted = None
 
     await db.commit()
     await db.refresh(item, ["archive", "printer", "library_file", "created_by", "batch"])
 
     logger.info("Updated queue item %s", item_id)
     return _enrich_response(item)
+
+
+async def _accepted(db: AsyncSession, item: PrintQueueItem) -> str | None:
+    """What somebody's mapping takes although the printer calls it another material (OPHQ)."""
+    from backend.app.services.print_scheduler import scheduler
+
+    return await scheduler.accepted_for(db, item, json.loads(item.ams_mapping) if item.ams_mapping else None)
 
 
 def _cached_print_time(
@@ -3924,11 +3945,18 @@ async def preflight_queue_item(
     types = sorted(set(types) | {o["type"] for o in overrides if isinstance(o, dict) and o.get("type")})
     job = job_hardware(item, types)
     sliced_for = await asyncio.to_thread(file_fits.sliced_for, item.archive, item.library_file)
+    # Somebody picked its spools: nothing is missing while they are there, whatever the printer calls them (OPHQ).
+    wanted = types
+    if item.printer_id and item.filament_confirmed and (mapping := _json_or_none(item.ams_mapping)):
+        from backend.app.services.print_scheduler import scheduler
+
+        if not await scheduler.pick_gone(db, item, mapping):
+            wanted = []
 
     from backend.app.services.printer_hardware import load_manual_nozzles
 
     await load_manual_nozzles(db)
-    out = _check_printers(printers, job, types, sliced_for, bool(item.skip_filament_check))
+    out = _check_printers(printers, job, wanted, sliced_for, bool(item.skip_filament_check))
     return {
         "item_id": item.id,
         "status": item.status,

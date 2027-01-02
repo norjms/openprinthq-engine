@@ -58,6 +58,8 @@ CLONED_SETTING_COLUMNS = (
     "project_id",
     "batch_id",
     "ams_mapping",
+    "filament_confirmed",
+    "filament_accepted",
     "filament_overrides",
     "plate_id",
     "skip_objects",

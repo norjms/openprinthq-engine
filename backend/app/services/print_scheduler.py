@@ -4613,7 +4613,8 @@ class PrintScheduler:
         if not reqs:
             return None
         level = item.match_level if item.match_level in fm.LEVELS else fctx["level"]
-        return {**fctx, "level": level, "requirements": reqs, "unmatched": []}
+        accepted = fm.read_accepted(getattr(item, "filament_accepted", None))
+        return {**fctx, "level": level, "requirements": reqs, "unmatched": [], "accepted": accepted}
 
     async def _cached_requirements(self, db: AsyncSession, item: PrintQueueItem) -> list[dict] | None:
         """The item's per-slot filaments from its 3MF, cached by file and plate (read once, not every pass)."""
@@ -4646,7 +4647,13 @@ class PrintScheduler:
     def _match_loaded(self, ctx: dict, loaded: list[dict], status) -> fm.MatchResult:
         """How what is loaded fits the item; a job that doesn't fit says so when the external spool is the reason."""
         res = fm.match(
-            ctx["requirements"], loaded, ctx["level"], ctx["groups"], ctx["aliases"], switch_installed(status)
+            ctx["requirements"],
+            loaded,
+            ctx["level"],
+            ctx["groups"],
+            ctx["aliases"],
+            switch_installed(status),
+            ctx.get("accepted"),
         )
         if not res.ok and self._external_left_out(status):
             res.remark = "its external spool can't print while the Filament Track Switch is connected"
@@ -4675,7 +4682,9 @@ class PrintScheduler:
                 stored = json.loads(item.ams_mapping)
             except (json.JSONDecodeError, TypeError):
                 stored = None
-        given = fm.check_mapping(ctx["requirements"], loaded, stored, ctx["level"], ctx["groups"], ctx["aliases"])
+        given = fm.check_mapping(
+            ctx["requirements"], loaded, stored, ctx["level"], ctx["groups"], ctx["aliases"], ctx["accepted"]
+        )
         if given is not None and given.ok:
             if item.filament_unmatched:
                 item.filament_unmatched = None
@@ -5084,8 +5093,9 @@ class PrintScheduler:
                 conflict,
             )
             # Drop it before recomputing so a failed recompute cannot fall back
-            # to the mapping we just rejected.
+            # to the mapping we just rejected. What was picked with it goes too.
             item.ams_mapping = None
+            item.filament_accepted = None
             stored_mapping = None
             await db.commit()
 
@@ -5280,6 +5290,23 @@ class PrintScheduler:
         missing = _unresolved_required(required, mapping)
         return [_describe_filament(req, "nozzle_id") for req in missing] or None
 
+    async def accepted_for(self, db: AsyncSession, item: PrintQueueItem, mapping: list[int] | None) -> str | None:
+        """The ``filament_accepted`` of ``item`` for a mapping somebody chose on its printer, as it is stored (OPHQ)."""
+        status = printer_manager.get_status(item.printer_id) if item.printer_id and mapping else None
+        if status is None:
+            return None
+        loaded = self._build_loaded_filaments(status)
+        if not loaded:  # a printer that names no material on any spool: nothing to compare
+            return None
+        self._filament_req_memo.clear()  # asked from a request: read the file as it is now
+        picks = fm.accepted_picks(await self._get_filament_requirements(db, item) or [], loaded, mapping)
+        return json.dumps(picks) if picks else None
+
+    async def pick_gone(self, db: AsyncSession, item: PrintQueueItem, mapping: list[int]) -> str | None:
+        """Why the spools somebody picked can't print ``item`` on its printer any more, or None (OPHQ)."""
+        self._filament_req_memo.clear()
+        return await self._stored_mapping_conflict(db, item.printer_id, item, mapping)
+
     async def _stored_mapping_conflict(
         self,
         db: AsyncSession,
@@ -5306,7 +5333,10 @@ class PrintScheduler:
         Returns a short reason when the mapping names a tray this printer does
         not have loaded, points a slot at a tray holding a different filament
         type, or points it at an external spool this printer reports empty while
-        its AMS holds that slot's filament (#3239). Returns None when the
+        its AMS holds that slot's filament (#3239). A spool somebody picked for
+        the slot although its type differs (``filament_accepted``) is no
+        conflict while it is still there: the file's own settings print it.
+        Returns None when the
         mapping fits, and — deliberately — whenever we lack the evidence to
         judge, so a recompute only ever follows a positive finding.
 
@@ -5344,6 +5374,8 @@ class PrintScheduler:
             return None
         by_tray = {f["global_tray_id"]: f for f in loaded}
         layout = TrayLayout.from_state(status)
+        # Spools somebody picked knowing that the printer calls them something else (OPHQ).
+        accepted = fm.read_accepted(getattr(item, "filament_accepted", None))
 
         # Cheap pass first, on live status alone: every tray the mapping names
         # has to exist here. This catches a foreign mapping without opening the
@@ -5394,6 +5426,8 @@ class PrintScheduler:
                 continue
 
             loaded_tray = by_tray.get(tray)
+            if fm.is_accepted(accepted, slot_id, loaded_tray, tray):
+                continue
             if loaded_tray is None:
                 # A mapping made for a printer that feeds this slot from its
                 # external spool, sent to one whose external spool is empty and
@@ -8305,6 +8339,8 @@ class PrintScheduler:
             return 0
         raw_data = state.raw_data or {}
         used = _used_global_tray_ids(item)
+        # A spool picked although the printer calls it another material prints as the file was sliced (OPHQ).
+        sliced = {p["tray"]: p["wants"] for p in fm.read_accepted(getattr(item, "filament_accepted", None)).values()}
         ams_list = raw_data.get("ams")
         # Older Bambu firmware nests AMS as {"ams": {"ams": [...]}} — try both.
         if isinstance(ams_list, dict):
@@ -8325,9 +8361,10 @@ class PrintScheduler:
                 # contract, so step over it instead.
                 if not isinstance(tray, dict):
                     continue
-                if used is not None and _global_tray_id(ams_id, _int_or(tray.get("id"), 0), layout) not in used:
+                gid = _global_tray_id(ams_id, _int_or(tray.get("id"), 0), layout)
+                if used is not None and gid not in used:
                     continue
-                best = max(best, self._target_for_tray_type(tray.get("tray_type"), targets))
+                best = max(best, self._target_for_tray_type(sliced.get(gid) or tray.get("tray_type"), targets))
         if used is not None and any(t >= _EXTERNAL_TRAY_ID_MIN or layout.is_external(t) for t in used):
             for vt in raw_data.get("vt_tray") or []:
                 if not isinstance(vt, dict):
@@ -8336,9 +8373,10 @@ class PrintScheduler:
                 # the firmware reports — 255 main, 254 deputy — defaulting to
                 # 254 when the field is absent. Same expression here so the two
                 # agree on which entry a mapping's 254/255 refers to.
-                if _int_or(vt.get("id"), _EXTERNAL_TRAY_ID_MIN) not in used:
+                gid = _int_or(vt.get("id"), _EXTERNAL_TRAY_ID_MIN)
+                if gid not in used:
                     continue
-                best = max(best, self._target_for_tray_type(vt.get("tray_type"), targets))
+                best = max(best, self._target_for_tray_type(sliced.get(gid) or vt.get("tray_type"), targets))
         return best
 
     def _release_keep_warm(self, pid: int) -> None:

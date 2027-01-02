@@ -182,6 +182,8 @@ def _live_tray(state, ams_id: int, tray_id: int) -> dict | None:
         "tray_info_idx": tray.get("tray_info_idx") or None,
         "remain": tray.get("remain"),
         "state": tray.get("state"),
+        # A toolhead's own sensor (Snapmaker U1): true with filament in it that nobody has named on its screen.
+        "exists": tray.get("exists"),
     }
 
 

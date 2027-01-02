@@ -175,7 +175,7 @@ export function spoolBuddyAmsName(amsId: number, amsType?: number | null): strin
  * (e.g., Bambu Lab firmware treats PA-CF and PA12-CF as compatible).
  */
 const FILAMENT_TYPE_GROUPS: string[][] = [
-  ['PA-CF', 'PA12-CF', 'PAHT-CF'],
+  ['PA-CF', 'PA11-CF', 'PA12-CF', 'PAHT-CF'],
 ];
 
 const _equivalenceMap: Record<string, string> = {};

@@ -88,6 +88,15 @@ class QueueVariantCreate(BaseModel):
     filament_overrides: list[dict] | None = None
 
 
+class AcceptedFilament(BaseModel):
+    """A spool somebody picked for a filament of the file although the printer calls it another material."""
+
+    slot_id: int = Field(ge=1, le=64)
+    tray: int = Field(ge=0, le=255)  # global tray id
+    wants: str = Field(default="", max_length=50)  # what the file asks for
+    has: str = Field(default="", max_length=50)  # what the printer said was there; "" when it said nothing
+
+
 class PrintQueueItemCreate(BaseModel):
     printer_id: int | None = None  # None = unassigned, user assigns later
     target_model: str | None = None  # Target printer model (mutually exclusive with printer_id)
@@ -122,6 +131,9 @@ class PrintQueueItemCreate(BaseModel):
     # Whether someone settled on that mapping. None: yes, when there is one. False: it is what fits now, so the
     # filament is judged again when the item's turn comes and another spool takes over if this one was swapped.
     filament_confirmed: bool | None = None
+    # The picks of another job that are kept for this one although the printer calls them another material, as the other
+    # job's filament_accepted gives them. None: with a settled mapping, every spool it names is taken as picked.
+    filament_accepted: list[AcceptedFilament] | None = Field(default=None, max_length=64)
     # Plate ID for multi-plate 3MF files (1-indexed, None = auto-detect/plate 1)
     plate_id: int | None = None
     # Print options. bed_levelling / flow_cali / nozzle_offset_cali are tri-state
@@ -305,6 +317,7 @@ class PrintQueueItemResponse(BaseModel):
     # filaments, and why it can't start because of filament (None when it can).
     match_level: str | None = None
     filament_confirmed: bool = False
+    filament_accepted: list[AcceptedFilament] = []
     filament_unmatched: dict | None = None
     # Why the queue took this printer before another free one, in a sentence.
     chosen_because: str | None = None
