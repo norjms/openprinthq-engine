@@ -88,3 +88,35 @@ def test_signer_unavailable_falls_back_to_direct(client):
     with patch("backend.app.services.bambu_signed_control.send_signed", return_value=False):
         client.pause_print()
     assert _direct_payloads(client)[0]["print"]["command"] == "pause"
+
+
+def _connect(client):
+    client._client.subscribe.return_value = (0, 1)
+    client._on_connect(client._client, None, None, 0)
+
+
+def _sent(client):
+    return [b["command"] for p in _direct_payloads(client) for b in p.values()]
+
+
+# A printer with command checking answers any unsigned "print" command with HMS 0500050000010007.
+def test_connecting_sends_nothing_a_checking_printer_refuses(client, signer):
+    _connect(client)
+    client._process_message({"print": {"gcode_state": "IDLE", "fun": "20000000"}})
+    assert _sent(client) == ["pushall", "get_version"]
+    signer.assert_not_called()
+
+
+def test_a_developer_mode_printer_is_primed_once_it_has_said_so(client, signer):
+    _connect(client)
+    assert "extrusion_cali_get" not in _sent(client)
+    for _ in range(2):
+        client._process_message({"print": {"gcode_state": "IDLE", "fun": "0"}})
+    assert _sent(client).count("extrusion_cali_get") == 1
+
+
+def test_a_printer_that_never_says_is_primed_by_what_the_probe_found(client, signer):
+    _connect(client)
+    client._handle_dev_mode_probe_response({"sequence_id": "3", "result": "success"})
+    _connect(client)
+    assert _sent(client).count("extrusion_cali_get") == 2

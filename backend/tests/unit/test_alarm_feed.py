@@ -62,6 +62,18 @@ class TestActiveAlarms:
         assert af.active_alarms(st(hms_errors=[silent]), "bambu") == []
         assert af.active_alarms(st(state="FAILED", hms_errors=[silent]), "bambu") == []  # nor after a cancel
 
+    def test_a_refused_command_counts_when_the_printer_does_not_take_it_back(self, monkeypatch):
+        refused = SimpleNamespace(attr=0x05000500, code="0x10007", severity=1, message="", full_code="0500050000010007")
+        other = hms("0300_8003", 1)
+        now = [1000.0]
+        monkeypatch.setattr(af, "_clock", lambda: now[0])
+        state = st(hms_errors=[refused, other], verify_failed_since=1000.0)
+        assert [a.code for a in af.active_alarms(state, "bambu")] == ["0300_8003"]  # others show at once
+        now[0] += 30
+        assert {a.code for a in af.active_alarms(state, "bambu")} == {"0300_8003", "0500_0007"}
+        [a] = [a for a in af.active_alarms(state, "bambu") if a.code == "0500_0007"]
+        assert a.message.startswith("The printer refused a command.")
+
     def test_klipper(self):
         assert af.active_alarms(st(state="FAILED", raw_data={"klipper_message": ""}), "klipper") == []  # cancelled
         [a] = af.active_alarms(st(state="FAILED", raw_data={"klipper_message": "MCU 'mcu' shutdown"}), "klipper")
