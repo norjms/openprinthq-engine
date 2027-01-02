@@ -436,6 +436,15 @@ async def sync_printer_ams(
                     logger.info(
                         "Synced %s from %s AMS %s tray %s", tray.tray_sub_brands, printer.name, ams_id, tray.tray_id
                     )
+                elif tray.archived_spool_id:
+                    skipped.append(
+                        SkippedSpool(
+                            location=f"AMS {ams_id} T{tray.tray_id}",
+                            reason=f"Spool {tray.archived_spool_id} is in this slot and is archived",
+                            filament_type=tray.tray_type or None,
+                            color=tray.tray_color[:6] if tray.tray_color else None,
+                        )
+                    )
                 elif spool_tag and not auto_add_unknown_rfid:
                     skipped.append(
                         SkippedSpool(
@@ -647,6 +656,15 @@ async def sync_all_printers(
                                 cached_spools.append(sync_result)
                                 logger.debug("Added newly created spool %s to cache", sync_result["id"])
                             await _refresh_slot_preset(db, sync_result, tray, printer.id, ams_id)
+                    elif tray.archived_spool_id:
+                        all_skipped.append(
+                            SkippedSpool(
+                                location=f"{printer.name} AMS {ams_id} T{tray.tray_id}",
+                                reason=f"Spool {tray.archived_spool_id} is in this slot and is archived",
+                                filament_type=tray.tray_type or None,
+                                color=tray.tray_color[:6] if tray.tray_color else None,
+                            )
+                        )
                     elif spool_tag and not auto_add_unknown_rfid:
                         all_skipped.append(
                             SkippedSpool(
@@ -1407,6 +1425,7 @@ async def create_spool_from_slot(
         db,
         disable_weight_sync=True,
         auto_add_unknown_rfid=True,
+        add_archived=True,
     )
     if not sync_result:
         raise HTTPException(status_code=500, detail="Spoolman did not create a spool from the slot")
