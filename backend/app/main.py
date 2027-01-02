@@ -2552,7 +2552,12 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
         # printer nothing else moves the key (PSF-4).
         state.airduct_mode,
     )
-    status_key = f"{status_key}:{machine_key}"
+    from backend.app.services import alarm_feed
+
+    # An error the printer may take back in a moment is not told yet; the key moves when it is time to.
+    hms_errors = getattr(state, "hms_errors", None) or []
+    told_hms_errors = [e for e in hms_errors if not alarm_feed.settling(state, getattr(e, "full_code", None))]
+    status_key = f"{status_key}:{machine_key}:{len(hms_errors) - len(told_hms_errors)}"
 
     is_active_print = state.state in _ACTIVE_PRINT_STATES
     if not is_active_print:
@@ -2712,7 +2717,7 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
     }
 
     # Check for new HMS errors and send notifications
-    current_hms_errors = getattr(state, "hms_errors", []) or []
+    current_hms_errors = told_hms_errors
     if current_hms_errors:
         new_errors = await _take_new_hms_faults_and_save(printer_id, current_hms_errors, state.state)
 
@@ -2735,7 +2740,7 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
 
                 # Codes someone suppressed for this printer in the alarm feed are not sent, nor one that is
                 # cleared by itself (auto_clear sends it if the alert stays up).
-                from backend.app.services import alarm_feed, auto_clear
+                from backend.app.services import auto_clear
 
                 try:
                     muted = await alarm_feed.suppressed(printer_id)

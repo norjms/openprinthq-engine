@@ -35,6 +35,16 @@ _TABLES: dict[int, tuple[dict[str, str], dict[str, dict[str, str]]]] = {
 }
 
 
+# Codes whose own text sends people to Bambu's apps, which is no help on a hub. The hub has the same words
+# (printer_errors/openprinthq.tsv in norjms/openprinthq).
+_OWN_WORDS = {
+    "0500050000010007": "The printer refused a command. It could not verify who sent it: this hub, or another app such "
+    "as Bambu Studio or Bambu Handy. A print that is on goes on. Try again what you pressed. If this stays, open the "
+    "printer's page: it says when the hub can't sign commands for this printer, and what to turn on. If you also use "
+    "Bambu Studio or Bambu Handy, update them.",
+}
+
+
 def lookup_fault(full_code: str | None, model: str | None = None) -> str | None:
     """Return the catalogue entry for a fault: its text, "" when Bambu lists the
     code without text, or None when the code is not listed at all.
@@ -53,6 +63,8 @@ def lookup_fault(full_code: str | None, model: str | None = None) -> str | None:
     if not full_code:
         return None
     code = full_code.strip().upper()
+    if code in _OWN_WORDS:
+        return _OWN_WORDS[code]
     tables = _TABLES.get(len(code))
     if tables is None:
         return None

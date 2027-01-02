@@ -76,6 +76,8 @@ _ACTIVE_STATES = frozenset({"RUNNING", "PREPARE", "SLICING", "PAUSE"})
 _INTERNAL_ABOUT = {"05000600": "Other codes of this group are about the printer's cameras."}
 
 CLEAR_GRACE_S = 30.0
+# "The printer refused a command" counts once the printer has reported it this long, or again after taking it back.
+VERIFY_SETTLES_S = 30.0
 # A code that comes back this soon after clearing reopens its alarm (keeping who
 # saw or dismissed it) instead of raising a new one. Some codes come and go for
 # hours: an H2D reports a dirty nozzle camera lens for about 2.5 minutes, drops
@@ -136,6 +138,22 @@ def hms_short_code(err) -> str:
     return f"{(int(err.attr) >> 16) & 0xFFFF:04X}_{code_int & 0xFFFF:04X}"
 
 
+def settling(state, full_code: str | None) -> bool:
+    """Whether an error is one the printer may take back by itself in a moment, so nobody is told of it yet.
+
+    Only HMS_MQTT_VERIFY_FAILED, a command the printer could not verify: it is
+    about that one command, and goes away with the next one that passes.
+    """
+    from backend.app.services.bambu_mqtt import HMS_MQTT_VERIFY_FAILED
+
+    since = getattr(state, "verify_failed_since", None)
+    return (
+        since is not None
+        and str(full_code or "").upper() == HMS_MQTT_VERIFY_FAILED
+        and _clock() - since < VERIFY_SETTLES_S
+    )
+
+
 def _hms_alarms(state) -> list[Alarm]:
     from backend.app.services.hms_errors import describe_fault, get_error_description, is_internal_code
 
@@ -152,7 +170,7 @@ def _hms_alarms(state) -> list[Alarm]:
             continue
         full_code = getattr(err, "full_code", None) or None
         # Internal codes (no published text) are not shown by Bambu Studio either.
-        if is_internal_code(full_code):
+        if is_internal_code(full_code) or settling(state, full_code):
             continue
         # The parser resolves the text per model (#2926); the catalogue lookups
         # cover states built without it (no full code: the short form, as the

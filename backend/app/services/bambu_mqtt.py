@@ -1077,6 +1077,8 @@ _HMS_USER_ACTION_CODES: frozenset[str] = frozenset(
 # (0500) and code's high half (0001); the MMMM_EEEE short code collapses it to
 # "0500_0007", which matches nothing in any catalog.
 HMS_MQTT_VERIFY_FAILED: str = "0500050000010007"
+# Reported again this soon after it went away, it is the same trouble going on (alarm_feed.settling()).
+_VERIFY_FAILED_AGAIN_S = 5 * 60.0
 
 # Command responses whose content the debug log leaves out (#3531). push_status
 # is the printer's status, arriving every second and logged field by field;
@@ -1464,6 +1466,9 @@ class PrinterState:
     # Developer LAN mode: parsed from MQTT "fun" field bit 0x20000000
     # True = dev mode ON (no encryption), False = dev mode OFF (encryption required), None = unknown
     developer_mode: bool | None = None
+    # When the printer began to report HMS_MQTT_VERIFY_FAILED and when it stopped (monotonic), see alarm_feed.settling().
+    verify_failed_since: float | None = None
+    verify_failed_gone: float | None = None
     # A signed command the printer turned down: {"reason", "at"}. Signing takes ten seconds or more, so whoever sent it
     # reads it here (OPHQ-340).
     late_refusal: dict | None = None
@@ -2012,6 +2017,10 @@ class BambuMQTTClient(Answers):
         # printer) we drop back to "unknown" and let the probe re-run instead of
         # leaving a permanently-wrong False behind (#2732).
         self._dev_mode_from_hms: bool = False
+        # What the printer's own "fun" field last said; None on models that never send it.
+        self._dev_mode_from_fun: bool | None = None
+        # The K-profile priming request waits until the printer has said whether it checks commands.
+        self._kprofile_prime_due: bool = False
         self._connect_time: float = 0.0  # monotonic timestamp of last _on_connect
 
         # Set when check_staleness() force-closes the socket to trigger reconnect.
@@ -2381,8 +2390,12 @@ class BambuMQTTClient(Answers):
             self._request_version()
             # Note: get_accessories returns stale nozzle data on H2D, so we don't use it.
             # The correct nozzle data comes from push_status.
-            # Prime K-profile request (Bambu printers often ignore first request)
-            self._prime_kprofile_request()
+            # Prime K-profile request (Bambu printers often ignore first request), once the
+            # printer has said whether it checks commands (_prime_once_known).
+            self._kprofile_prime_due = True
+            if self._dev_mode_from_fun is None:
+                # It never says so itself; what the probe found earlier holds (#887).
+                self._prime_once_known()
             # Immediately broadcast connection state change
             if self.on_state_change:
                 self.on_state_change(self.state)
@@ -2865,9 +2878,10 @@ class BambuMQTTClient(Answers):
             try:
                 fun_val = payload["fun"]
                 fun_int = fun_val if isinstance(fun_val, int) else int(fun_val, 16)
-                self.state.developer_mode = (fun_int & 0x20000000) == 0
+                self.state.developer_mode = self._dev_mode_from_fun = (fun_int & 0x20000000) == 0
             except (ValueError, TypeError):
                 pass
+            self._prime_once_known()
 
         if "print" in payload:
             print_data = payload["print"]
@@ -6284,9 +6298,10 @@ class BambuMQTTClient(Answers):
             try:
                 fun_val = data["fun"]
                 fun_int = fun_val if isinstance(fun_val, int) else int(fun_val, 16)
-                self.state.developer_mode = (fun_int & 0x20000000) == 0
+                self.state.developer_mode = self._dev_mode_from_fun = (fun_int & 0x20000000) == 0
             except (ValueError, TypeError):
                 pass
+            self._prime_once_known()
         elif self.state.developer_mode is None and not self._dev_mode_probed:
             # No "fun" field — A1/P1 series never send it, so we need to probe.
             # Two gates: (1) wait for a full pushall (30+ keys) so we don't probe
@@ -6679,14 +6694,23 @@ class BambuMQTTClient(Answers):
           ``ams_filament_setting``; on P1 firmware a refusal is reported here
           instead, so the probe answers ENABLED while every print silently dies
           (#2732).
-        * gone again → drop the HMS-derived False back to unknown and re-arm the
-          probe, so a user who enables Developer Mode and restarts the printer
-          isn't stuck behind a verdict nothing would ever revisit.
+        * gone again → back to what the printer's "fun" field says, so the next
+          command is signed again when the printer checks them. Without that
+          field: stay with False while signed commands get through, since the
+          probe itself is an unsigned command and would only raise the error
+          again; otherwise drop to unknown and re-arm the probe, so a user who
+          enables Developer Mode and restarts the printer isn't stuck behind a
+          verdict nothing would ever revisit.
 
         A False that came from the probe or the ``fun`` bit is left alone — this
         only ever unwinds its own latch.
         """
         if verify_failed:
+            now = time.monotonic()
+            gone = self.state.verify_failed_gone
+            if self.state.verify_failed_since is None or (gone is not None and now - gone > _VERIFY_FAILED_AGAIN_S):
+                self.state.verify_failed_since = now
+            self.state.verify_failed_gone = None
             if not self._dev_mode_from_hms:
                 logger.warning(
                     "[%s] Printer reported HMS %s (MQTT command verification failed): it is "
@@ -6701,12 +6725,18 @@ class BambuMQTTClient(Answers):
 
         if not self._dev_mode_from_hms:
             return
+        self._dev_mode_from_hms = False
+        self.state.verify_failed_gone = time.monotonic()
+        signed = self.last_signed_result
+        if self._dev_mode_from_fun is not None or (signed is not None and signed.accepted):
+            self.state.developer_mode = self._dev_mode_from_fun or False
+            logger.info("[%s] HMS %s cleared", self.serial_number, HMS_MQTT_VERIFY_FAILED)
+            return
         logger.info(
             "[%s] HMS %s cleared — re-probing developer mode",
             self.serial_number,
             HMS_MQTT_VERIFY_FAILED,
         )
-        self._dev_mode_from_hms = False
         self.state.developer_mode = None
         self._dev_mode_probed = False
         self._dev_mode_needs_probe = False
@@ -6737,6 +6767,7 @@ class BambuMQTTClient(Answers):
         elif str(result).lower() == "success":
             self.state.developer_mode = True
             logger.info("[%s] Developer mode probe: ENABLED (result=%r)", self.serial_number, result)
+            self._prime_once_known()
         else:
             # An HMS verdict already recorded here is real evidence; don't let an
             # inconclusive probe response wipe it back to unknown.
@@ -6784,11 +6815,25 @@ class BambuMQTTClient(Answers):
         # The correct nozzle data comes from push_status response.
         return True
 
+    def _prime_once_known(self) -> None:
+        """Send the priming request, if the printer takes unsigned commands.
+
+        It used to go out on connecting, before the printer had said whether it
+        checks commands. One that does refused it and raised
+        HMS_MQTT_VERIFY_FAILED, so every start of the engine set off an alarm on
+        every such printer. A signed command has a session of its own, which
+        priming this one does nothing for, so there it is left out.
+        """
+        if self._kprofile_prime_due and self.state.developer_mode is not None:
+            self._kprofile_prime_due = False
+            if self.state.developer_mode:
+                self._prime_kprofile_request()
+
     def _prime_kprofile_request(self):
-        """Send a priming K-profile request on connect.
+        """Send a priming K-profile request.
 
         Bambu printers often ignore the first K-profile request after connection,
-        so we send a dummy request on connect to 'prime' the system.
+        so we send a dummy request to 'prime' the system (see _prime_once_known).
         """
         if self._client:
             self._sequence_id += 1

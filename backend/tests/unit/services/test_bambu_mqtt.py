@@ -3854,6 +3854,32 @@ class TestMqttCommandVerificationFailed:
         assert mqtt_client.state.developer_mode is None
         assert mqtt_client._dev_mode_probed is False
 
+    def test_a_printer_that_says_it_checks_commands_still_does_when_the_hms_clears(self, mqtt_client):
+        mqtt_client._process_message({"print": {"gcode_state": "IDLE", "fun": "20000000"}})
+        mqtt_client._process_message(self._hms_payload(self.VERIFY_FAILED))
+        mqtt_client._process_message(self._hms_payload())
+        assert mqtt_client.state.developer_mode is False
+
+    def test_the_hms_clears_after_a_signed_command_without_another_probe(self, mqtt_client):
+        from types import SimpleNamespace
+
+        mqtt_client._process_message(self._hms_payload(self.VERIFY_FAILED))
+        mqtt_client.last_signed_result = SimpleNamespace(accepted=True)
+        mqtt_client._process_message(self._hms_payload())
+        assert mqtt_client.state.developer_mode is False
+
+    def test_the_first_refusal_counts_until_the_printer_has_been_quiet_for_a_while(self, mqtt_client):
+        state = mqtt_client.state
+        mqtt_client._process_message(self._hms_payload(self.VERIFY_FAILED))
+        first = state.verify_failed_since
+        mqtt_client._process_message(self._hms_payload())
+        mqtt_client._process_message(self._hms_payload(self.VERIFY_FAILED))
+        assert state.verify_failed_since == first and state.verify_failed_gone is None
+        mqtt_client._process_message(self._hms_payload())
+        state.verify_failed_gone -= 301
+        mqtt_client._process_message(self._hms_payload(self.VERIFY_FAILED))
+        assert state.verify_failed_since > first
+
     def test_empty_hms_leaves_a_probe_verdict_alone(self, mqtt_client):
         """Only the HMS-derived latch self-clears; a probe's False is not ours to undo."""
         mqtt_client.state.developer_mode = False  # from an explicit probe refusal
