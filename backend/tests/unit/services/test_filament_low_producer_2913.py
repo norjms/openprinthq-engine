@@ -12,6 +12,7 @@ to False. Nothing ever asserted the event reaches a provider. The last test here
 does exactly that.
 """
 
+import json
 import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,7 +26,12 @@ from backend.app.models.settings import Settings
 from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-from backend.app.services.print_scheduler import PrintScheduler, _ams_slot_label, _remaining_percent
+from backend.app.services.print_scheduler import (
+    _FILAMENT_LOW_SETTING_KEY,
+    PrintScheduler,
+    _ams_slot_label,
+    _remaining_percent,
+)
 from backend.app.services.spoolman import SpoolmanUnavailableError
 from backend.app.utils.tray_ids import TrayLayout
 
@@ -811,3 +817,154 @@ async def test_switching_the_relay_off_and_on_again_re_arms(db_session, schedule
     await _pass(scheduler, db_session)
 
     assert relay.on_filament_low.await_count == 2
+
+
+# -- a restart does not start it over ------------------------------------------
+
+
+async def _stored(db) -> dict | None:
+    """What the settings row holds, parsed. None when there is no row."""
+    row = (await db.execute(select(Settings).where(Settings.key == _FILAMENT_LOW_SETTING_KEY))).scalar_one_or_none()
+    return json.loads(row.value) if row else None
+
+
+@pytest.mark.asyncio
+async def test_a_restart_does_not_send_a_low_slot_again(db_session, scheduler, notify, relay):
+    """Every restart and every update sent "filament low" again for each spool still low."""
+    printer = await _printer(db_session)
+    await _assigned_spool(db_session, printer, weight_used=850.0)
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+    assert (notify.on_filament_low.await_count, relay.on_filament_low.await_count) == (1, 1)
+
+    await _pass(PrintScheduler(), db_session)
+
+    assert (notify.on_filament_low.await_count, relay.on_filament_low.await_count) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_slot_that_ran_low_while_it_was_off_is_sent_after_a_restart(db_session, scheduler, notify):
+    printer = await _printer(db_session)
+    await _assigned_spool(db_session, printer, weight_used=850.0)
+    other = await _assigned_spool(db_session, printer, weight_used=100.0, tray=1)
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+    assert notify.on_filament_low.await_count == 1
+
+    other.weight_used = 900.0
+    await db_session.commit()
+    await _pass(PrintScheduler(), db_session)
+
+    assert notify.on_filament_low.await_count == 2
+    assert notify.on_filament_low.await_args.args[2] == "A2"
+
+
+@pytest.mark.asyncio
+async def test_a_refill_after_a_restart_re_arms_the_slot(db_session, scheduler, notify):
+    printer = await _printer(db_session)
+    spool = await _assigned_spool(db_session, printer, weight_used=850.0)
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+
+    spool.weight_used = 0.0
+    await db_session.commit()
+    await _pass(PrintScheduler(), db_session)
+    assert (await _stored(db_session))["notified"] == []
+
+    spool.weight_used = 850.0
+    await db_session.commit()
+    await _pass(PrintScheduler(), db_session)
+    assert notify.on_filament_low.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_spool_refilled_in_another_slot_can_alert_in_its_old_one(db_session, scheduler, notify):
+    printer = await _printer(db_session)
+    spool = await _assigned_spool(db_session, printer, weight_used=850.0)
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+
+    assignment = (await db_session.execute(select(SpoolAssignment))).scalars().one()
+    assignment.tray_id, spool.weight_used = 1, 0.0
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+    assignment.tray_id, spool.weight_used = 0, 850.0
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+
+    assert notify.on_filament_low.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_the_other_inventorys_spool_with_the_same_id_is_not_silenced(db_session, scheduler, notify):
+    printer = await _printer(db_session)
+    spool = await _assigned_spool(db_session, printer, weight_used=850.0)
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+
+    await _spoolman_slot(db_session, printer, spool.id)
+    await db_session.commit()
+    client = _spoolman_client([_spoolman_spool(spool.id, remaining_weight=100.0)])
+    with patch("backend.app.services.spoolman.get_spoolman_client", AsyncMock(return_value=client)):
+        await _pass(PrintScheduler(), db_session)
+
+    assert notify.on_filament_low.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_switching_the_event_off_empties_the_stored_record(db_session, scheduler, real_providers):
+    printer = await _printer(db_session)
+    await _assigned_spool(db_session, printer, weight_used=850.0)
+    await _provider(db_session, enabled=True, on_filament_low=True)
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+    assert len((await _stored(db_session))["notified"]) == 1
+
+    provider = (await db_session.execute(select(NotificationProvider))).scalars().one()
+    provider.on_filament_low = False
+    await db_session.commit()
+    await _pass(PrintScheduler(), db_session)
+
+    assert (await _stored(db_session))["notified"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_new_printer_with_a_deleted_ones_id_starts_fresh(db_session, scheduler, notify):
+    printer = await _printer(db_session)
+    spool = await _assigned_spool(db_session, printer, weight_used=850.0)
+    value = {"spoolman": False, "notified": [[printer.id, 0, 0, spool.id], [999, 0, 0, spool.id]], "relayed": []}
+    db_session.add(Settings(key=_FILAMENT_LOW_SETTING_KEY, value=json.dumps(value)))
+    await db_session.commit()
+
+    await _pass(scheduler, db_session)
+
+    notify.on_filament_low.assert_not_awaited()
+    assert (await _stored(db_session))["notified"] == [[printer.id, 0, 0, spool.id]]
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_record_is_not_written_again(db_session, scheduler, notify):
+    printer = await _printer(db_session)
+    await _assigned_spool(db_session, printer, weight_used=850.0)
+    await db_session.commit()
+    await _pass(scheduler, db_session)
+
+    with patch("backend.app.core.db_dialect.upsert_setting", AsyncMock()) as upsert:
+        await _pass(scheduler, db_session)
+        await _pass(PrintScheduler(), db_session)
+
+    upsert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["not json {", "[]", '{"notified": [[1]], "relayed": [], "spoolman": false}'])
+async def test_an_unreadable_record_is_treated_as_empty(db_session, scheduler, notify, value):
+    db_session.add(Settings(key=_FILAMENT_LOW_SETTING_KEY, value=value))
+    printer = await _printer(db_session)
+    await _assigned_spool(db_session, printer, weight_used=850.0)
+    await db_session.commit()
+
+    await _pass(scheduler, db_session)
+
+    notify.on_filament_low.assert_awaited_once()
+    assert len((await _stored(db_session))["notified"]) == 1

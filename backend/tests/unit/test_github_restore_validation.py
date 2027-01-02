@@ -121,6 +121,7 @@ async def test_invalid_octoeverywhere_interval_is_not_restored(db_session, inter
         "ams_drying_alarm_latch",
         "announcements_feed_serial",
         "stock_alerts_notified",
+        "filament_low_notified",
         "archive_auto_purge_last_run",
         "archive_auto_purge_enabled",
         "archive_auto_purge_days",
