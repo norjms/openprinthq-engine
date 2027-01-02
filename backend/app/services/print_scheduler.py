@@ -5304,6 +5304,8 @@ class PrintScheduler:
 
     async def pick_gone(self, db: AsyncSession, item: PrintQueueItem, mapping: list[int]) -> str | None:
         """Why the spools somebody picked can't print ``item`` on its printer any more, or None (OPHQ)."""
+        if item.printer_id is None:
+            return None
         self._filament_req_memo.clear()
         return await self._stored_mapping_conflict(db, item.printer_id, item, mapping)
 
